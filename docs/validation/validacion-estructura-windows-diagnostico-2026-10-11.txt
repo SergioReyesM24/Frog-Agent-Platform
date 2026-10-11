@@ -1,0 +1,251 @@
+............................................................. [ 10%]
+...................................................................................................................... [ 31%]
+..................................................... [ 40%]
+......................................................... [ 50%]
+.................................s............................ [ 61%]
+.............................s.... [ 66%]
+.................................................................... [ 78%]
+.......s.................................................. [ 88%]
+....................F.........................FF.........F....F.              [100%]
+================================== FAILURES ===================================
+_ LocalWorkflowEndToEndTest.test_fake_agent_and_real_command_persist_success_in_git_worktree _
+
+path = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/simple-change.yaml')
+
+    @staticmethod
+    def load(path: Path) -> Workflow:
+        try:
+>           content = path.read_text(encoding="utf-8")
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+app\workflows\models.py:89: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+..\..\..\AppData\Local\Programs\Python\Python312\Lib\pathlib.py:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/simple-change.yaml')
+mode = 'r', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\Sergi\\Documents\\ChatGPT\\Frog Agent Platform\\tests\\workflows\\simple-change.yaml'
+
+..\..\..\AppData\Local\Programs\Python\Python312\Lib\pathlib.py:1013: FileNotFoundError
+
+The above exception was the direct cause of the following exception:
+
+self = <workflows.test_workflow_e2e.LocalWorkflowEndToEndTest testMethod=test_fake_agent_and_real_command_persist_success_in_git_worktree>
+
+    class LocalWorkflowEndToEndTest(unittest.IsolatedAsyncioTestCase):
+        async def test_fake_agent_and_real_command_persist_success_in_git_worktree(self):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                remote = root / "remote.git"
+                seed = root / "seed"
+                git(root, "init", "--bare", str(remote))
+                git(root, "init", "-b", "develop", str(seed))
+                git(seed, "config", "user.email", "test@example.com")
+                git(seed, "config", "user.name", "Test")
+                (seed / "example.py").write_text("VALUE = 1\n", encoding="utf-8")
+                (seed / "requirements.txt").write_text("", encoding="utf-8")
+                (seed / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+                git(seed, "add", ".")
+                git(seed, "commit", "-m", "Initial")
+                git(seed, "remote", "add", "origin", str(remote))
+                git(seed, "push", "origin", "develop")
+    
+                workspace, branch = GitWorkspace(
+                    root / "checkout", "develop", root / "workspaces", str(remote)
+                ).prepare("ABC-1")
+                item = WorkItem(
+                    source="jira",
+                    external_id="ABC-1",
+                    type="task",
+                    state="ready",
+                    title="Change value",
+                    description="Set VALUE to 2",
+                    repository="backend",
+                    branch=branch,
+                    workspace=workspace,
+>               )
+
+tests\workflows\test_workflow_e2e.py:95: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+path = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/simple-change.yaml')
+
+    @staticmethod
+    def load(path: Path) -> Workflow:
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+>           raise WorkflowValidationError(
+                f"Cannot read workflow {path}: {exc}"
+            ) from exc
+E           app.workflows.models.WorkflowValidationError: Cannot read workflow C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\workflows\simple-change.yaml: [Errno 2] No such file or directory: 'C:\\Users\\Sergi\\Documents\\ChatGPT\\Frog Agent Platform\\tests\\workflows\\simple-change.yaml'
+
+app\workflows\models.py:91: WorkflowValidationError
+------------------------------ Captured log call ------------------------------
+WARNING  asyncio:base_events.py:1994 Executing <Task finished name='Task-2201' coro=<LocalWorkflowEndToEndTest.test_fake_agent_and_real_command_persist_success_in_git_worktree() done, defined at C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\workflows\test_workflow_e2e.py:64> exception=WorkflowValidationError("Cannot read workflow C:\\Users\\Sergi\\Documents\\ChatGPT\\Frog Agent Platform\\tests\\workflows\\simple-change.yaml: [Errno 2] No such file or directory: 'C:\\\\Users\\\\Sergi\\\\Documents\\\\ChatGPT\\\\Frog Agent Platform\\\\tests\\\\workflows\\\\simple-change.yaml'") created at C:\Users\Sergi\AppData\Local\Programs\Python\Python312\Lib\asyncio\runners.py:100> took 1.265 seconds
+_ WorkflowLoaderTest.test_loads_initial_workflow_with_repository_test_reference _
+
+path = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/simple-change.yaml')
+
+    @staticmethod
+    def load(path: Path) -> Workflow:
+        try:
+>           content = path.read_text(encoding="utf-8")
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+app\workflows\models.py:89: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+..\..\..\AppData\Local\Programs\Python\Python312\Lib\pathlib.py:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/simple-change.yaml')
+mode = 'r', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\Sergi\\Documents\\ChatGPT\\Frog Agent Platform\\tests\\workflows\\simple-change.yaml'
+
+..\..\..\AppData\Local\Programs\Python\Python312\Lib\pathlib.py:1013: FileNotFoundError
+
+The above exception was the direct cause of the following exception:
+
+self = <workflows.test_workflow_models.WorkflowLoaderTest testMethod=test_loads_initial_workflow_with_repository_test_reference>
+
+    
+>   def test_loads_initial_workflow_with_repository_test_reference(self):
+
+tests\workflows\test_workflow_models.py:24: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+path = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/simple-change.yaml')
+
+    @staticmethod
+    def load(path: Path) -> Workflow:
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+>           raise WorkflowValidationError(
+                f"Cannot read workflow {path}: {exc}"
+            ) from exc
+E           app.workflows.models.WorkflowValidationError: Cannot read workflow C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\workflows\simple-change.yaml: [Errno 2] No such file or directory: 'C:\\Users\\Sergi\\Documents\\ChatGPT\\Frog Agent Platform\\tests\\workflows\\simple-change.yaml'
+
+app\workflows\models.py:91: WorkflowValidationError
+________ WorkflowLoaderTest.test_loads_pull_request_timeout_in_minutes ________
+
+path = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/pr-review.yaml')
+
+    @staticmethod
+    def load(path: Path) -> Workflow:
+        try:
+>           content = path.read_text(encoding="utf-8")
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+app\workflows\models.py:89: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+..\..\..\AppData\Local\Programs\Python\Python312\Lib\pathlib.py:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/pr-review.yaml')
+mode = 'r', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\Sergi\\Documents\\ChatGPT\\Frog Agent Platform\\tests\\workflows\\pr-review.yaml'
+
+..\..\..\AppData\Local\Programs\Python\Python312\Lib\pathlib.py:1013: FileNotFoundError
+
+The above exception was the direct cause of the following exception:
+
+self = <workflows.test_workflow_models.WorkflowLoaderTest testMethod=test_loads_pull_request_timeout_in_minutes>
+
+    
+>   def test_loads_pull_request_timeout_in_minutes(self):
+
+tests\workflows\test_workflow_models.py:43: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+path = WindowsPath('C:/Users/Sergi/Documents/ChatGPT/Frog Agent Platform/tests/workflows/pr-review.yaml')
+
+    @staticmethod
+    def load(path: Path) -> Workflow:
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+>           raise WorkflowValidationError(
+                f"Cannot read workflow {path}: {exc}"
+            ) from exc
+E           app.workflows.models.WorkflowValidationError: Cannot read workflow C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\workflows\pr-review.yaml: [Errno 2] No such file or directory: 'C:\\Users\\Sergi\\Documents\\ChatGPT\\Frog Agent Platform\\tests\\workflows\\pr-review.yaml'
+
+app\workflows\models.py:91: WorkflowValidationError
+_ WorkflowRouterTest.test_pull_request_review_uses_safe_bundled_workflow_by_default _
+
+self = <workflows.test_workflow_router.WorkflowRouterTest testMethod=test_pull_request_review_uses_safe_bundled_workflow_by_default>
+
+>   ???
+E   AssertionError: Windo[30 chars]ts/ChatGPT/Frog Agent Platform/workflows/pr-review.yaml') != Windo[30 chars]ts/ChatGPT/Frog Agent Platform/tests/workflows/pr-review.yaml')
+
+tests\workflows\test_workflow_router.py:69: AssertionError
+_____ WorkflowRouterTest.test_uses_bundled_default_when_routing_is_absent _____
+
+self = <workflows.test_workflow_router.WorkflowRouterTest testMethod=test_uses_bundled_default_when_routing_is_absent>
+
+    
+    def test_uses_bundled_default_when_routing_is_absent(self):
+        empty_root = self.root / "empty"
+        empty_root.mkdir()
+        router = WorkflowRouter(empty_root)
+        bundled = (
+            PROJECT_ROOT / "workflows" / "simple-change.yaml"
+        )
+    
+>       self.assertFalse((empty_root / "workflows").exists())
+E       AssertionError: Windo[34 chars]hatGPT/Frog Agent Platform/workflows/simple-change.yaml') != Windo[34 chars]hatGPT/Frog Agent Platform/tests/workflows/simple-change.yaml')
+
+tests\workflows\test_workflow_router.py:51: AssertionError
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/workflows/test_workflow_e2e.py::LocalWorkflowEndToEndTest::test_fake_agent_and_real_command_persist_success_in_git_worktree
+FAILED tests/workflows/test_workflow_models.py::WorkflowLoaderTest::test_loads_initial_workflow_with_repository_test_reference
+FAILED tests/workflows/test_workflow_models.py::WorkflowLoaderTest::test_loads_pull_request_timeout_in_minutes
+FAILED tests/workflows/test_workflow_router.py::WorkflowRouterTest::test_pull_request_review_uses_safe_bundled_workflow_by_default
+FAILED tests/workflows/test_workflow_router.py::WorkflowRouterTest::test_uses_bundled_default_when_routing_is_absent
+5 failed, 567 passed, 3 skipped, 1 warning, 204 subtests passed in 577.48s (0:09:37)

@@ -1,0 +1,16 @@
+# Local credentials and operational settings have versioned examples.
+**/.env
+**/.env.*
+!**/.env.example
+/config.json
+
+# Generated runtimes, caches, and execution state.
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+/data/
+*.log
+/.pytest-*-results.txt

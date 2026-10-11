@@ -1,0 +1,201 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app.integrations.trackers.jira.repository_routing import (
+    ConfiguredJiraRepositoryResolver,
+)
+from app.web.server import create_app
+
+
+class SetupApiTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.temporary_directory.name) / "config.json"
+        self.client_context = TestClient(
+            create_app(setup_path=self.config_path, setup_mode=True)
+        )
+        self.client = self.client_context.__enter__()
+
+    def tearDown(self):
+        self.client_context.__exit__(None, None, None)
+        self.temporary_directory.cleanup()
+
+    def test_setup_page_and_options_do_not_expose_saved_secrets(self):
+        self.config_path.write_text(
+            json.dumps({"jira": {"jql": "project = ABC"}}), encoding="utf-8"
+        )
+        (self.config_path.parent / ".env").write_text(
+            "JIRA_URL=https://jira.example\nJIRA_TOKEN=hidden-token-value\n",
+            encoding="utf-8",
+        )
+        options = self.client.get("/api/setup/options")
+
+        self.assertEqual(options.status_code, 200)
+        self.assertTrue(options.json()["config_exists"])
+        self.assertTrue(options.json()["jira"]["credentials_configured"])
+        self.assertEqual(options.json()["jira"]["base_url"], "https://jira.example")
+        self.assertNotIn("token", options.text.lower())
+        self.assertNotIn("hidden-token-value", options.text)
+        self.assertEqual(self.client.get("/").status_code, 200)
+        self.assertIn("/assets/", self.client.get("/").text)
+
+    def test_save_writes_custom_endpoints_and_keeps_tokens_out_of_config(self):
+        (self.config_path.parent / ".env").write_text(
+            "# Keep local notes\nOTHER_SETTING=preserved\nJIRA_TOKEN=old-token\n",
+            encoding="utf-8",
+        )
+        payload = {
+            "backend": "codex_cli",
+            "cli_authenticated": True,
+            "jira_enabled": True,
+            "jira_verified": True,
+            "jira_base_url": "https://jira.corp.example/context",
+            "jira_token": "jira-secret-value",
+            "jira_project_key": "APP",
+            "jira_jql": "project = APP",
+            "jira_ready_label": "agent-ready",
+            "jira_poll_interval_seconds": 45,
+            "repository_name": "service",
+            "repository_local_path": "C:/AgentRepos/service",
+            "repository_verified": True,
+            "repository_url": "https://git.corp.example/platform/service.git",
+            "base_branch": "main",
+            "workspace_root": "C:/AgentWorkspaces",
+            "git_username": "git-user",
+            "git_token": "git-secret-value",
+            "bitbucket_enabled": True,
+            "bitbucket_verified": True,
+            "bitbucket_base_url": "https://git.corp.example/bitbucket",
+            "bitbucket_username": "review-user",
+            "bitbucket_token": "bitbucket-secret-value",
+            "bitbucket_poll_interval_seconds": 60,
+        }
+        with patch("app.web.setup.shutil.which", return_value="codex.exe"):
+            response = self.client.post("/api/setup/save", json=payload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        saved_config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        saved_env = (self.config_path.parent / ".env").read_text(encoding="utf-8")
+        self.assertEqual(
+            saved_config["bitbucket"]["base_url"], payload["bitbucket_base_url"]
+        )
+        self.assertEqual(saved_config["jira_projects"]["APP"]["repository"], "service")
+        self.assertEqual(
+            saved_config["repositories"]["service"]["url"], payload["repository_url"]
+        )
+        self.assertEqual(
+            saved_config["repositories"]["service"]["credentials"]["username_env"],
+            "REPOSITORY_GIT_USER",
+        )
+        self.assertNotIn("secret-value", self.config_path.read_text(encoding="utf-8"))
+        self.assertIn("JIRA_TOKEN=jira-secret-value", saved_env)
+        self.assertIn("BITBUCKET_API_TOKEN=bitbucket-secret-value", saved_env)
+        self.assertIn("REPOSITORY_GIT_TOKEN=git-secret-value", saved_env)
+        self.assertIn("# Keep local notes", saved_env)
+        self.assertIn("OTHER_SETTING=preserved", saved_env)
+        self.assertNotIn("JIRA_TOKEN=old-token", saved_env)
+        with patch.dict(
+            "os.environ",
+            {
+                "REPOSITORY_GIT_USER": "git-user",
+                "REPOSITORY_GIT_TOKEN": "git-secret-value",
+            },
+        ):
+            repository = ConfiguredJiraRepositoryResolver(saved_config).for_issue(
+                "APP-123"
+            )
+        self.assertEqual(
+            repository.git.url,
+            "https://git.corp.example/platform/service.git",
+        )
+
+    def test_save_requires_verified_cli_and_provider_connections(self):
+        payload = {
+            "backend": "codex_cli",
+            "cli_authenticated": True,
+            "jira_enabled": True,
+            "jira_verified": False,
+        }
+        with patch("app.web.setup.shutil.which", return_value="codex.exe"):
+            response = self.client.post("/api/setup/save", json=payload)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Prueba la conexión Jira", response.json()["detail"])
+        self.assertFalse(self.config_path.exists())
+
+    def test_check_cli_confirms_installation_and_authentication(self):
+        class ProcessResult:
+            returncode = 0
+            stdout = "Codex CLI 1.2.3"
+            stderr = ""
+
+        with (
+            patch("app.web.setup.shutil.which", return_value="codex.exe"),
+            patch("app.web.setup.subprocess.run", return_value=ProcessResult()) as run,
+        ):
+            response = self.client.post(
+                "/api/setup/check-cli", json={"backend": "codex_cli"}
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["installed"])
+        self.assertTrue(response.json()["authenticated"])
+        self.assertEqual(run.call_count, 2)
+
+    def test_check_integration_uses_custom_instance_url(self):
+        class SuccessfulResponse:
+            status_code = 200
+
+            @staticmethod
+            def raise_for_status():
+                return None
+
+        with patch("app.web.setup.httpx.get", return_value=SuccessfulResponse()) as get:
+            response = self.client.post(
+                "/api/setup/check-integration",
+                json={
+                    "provider": "jira",
+                    "base_url": "https://jira.corp.example/context",
+                    "token": "test-token",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            get.call_args.args[0],
+            "https://jira.corp.example/context/rest/api/2/myself",
+        )
+
+    def test_check_repository_uses_git_remote_without_shell(self):
+        class GitResult:
+            returncode = 0
+            stdout = "abc123 refs/heads/main"
+            stderr = ""
+
+        with patch("app.web.setup.subprocess.run", return_value=GitResult()) as run:
+            response = self.client.post(
+                "/api/setup/check-repository",
+                json={"url": "https://git.example.test/team/service.git"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Remoto Git accesible.")
+        self.assertEqual(
+            run.call_args.args[0],
+            [
+                "git",
+                "ls-remote",
+                "--heads",
+                "https://git.example.test/team/service.git",
+            ],
+        )
+        self.assertIsNone(run.call_args.kwargs.get("shell"))
+
+
+if __name__ == "__main__":
+    unittest.main()

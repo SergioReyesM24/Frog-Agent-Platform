@@ -1,0 +1,39 @@
+# Frog Agent Platform
+
+Orquestación de agentes CLI para tareas y revisiones de PR, con adaptadores de trackers y forjas y entornos de repositorio locales o Docker.
+
+## Organización
+
+- `app/integrations/trackers/`: Jira y Linear.
+- `app/integrations/forges/`: Bitbucket y GitHub.
+- `app/agents/`: backends, políticas, submissions, sesiones y MCP.
+- `app/workflows/` y `app/reviews/`: ejecución y contratos compartidos.
+- `app/repositories/`, `app/testing/` y `app/runtime/`: Git, entornos del repositorio, validación y procesos.
+- `app/web/`, `app/storage/` y `app/evidence/`: API/dashboard, persistencia y evidencias.
+- `tests/`: pruebas organizadas por las mismas responsabilidades.
+- `prompts/` y `workflows/`: recursos de ejecución.
+- `docs/`: arquitectura, guías e informes de validación.
+
+Consulta la [guía de estructura](docs/architecture/estructura-proyecto.md) y el [índice de documentación](docs/README.md).
+
+## Ejecutar
+
+Instala `requirements.txt` en un entorno virtual. Para la primera configuración, ejecuta el asistente incluido; los ejemplos `.env.example` y `config.example.json` quedan como referencia manual.
+
+Para crear la configuración inicial con el asistente local, ejecuta `python -m app setup` y abre la dirección que muestra la terminal (por defecto `http://127.0.0.1:8000`). El asistente comprueba el CLI y las conexiones seleccionadas, y guarda los secretos en el `.env` local. Las URLs son editables para servicios alojados por cada organización.
+
+```sh
+python -m app --help
+python -m app <issue-id> --config config.json
+python -m app <issue-id> --source linear --config config.json
+python -m app run --config config.json
+python -m pytest tests -q
+```
+
+Para ejecutar las pruebas de la plataforma en Docker:
+
+```sh
+docker compose run --build --rm tests
+```
+
+El uso de Docker para dependencias y tests de los repositorios gestionados se configura por separado: [guía Docker](docs/guides/docker-repositories.md).

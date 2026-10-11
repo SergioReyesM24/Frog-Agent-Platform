@@ -1,0 +1,71 @@
+{
+  // Codex CLI implementa los cambios y revisa Bugs y PRs.
+  "agents": {
+    "implementer": {
+      "backend": "codex_cli"
+    },
+    "investigator": {
+      "backend": "codex_cli"
+    },
+    "test_writer": {
+      "backend": "codex_cli"
+    },
+    "reviewer": {
+      "backend": "codex_cli"
+    }
+  },
+  // Workflow predeterminado y workflow para revisiones de PR.
+  // Las rutas Jira pueden sobrescribir su rama base; las demás usan jira.base_branch.
+  "routing": {
+    "default": "workflows/simple-change.yaml",
+    "by_source_and_type": {
+      "jira": {
+        "Bug": {
+          "workflow": "workflows/bug-investigation.yaml",
+          "base_branch": "develop"
+        },
+        "Incidencia": {
+          "workflow": "workflows/bug-investigation.yaml",
+          "base_branch": "develop"
+        }
+      },
+      "bitbucket_pr": {
+        "code_review": "workflows/pr-review.yaml"
+      }
+    }
+  },
+  "database_path": "data/orchestrator.db",
+  // Listener port; ORCHESTRATOR_PORT overrides this value.
+  "server": {
+    "port": 8000
+  },
+  // Python minor version used to create each worktree's virtual environment.
+  "python_version": "3.12",
+  // Los clones duraderos y worktrees se organizan por proyecto y componente.
+  "workspace_root": "./workspaces",
+  // Conserva worktrees para continuar sesiones tras cerrar el workflow.
+  "workspace_retention": {
+    "completed_days": 3,
+    "failed_days": 7
+  },
+  "jira": {
+    // Rama base de las ramas nuevas para tickets Jira.
+    "base_branch": "main",
+    "jql": "project = PROJECT",
+    "ready_label": "agent-ready",
+    "poll_interval_seconds": 30
+  },
+  "bitbucket": {
+    // Si se omite, se usa BITBUCKET_URL del entorno o del .env local.
+    "base_url": "https://bitbucket.example.com",
+    "poll_interval_seconds": 60,
+    "cache_root": "workspaces/bitbucket-pr-review"
+  },
+  // Comando de pruebas dentro del worktree. Separa el ejecutable y sus argumentos.
+  "test_command": ["python", "-m", "pytest"],
+  // Mantiene el setup Python local actual. Consulta docs/docker-repositories.md
+  // para habilitar un runtime Docker por repositorio.
+  "repository_runtime": {
+    "mode": "local"
+  }
+}

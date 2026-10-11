@@ -1,0 +1,162 @@
+"""Poll GitHub PRs with review requests for the authenticated user."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timezone
+
+from app.integrations.forges.github.review import GitHubReviewProvider
+from app.reviews.contracts import ReviewIntent, generated_marker
+from app.storage.persistence import RunStore
+
+LOGGER = logging.getLogger(__name__)
+_CURSOR_SOURCE = "github_pr_poll"
+
+
+class GitHubPoller:
+    def __init__(self, interval, provider, store, process, on_stop=None) -> None:
+        self.interval = interval
+        self.provider: GitHubReviewProvider = provider
+        self.store: RunStore = store
+        self.process = process
+        self.on_stop = on_stop
+        self.connection_id = provider.connection_id
+        self.running = False
+        self.last_poll: str | None = None
+        self.tracked_pull_requests: list[str] = []
+        self.current_pull_request: str | None = None
+        self._stop = asyncio.Event()
+
+    async def run(self) -> None:
+        self.running = True
+        try:
+            while not self._stop.is_set():
+                self.last_poll = datetime.now(timezone.utc).isoformat()
+                try:
+                    await self._poll_once()
+                except Exception:
+                    LOGGER.exception("GitHub pull request polling failed")
+                if not self._stop.is_set():
+                    try:
+                        await asyncio.wait_for(self._stop.wait(), timeout=self.interval)
+                    except TimeoutError:
+                        pass
+        finally:
+            self.running = False
+            self.provider.close()
+
+    async def _poll_once(self) -> None:
+        assigned = await asyncio.to_thread(self.provider.assigned_open_pull_requests)
+        cursors = self.store.list_poll_cursors(
+            _CURSOR_SOURCE, connection_id=self.connection_id
+        )
+        tracked = [row["external_id"].rsplit("#", 1)[-1] for row in cursors]
+        numbers = sorted(set(assigned) | set(tracked), key=int)
+        self.tracked_pull_requests = numbers
+        for number in numbers:
+            if self._stop.is_set():
+                return
+            self.current_pull_request = number
+            try:
+                await self._review_if_changed(number)
+            except Exception:
+                LOGGER.exception("Could not review GitHub pull request #%s", number)
+            finally:
+                self.current_pull_request = None
+
+    async def _review_if_changed(self, number: str) -> None:
+        identity = f"{self.provider.owner}/{self.provider.repository}#{number}"
+        cursor = self.store.get_poll_cursor(
+            _CURSOR_SOURCE, identity, connection_id=self.connection_id
+        )
+        try:
+            base_sha, head_sha = await asyncio.to_thread(
+                self.provider.pull_request_revisions, number
+            )
+        except RuntimeError as error:
+            if "not open" in str(error).lower():
+                self.store.delete_poll_cursor(
+                    _CURSOR_SOURCE, identity, connection_id=self.connection_id
+                )
+                return
+            raise
+        previous = _read_cursor(cursor.get("cursor") if cursor else None)
+        snapshot = await asyncio.to_thread(
+            self.provider.fetch_snapshot,
+            _identity(self.provider, number),
+            intent=ReviewIntent.INITIAL,
+        )
+        comments = [
+            comment
+            for comment in snapshot.comments
+            if comment.id.isdecimal()
+            and generated_marker(comment.body) is None
+            and int(comment.id) > int(previous["comment_id"])
+        ]
+        initial = cursor is None or not bool(cursor["initialized"])
+        changed = initial or previous["head_sha"] != head_sha or bool(comments)
+        if changed:
+            intent = (
+                ReviewIntent.INITIAL
+                if initial
+                else ReviewIntent.COMMENT_RESPONSE
+                if comments
+                else ReviewIntent.REREVIEW
+            )
+            snapshot = await asyncio.to_thread(
+                self.provider.fetch_snapshot,
+                _identity(self.provider, number),
+                intent=intent,
+                new_comment_ids=tuple(comment.id for comment in comments),
+            )
+            await self.process(snapshot, initial, comments)
+        latest_comment = max(
+            (int(comment.id) for comment in snapshot.comments
+             if comment.id.isdecimal() and generated_marker(comment.body) is None),
+            default=int(previous["comment_id"]),
+        )
+        self.store.set_poll_cursor(
+            _CURSOR_SOURCE,
+            identity,
+            True,
+            json.dumps(
+                {"base_sha": base_sha, "head_sha": head_sha, "comment_id": str(latest_comment)},
+                separators=(",", ":"),
+            ),
+            connection_id=self.connection_id,
+        )
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self.on_stop is not None:
+            self.on_stop()
+
+
+def _identity(provider: GitHubReviewProvider, number: str):
+    from app.reviews.contracts import PullRequestIdentity
+
+    return PullRequestIdentity(
+        source="github_pr",
+        connection_id=provider.connection_id,
+        repository_id=f"{provider.owner}/{provider.repository}",
+        pull_request_id=number,
+    )
+
+
+def _read_cursor(value: str | None) -> dict[str, str]:
+    if value is None:
+        return {"base_sha": "", "head_sha": "", "comment_id": "0"}
+    try:
+        decoded = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return {"base_sha": "", "head_sha": "", "comment_id": "0"}
+    if not isinstance(decoded, dict):
+        return {"base_sha": "", "head_sha": "", "comment_id": "0"}
+    comment_id = decoded.get("comment_id", "0")
+    return {
+        "base_sha": decoded.get("base_sha", "") if isinstance(decoded.get("base_sha"), str) else "",
+        "head_sha": decoded.get("head_sha", "") if isinstance(decoded.get("head_sha"), str) else "",
+        "comment_id": comment_id if isinstance(comment_id, str) and comment_id.isdecimal() else "0",
+    }

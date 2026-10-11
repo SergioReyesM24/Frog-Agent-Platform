@@ -1,0 +1,12 @@
+# Nombre del workflow registrado en el historial.
+name: bitbucket-pr-review
+# Revisión de PR: este workflow no ejecuta comandos ni modifica el worktree.
+steps:
+  # Identificador del paso; se usa para asociar la salida estructurada del revisor.
+  - id: review
+    # El único tipo de paso permitido en este flujo de revisión.
+    type: agent
+    # Rol configurado en agents.reviewer.backend.
+    agent: reviewer
+    # Límite para leer el repositorio y responder con hallazgos en JSON.
+    timeout_minutes: 30

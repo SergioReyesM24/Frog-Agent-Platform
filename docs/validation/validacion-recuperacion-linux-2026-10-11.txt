@@ -1,0 +1,10 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.6.0 -- /tmp/frog-recovery-validation-ib0jyt1x/venv/bin/python
+cachedir: .pytest_cache
+rootdir: /mnt/c/Users/Sergi/Documents/ChatGPT/Frog Agent Platform
+plugins: anyio-4.15.1
+collecting ... collected 1 item
+
+tests/test_bitbucket_fix.py::BitbucketFixTest::test_committed_legacy_sha_survives_restart_without_rerunning_agent <- C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\test_bitbucket_fix.py PASSED [100%]
+
+============================== 1 passed in 1.20s ===============================

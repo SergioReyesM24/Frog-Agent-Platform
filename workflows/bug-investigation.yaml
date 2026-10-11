@@ -1,0 +1,17 @@
+name: bug-investigation
+steps:
+  - id: prepare_repository
+    type: command
+    command: repository_setup
+  - id: investigate
+    type: agent
+    agent: investigator
+    timeout_minutes: 30
+  - id: write_regression_test
+    type: agent
+    agent: test_writer
+    timeout_minutes: 30
+  - id: implement_fix
+    type: agent
+    agent: implementer
+    timeout_minutes: 30

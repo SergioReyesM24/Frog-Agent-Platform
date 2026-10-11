@@ -1,0 +1,851 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orquestador · Ejecuciones</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f4f7fb;
+      color: #1b2940;
+      --surface: #fff;
+      --canvas: #f4f7fb;
+      --ink: #1b2940;
+      --muted: #73829a;
+      --line: #dce5ef;
+      --blue: #1764d8;
+      --green: #109574;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; border-top: 4px solid #c9e6e1; background: var(--canvas); line-height: 1.5; }
+    a { color: inherit; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    .shell { max-width: 1360px; margin: auto; padding: 0 32px 72px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin: 0 -32px;
+      padding: 20px 32px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+    }
+    header > div:first-child { position: relative; min-height: 44px; padding-left: 56px; }
+    header > div:first-child::before {
+      position: absolute;
+      top: 2px;
+      left: 0;
+      display: grid;
+      width: 42px;
+      height: 42px;
+      place-items: center;
+      border-radius: 11px;
+      background: linear-gradient(145deg, #2780f5, #12b8c6);
+      box-shadow: 0 3px 8px rgb(25 100 190 / 18%);
+      color: #fff;
+      content: "↗";
+      font-size: 23px;
+      font-weight: 500;
+    }
+    .eyebrow { color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; }
+    h1 { margin: 0; color: var(--ink); font-size: 25px; font-weight: 700; letter-spacing: -.035em; line-height: 1.2; }
+    h2 { margin: 0; color: var(--ink); font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
+    p { margin: 0; }
+    .muted, .meta, dt { color: var(--muted); }
+    header .muted { margin-top: 3px; font-size: 13px; }
+    .meta { font-size: 12px; }
+    .connection {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 38px;
+      padding: 8px 13px;
+      border: 1px solid #cfe7de;
+      border-radius: 999px;
+      background: #f1faf6;
+      color: #167656;
+      font-size: 12px;
+      font-weight: 650;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #e6a33b; }
+    .connection.online .dot { background: #18a87e; box-shadow: 0 0 0 3px rgb(24 168 126 / 12%); }
+    .connection.offline { border-color: #f0d1d4; background: #fff5f5; color: #a83f4c; }
+    .connection.offline .dot { background: #d85663; }
+    .overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 24px 0 34px; }
+    .stat {
+      min-width: 0;
+      padding: 16px 19px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: 0 2px 5px rgb(26 50 82 / 3%);
+    }
+    .stat strong { display: block; color: var(--blue); font-size: 27px; font-weight: 700; letter-spacing: -.035em; line-height: 1.25; }
+    .stat span { color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .045em; text-transform: uppercase; }
+    section { margin-top: 29px; }
+    .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
+    .section-heading h2 { display: flex; align-items: center; gap: 9px; }
+    .section-heading h2::before { width: 7px; height: 7px; border-radius: 50%; background: #3981eb; content: ""; }
+    .runs { display: grid; gap: 9px; }
+    .run, .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 2px 5px rgb(26 50 82 / 3%); }
+    .run {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 15px 18px;
+      text-decoration: none;
+      transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease, transform .16s ease;
+    }
+    .run:hover { transform: translateY(-1px); border-color: #b4cef1; background: #fcfdff; box-shadow: 0 5px 12px rgb(26 73 133 / 7%); }
+    .run:focus-visible, .back:focus-visible, button:focus-visible, .log-step summary:focus-visible { outline: 3px solid rgb(36 112 224 / 27%); outline-offset: 2px; }
+    .run strong { display: block; color: #175bbb; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+    .run .meta { display: block; margin-top: 3px; overflow-wrap: anywhere; }
+    .run-group { display: block; padding: 0; }
+    .run-group-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 18px; cursor: pointer; list-style: none; }
+    .run-group-summary::-webkit-details-marker { display: none; }
+    .run-group-summary::after { color: var(--muted); content: "⌄"; font-size: 17px; }
+    .run-group[open] > .run-group-summary::after { content: "⌃"; }
+    .run-group-summary:focus-visible { outline: 3px solid rgb(36 112 224 / 27%); outline-offset: -3px; }
+    .run-group-summary .badge, .run-group-workflow .badge { flex-shrink: 0; }
+    .run-group-history { display: grid; gap: 10px; margin: 0; padding: 0 18px 15px; list-style: none; }
+    .run-group-workflow { padding-top: 9px; border-top: 1px solid var(--line); }
+    .run-group-workflow a { color: #175bbb; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+    .run-group-steps { display: grid; gap: 4px; margin: 7px 0 0 18px; padding: 0; color: var(--muted); font-size: 11px; }
+    .badge { display: inline-block; border: 1px solid #e1e7ef; border-radius: 999px; background: #f3f6fa; color: #53647c; padding: 4px 10px; font-size: 11px; font-weight: 700; letter-spacing: .035em; }
+    .badge.running { border-color: #cfe0fb; background: #edf5ff; color: #1764c0; }
+    .badge.success { border-color: #cceadd; background: #eef9f3; color: #16815e; }
+    .badge.failed { border-color: #f1d4d5; background: #fff2f2; color: #b3434e; }
+    .badge.cancelled { border-color: #f0e0bd; background: #fff8e9; color: #926819; }
+    .badge.needs-evidence { border-color: #f0e0bd; background: #fff8e9; color: #926819; }
+    .empty, .panel { padding: 20px; }
+    .empty { border-style: dashed; color: var(--muted); text-align: center; }
+    .back { display: inline-flex; align-items: center; min-height: 36px; margin: 22px 0 12px; color: var(--blue); font-size: 13px; font-weight: 600; text-decoration: none; }
+    .back:hover { text-decoration: underline; }
+    .detail-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .detail-head h2 { max-width: 100%; font-size: 21px; overflow-wrap: anywhere; }
+    .pr-link { border: 1px solid #cbdcf4; border-radius: 999px; padding: 5px 10px; color: var(--blue); font-size: 12px; font-weight: 650; text-decoration: none; }
+    .pr-link:hover { border-color: #9dbbe8; background: #f3f8ff; text-decoration: underline; }
+    .pr-link:focus-visible { outline: 3px solid rgb(36 112 224 / 27%); outline-offset: 2px; }
+    #detail-message { min-height: 1.5em; margin-top: 6px; font-size: 13px; }
+    section.panel { margin-top: 14px; }
+    .stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 20px; }
+    .stage { min-width: 0; padding: 12px; border: 1px solid #e4eaf2; border-radius: 9px; background: #f9fbfd; }
+    .stage span { display: block; color: var(--muted); font-size: 11px; }
+    .stage strong { display: block; margin-top: 2px; color: #31435d; font-size: 13px; overflow-wrap: anywhere; }
+    .error { border-color: #efcfd2; background: #fff7f7; color: #a83f4c; white-space: pre-wrap; overflow-wrap: anywhere; }
+    dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 24px; margin: 0; }
+    dl > div { min-width: 0; }
+    dt { margin-bottom: 3px; font-size: 11px; font-weight: 600; }
+    dd { margin: 0; color: #293b54; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+    .files { margin: 12px 0 0; padding-left: 20px; color: #31435d; font-size: 13px; overflow-wrap: anywhere; }
+    .timeline { display: grid; gap: 0; margin: 16px 0 0 5px; padding: 0; list-style: none; }
+    .timeline li {
+      position: relative;
+      display: grid;
+      grid-template-columns: 150px minmax(0, 1fr);
+      gap: 16px;
+      padding: 0 0 17px 20px;
+      border-left: 1px solid #d7e3f1;
+      color: #31435d;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+    .timeline li::before { position: absolute; top: 5px; left: -4px; width: 7px; height: 7px; border: 1px solid #fff; border-radius: 50%; background: #4382dc; box-shadow: 0 0 0 1px #b8cce7; content: ""; }
+    .timeline li:last-child { padding-bottom: 0; border-left-color: transparent; }
+    .timeline time { color: var(--muted); font-size: 11px; }
+    .logs-button, .cancel-button, .workspace-button { min-height: 36px; border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
+    .logs-button { border: 1px solid #1764d8; background: #1764d8; color: #fff; }
+    .logs-button:hover:not(:disabled) { border-color: #0f53bd; background: #0f53bd; }
+    .logs-button:disabled, .cancel-button:disabled, .workspace-button:disabled { cursor: wait; opacity: .65; }
+    .cancel-button { border: 1px solid #edc9cd; background: #fff5f5; color: #a83f4c; }
+    .cancel-button:hover:not(:disabled) { border-color: #e4aeb4; background: #ffeded; }
+    .workspace-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .workspace-button { border: 1px solid #cbd8e8; background: #fff; color: #31435d; }
+    .workspace-button.primary { border-color: #1764d8; background: #1764d8; color: #fff; }
+    .workspace-button.danger { border-color: #edc9cd; color: #a83f4c; }
+    #detail-logs > .muted { font-size: 12px; }
+    .log-step { margin-top: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe; }
+    .log-step summary { cursor: pointer; padding: 12px; color: #31435d; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+    .log-stream { padding: 0 12px 12px; }
+    .log-stream h3 { margin: 6px 0; color: var(--muted); font-size: 11px; }
+    .log-output { max-height: 420px; overflow: auto; margin: 0; padding: 12px; border: 1px solid #263853; border-radius: 8px; background: #142137; color: #e2eaf5; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    [hidden] { display: none !important; }
+    @media (max-width: 680px) {
+      .shell { padding: 0 20px 52px; }
+      header { margin: 0 -20px; padding: 17px 20px; }
+      dl { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+      .timeline li { grid-template-columns: 125px minmax(0, 1fr); gap: 12px; }
+    }
+    @media (max-width: 520px) {
+      .shell { padding: 0 15px 40px; }
+      header { align-items: flex-start; margin: 0 -15px; padding: 16px 15px; }
+      header > div:first-child { padding-left: 49px; }
+      header > div:first-child::before { width: 38px; height: 38px; }
+      h1 { font-size: 22px; }
+      .connection { margin-left: 49px; }
+      .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 17px 0 28px; }
+      .stat { padding: 13px 14px; }
+      .stat:last-child { grid-column: 1 / -1; }
+      .stat strong { font-size: 24px; }
+      .section-heading { align-items: flex-start; flex-direction: column; gap: 3px; }
+      .run { align-items: flex-start; padding: 14px; }
+      .run .badge { align-self: center; }
+      .panel, .empty { padding: 16px; }
+      .detail-head { gap: 8px; }
+      .detail-head h2 { font-size: 18px; }
+      .timeline li { grid-template-columns: 1fr; gap: 1px; }
+    }
+    @media (max-width: 380px) { dl { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <span class="eyebrow">Monitor local</span>
+        <h1>Orquestador</h1>
+        <p class="muted">Ejecuciones de work items en tiempo real</p>
+      </div>
+      <div class="connection" id="connection" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span><span id="health">Conectando…</span>
+      </div>
+    </header>
+
+    <div id="overview">
+      <div class="overview">
+        <div class="stat"><strong id="current-count">—</strong><span>En curso</span></div>
+        <div class="stat"><strong id="recent-count">—</strong><span>Recientes</span></div>
+        <div class="stat"><strong id="updated-at">—</strong><span>Última actualización</span></div>
+      </div>
+      <section aria-labelledby="current-title">
+        <div class="section-heading"><h2 id="current-title">En curso</h2><span class="meta">Más recientes primero</span></div>
+        <div id="current-runs" class="runs"></div>
+      </section>
+      <section aria-labelledby="recent-title">
+        <div class="section-heading"><h2 id="recent-title">Historial reciente</h2><span class="meta">Hasta 20 ejecuciones</span></div>
+        <div id="recent-runs" class="runs"></div>
+      </section>
+      <section id="retained-section" aria-labelledby="retained-title" hidden>
+        <div class="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span class="meta">Sesiones que puedes reanudar</span></div>
+        <div id="retained-workspaces" class="runs"></div>
+      </section>
+    </div>
+
+    <div id="detail" hidden>
+      <a class="back" href="/">← Volver a ejecuciones</a>
+      <div class="detail-head"><h2 id="issue-title">Detalle</h2><span class="badge" id="issue-status"></span><a class="pr-link" id="external-link" target="_blank" rel="noopener noreferrer" hidden>Ver tarea</a><button class="cancel-button" id="cancel-run" type="button" hidden>Cancelar agente</button></div>
+      <p class="muted" id="detail-message" role="status" aria-live="polite">Cargando…</p>
+      <section class="panel" id="detail-fields" hidden>
+        <dl id="run-fields"></dl>
+        <div class="stages" id="run-stages" aria-label="Pasos del workflow"></div>
+      </section>
+      <section class="panel error" id="detail-error" hidden aria-label="Error"></section>
+      <section class="panel" id="detail-workspace" hidden>
+        <div class="section-heading">
+          <h2>Workspace retenido</h2>
+          <span class="meta" id="workspace-retention-status"></span>
+        </div>
+        <p class="muted" id="workspace-retention-last-used"></p>
+        <div class="workspace-actions">
+          <span id="resume-sessions"></span>
+          <button class="workspace-button" id="keep-workspace" type="button">Mantener workspace</button>
+          <button class="workspace-button danger" id="delete-workspace" type="button">Eliminar ahora</button>
+        </div>
+      </section>
+      <section class="panel" id="detail-files" hidden>
+        <h2>Archivos modificados</h2>
+        <ul class="files" id="changed-files"></ul>
+      </section>
+      <section class="panel" id="detail-timeline" hidden>
+        <h2>Timeline</h2>
+        <ol class="timeline" id="run-events"></ol>
+      </section>
+      <section class="panel" id="detail-logs" hidden>
+        <div class="section-heading">
+          <h2>Logs de ejecución</h2>
+          <button class="logs-button" id="load-logs" type="button">Mostrar logs</button>
+        </div>
+        <p class="muted">Muestra la ejecuci&oacute;n completa y actualiza la salida autom&aacute;ticamente mientras sigue activa.</p>
+        <div id="run-logs" hidden></div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const issueKey = new URLSearchParams(window.location.search).get("issue");
+    const source = new URLSearchParams(window.location.search).get("source");
+    const connectionId = new URLSearchParams(window.location.search).get("connection_id");
+    function scopeQuery(scopeSource = source, scopeConnection = connectionId) {
+      const query = new URLSearchParams();
+      if (scopeSource) query.set("source", scopeSource);
+      if (scopeConnection) query.set("connection_id", scopeConnection);
+      return query;
+    }
+    const selectedRunId = new URLSearchParams(window.location.search).get("run_id");
+    const element = (id) => document.getElementById(id);
+    let displayedRunId = null;
+    let logsRequested = false;
+    let logsLoading = false;
+    const expandedRunCards = new Set();
+
+    if (issueKey) {
+      element("overview").hidden = true;
+      element("detail").hidden = false;
+      element("issue-title").textContent = issueKey;
+    }
+
+    function timestamp(value) {
+      if (!value) return "—";
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("es-ES", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23"
+      });
+    }
+
+    function httpUrl(value) {
+      try {
+        const url = new URL(value);
+        return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password
+          ? url.href : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function elapsed(run) {
+      if (!run.started_at) return "—";
+      const start = new Date(run.started_at).getTime();
+      const end = run.finished_at ? new Date(run.finished_at).getTime() : Date.now();
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "—";
+      const seconds = Math.floor((end - start) / 1000);
+      const hours = Math.floor(seconds / 3600);
+      const minutes = Math.floor((seconds % 3600) / 60);
+      return [hours && hours + "h", (hours || minutes) && minutes + "m", seconds % 60 + "s"].filter(Boolean).join(" ");
+    }
+
+    function summary(value) {
+      if (!value) return "—";
+      return String(value).split(/\r?\n/, 1)[0]
+        .replace(/(Bearer\s+|(?:token|password|secret|api[_-]?key)\s*[:=]\s*)\S+/gi, "$1[oculto]")
+        .slice(0, 240);
+    }
+
+    function badge(target, status) {
+      const appearance = { RUNNING: "running", SUCCESS: "success", RED_CONFIRMED: "success", GREEN_CONFIRMED: "success", FIX_VERIFIED: "success", REVIEW_APPROVED: "success", COMMIT_SUCCESS: "success", PUSH_SUCCESS: "success", BUG_COMPLETED: "success", PROTECTED_TEST_MODIFIED: "failed", FIX_FAILED: "failed", REGRESSION_FAILED: "failed", REVIEWER_MODIFIED_FILES: "failed", NEEDS_CHANGES: "failed", REVIEW_FAILED: "failed", FAILED: "failed", NEEDS_EVIDENCE: "needs-evidence", CANCELLED: "cancelled", INTERRUPTED: "cancelled" };
+      target.className = "badge " + (appearance[status] || "");
+      target.textContent = status || "—";
+    }
+
+    function showGroupedRun(run) {
+      const card = document.createElement("details");
+      card.className = "run run-group";
+      const cardKey = "execution:" + (run.fix_execution_id ?? run.workflow_run_id);
+      card.open = expandedRunCards.has(cardKey);
+      card.addEventListener("toggle", () => {
+        if (card.open) expandedRunCards.add(cardKey);
+        else expandedRunCards.delete(cardKey);
+      });
+      const header = document.createElement("summary");
+      header.className = "run-group-summary";
+      const description = document.createElement("div");
+      const name = document.createElement("strong");
+      name.textContent = run.workflow_name || "Ejecución";
+      const meta = document.createElement("span");
+      meta.className = "meta";
+      const executions = (run.workflow_history || []).length;
+      meta.textContent = [run.external_id || run.issue_key, run.fix_request_id == null ? null : "Comentario #" + run.fix_request_id, executions + (executions === 1 ? " ejecución" : " ejecuciones"), timestamp(run.started_at), elapsed(run)].filter(Boolean).join(" · ");
+      description.append(name, meta);
+      const state = document.createElement("span");
+      badge(state, run.status);
+      header.append(description, state);
+      card.append(header);
+
+      const history = document.createElement("ol");
+      history.className = "run-group-history";
+      for (const workflow of run.workflow_history || []) {
+        const entry = document.createElement("li");
+        const workflowHeader = document.createElement("div");
+        workflowHeader.className = "run-group-workflow";
+        const link = document.createElement("a");
+        const query = scopeQuery(run.source, run.connection_id);
+        query.set("issue", run.external_id || run.issue_key);
+        if (workflow.workflow_run_id != null) query.set("run_id", workflow.workflow_run_id);
+        link.href = "/?" + query;
+        link.textContent = [workflow.workflow_name, timestamp(workflow.started_at), elapsed(workflow)].filter(Boolean).join(" · ");
+        const workflowState = document.createElement("span");
+        badge(workflowState, workflow.status);
+        workflowHeader.append(link, workflowState);
+        entry.append(workflowHeader);
+
+        if (workflow.steps?.length) {
+          const steps = document.createElement("ol");
+          steps.className = "run-group-steps";
+          for (const step of workflow.steps) {
+            const stepEntry = document.createElement("li");
+            stepEntry.textContent = [
+              step.id + " (" + step.type + ")",
+              step.backend,
+              step.status,
+              step.exit_code == null ? null : "exit " + step.exit_code
+            ].filter(Boolean).join(" · ");
+            steps.append(stepEntry);
+          }
+          entry.append(steps);
+        }
+        history.append(entry);
+      }
+      card.append(history);
+      return card;
+    }
+
+    function showRuns(target, runs, emptyMessage) {
+      const cards = runs.map((run) => {
+        if (run.workflow_history?.length) return showGroupedRun(run);
+        const link = document.createElement("a");
+        link.className = "run";
+        const query = scopeQuery(run.source, run.connection_id);
+        query.set("issue", run.external_id || run.issue_key);
+        if (run.workflow_run_id != null) query.set("run_id", run.workflow_run_id);
+        link.href = "/?" + query;
+        const description = document.createElement("span");
+        const name = document.createElement("strong");
+        name.textContent = run.external_id || run.issue_key;
+        const summary = document.createElement("span");
+        summary.className = "meta";
+        summary.textContent = [run.source || "default", run.workflow_name || run.repository || "Sin workflow", run.gate_status || run.phase || run.workflow_status || "—", timestamp(run.started_at), elapsed(run)].join(" · ");
+        description.append(name, summary);
+        const state = document.createElement("span");
+        badge(state, run.status);
+        link.append(description, state);
+        return link;
+      });
+      if (!cards.length) {
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = emptyMessage;
+        cards.push(empty);
+      }
+      target.replaceChildren(...cards);
+    }
+
+    function showWorkspaces(workspaces) {
+      const target = element("retained-workspaces");
+      element("retained-section").hidden = !workspaces.length;
+      const cards = workspaces.map((workspace) => {
+        const link = document.createElement("a");
+        link.className = "run";
+        const query = scopeQuery(workspace.source, workspace.connection_id);
+        query.set("issue", workspace.external_id || workspace.issue_key);
+        link.href = "/?" + query;
+        const description = document.createElement("span");
+        const name = document.createElement("strong");
+        name.textContent = workspace.external_id || workspace.issue_key;
+        const detail = document.createElement("span");
+        detail.className = "meta";
+        const time = workspace.pinned
+          ? "Fijado"
+          : "Caduca en " + Math.ceil(workspace.seconds_remaining / 3600) + " h";
+        detail.textContent = [workspace.repository, workspace.branch, time].join(" · ");
+        description.append(name, detail);
+        const state = document.createElement("span");
+        badge(state, workspace.pinned ? "PINNED" : workspace.outcome.toUpperCase());
+        link.append(description, state);
+        return link;
+      });
+      target.replaceChildren(...cards);
+    }
+
+    function showDetail(run) {
+      const runId = run.workflow_run_id || null;
+      element("detail-logs").hidden = !runId;
+      if (runId !== displayedRunId) {
+        displayedRunId = runId;
+        logsRequested = false;
+        element("run-logs").replaceChildren();
+        element("run-logs").hidden = true;
+        element("load-logs").textContent = "Mostrar logs";
+        element("load-logs").disabled = false;
+      }
+      element("detail-message").textContent = "";
+      element("issue-title").textContent = run.external_id || run.issue_key;
+      badge(element("issue-status"), run.status || run.workflow_status);
+      const externalLink = element("external-link");
+      const externalUrl = httpUrl(run.external_url);
+      externalLink.hidden = !externalUrl;
+      externalLink.textContent = run.external_link_label || "Ver tarea";
+      if (externalUrl) externalLink.href = externalUrl;
+      else externalLink.removeAttribute("href");
+      const activeAgent = (run.available_actions || []).includes("cancel");
+      const cancelButton = element("cancel-run");
+      cancelButton.hidden = !activeAgent;
+      cancelButton.disabled = Boolean(run.cancellation_requested);
+      cancelButton.textContent = run.cancellation_requested
+        ? "Cancelando..." : "Cancelar agente";
+      const fields = [
+        ["Work Item", run.external_id || run.issue_key],
+        ["Source", run.source || "default"],
+        ["External ID", run.external_id || run.issue_key],
+        ["Workflow", run.workflow_name],
+        ["Estado workflow", run.workflow_status],
+        ["Gate de Bug", run.gate_status],
+        ["Paso actual", run.current_step],
+        ["Fase", run.phase],
+        ["Repositorio", run.repository],
+        ["Rama base", run.base_branch],
+        ["Rama", run.branch],
+        ["Workspace", run.workspace],
+        ["Agente actual", run.current_agent],
+        ["Inicio", timestamp(run.started_at)],
+        ["Fin", timestamp(run.finished_at)],
+        ["Duración", elapsed(run)],
+        ["Pruebas", run.tests_status],
+        ["Commit", run.commit_sha],
+        ["Push", run.push_status]
+      ];
+      const entries = fields.map(([label, value]) => {
+        const wrapper = document.createElement("div");
+        const term = document.createElement("dt");
+        const description = document.createElement("dd");
+        term.textContent = label;
+        description.textContent = value || "—";
+        wrapper.append(term, description);
+        return wrapper;
+      });
+      element("run-fields").replaceChildren(...entries);
+      element("detail-fields").hidden = false;
+      const steps = run.steps || [];
+      const workflowStages = steps.length ? steps.map((step) => [
+        step.id + " (" + step.type + ")",
+        [step.status, step.backend, step.exit_code == null ? null : "exit " + step.exit_code,
+          step.duration == null ? elapsed(step) : Math.floor(step.duration) + "s"].filter(Boolean).join(" · ")
+      ]) : [
+        ["Agente", run.current_agent],
+        ["Tests", run.tests_status]
+      ];
+      const stages = [
+        ...workflowStages,
+        ["Commit", run.commit_sha ? "Registrado" : null],
+        ["Push", run.push_status]
+      ].map(([label, value]) => {
+        const stage = document.createElement("div");
+        stage.className = "stage";
+        const name = document.createElement("span");
+        name.textContent = label;
+        const state = document.createElement("strong");
+        state.textContent = value || "—";
+        stage.append(name, state);
+        return stage;
+      });
+      element("run-stages").replaceChildren(...stages);
+      const error = [run.error ? summary(run.error) : null, run.error_detail]
+        .filter(Boolean).join("\n");
+      element("detail-error").textContent = error;
+      element("detail-error").hidden = !error;
+      showWorkspaceRetention(run.workspace_retention);
+      const files = (run.changed_files || []).map((path) => {
+        const item = document.createElement("li");
+        item.textContent = path;
+        return item;
+      });
+      element("changed-files").replaceChildren(...files);
+      element("detail-files").hidden = !files.length;
+      const events = (run.events || []).map((event) => {
+        const item = document.createElement("li");
+        const time = document.createElement("time");
+        time.textContent = timestamp(event.timestamp);
+        const message = document.createElement("span");
+        message.textContent = summary(event.message);
+        item.append(time, message);
+        return item;
+      });
+      element("run-events").replaceChildren(...events);
+      element("detail-timeline").hidden = !events.length;
+    }
+
+    function showWorkspaceRetention(retention) {
+      const panel = element("detail-workspace");
+      panel.hidden = !retention;
+      if (!retention) return;
+
+      const status = retention.pinned
+        ? "Fijado; no se eliminará automáticamente"
+        : retention.active
+          ? "Hay una terminal abierta; la limpieza esperará"
+          : "Se eliminará en " + Math.ceil(retention.seconds_remaining / 3600) + " h";
+      element("workspace-retention-status").textContent = status;
+      element("workspace-retention-last-used").textContent =
+        "Último uso: " + timestamp(retention.last_used_at);
+
+      const buttons = Object.entries(retention.sessions || {}).filter(([, session]) => session.available)
+        .map(([backend, session]) => {
+          const button = document.createElement("button");
+          button.className = "workspace-button primary";
+          button.type = "button";
+          button.disabled = retention.active;
+          const name = session.display_name || backend;
+          button.textContent = session.active ? name + " abierto" : "Continuar con " + name;
+          button.addEventListener("click", () => workspaceAction(
+            "sessions/" + encodeURIComponent(backend) + "/open", "Terminal de " + name + " abierta."));
+          return button;
+        });
+      element("resume-sessions").replaceChildren(...buttons);
+
+      const keep = element("keep-workspace");
+      keep.textContent = retention.pinned ? "Liberar workspace" : "Mantener workspace";
+      keep.dataset.pinned = String(retention.pinned);
+      element("delete-workspace").disabled = retention.active;
+    }
+
+    async function workspaceAction(action, successMessage, discardChanges = false) {
+      const query = scopeQuery();
+      if (discardChanges) query.set("discard_changes", "true");
+      const url = "/api/workspaces/" + encodeURIComponent(issueKey) + "/" + action
+        + "?" + query.toString();
+      try {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "X-Requested-With": "XMLHttpRequest" }
+        });
+        const body = await response.json();
+        if (!response.ok) {
+          const detail = body.detail;
+          if (action === "delete" && !discardChanges
+              && detail?.code === "UNCOMMITTED_CHANGES") {
+            const files = Array.isArray(detail.changed_files) ? detail.changed_files : [];
+            const warning = [
+              "Estos cambios locales se perderán:",
+              "",
+              ...(files.length ? files.map((path) => "• " + path) : ["(sin lista de archivos)"]),
+              "",
+              "Se eliminará todo el workspace, incluidos archivos ignorados. La rama Git se conservará.",
+              "¿Descartar los cambios y continuar?"
+            ].join("\n");
+            if (window.confirm(warning)) {
+              return workspaceAction(action, successMessage, true);
+            }
+            element("detail-message").textContent =
+              "Borrado cancelado; se conservaron el workspace y sus cambios.";
+            return;
+          }
+          throw new Error(typeof detail === "string"
+            ? detail : detail?.message || "No se pudo completar la acción.");
+        }
+        element("detail-message").textContent = successMessage;
+        await refresh();
+      } catch (error) {
+        element("detail-message").textContent = error.message || "No se pudo completar la acción.";
+      }
+    }
+
+    function renderLogs(steps) {
+      const previous = new Map(Array.from(element("run-logs").querySelectorAll(".log-step"))
+        .map((details) => {
+          const outputs = Array.from(details.querySelectorAll(".log-output"));
+          return [details.dataset.logKey, {
+            open: details.open,
+            initialized: details.dataset.initialized === "true",
+            scrollTops: outputs.map((output) => output.scrollTop),
+            atBottom: outputs.map((output) => output.scrollTop + output.clientHeight
+              >= output.scrollHeight - 8)
+          }];
+        }));
+      const entries = steps.map((step) => {
+        const details = document.createElement("details");
+        details.className = "log-step";
+        const logKey = step.step_id + ":" + step.attempt;
+        details.dataset.logKey = logKey;
+        const previousView = previous.get(logKey);
+        details.dataset.initialized = String(previousView?.initialized || false);
+        details.open = previousView ? previousView.open : step.status === "RUNNING";
+        details.addEventListener("toggle", () => {
+          if (details.open && details.dataset.initialized !== "true") {
+            requestAnimationFrame(() => {
+              for (const output of details.querySelectorAll(".log-output")) {
+                output.scrollTop = output.scrollHeight;
+              }
+              details.dataset.initialized = "true";
+            });
+          }
+        });
+        const heading = document.createElement("summary");
+        heading.textContent = [
+          step.step_id + " (" + step.step_type + ")",
+          step.backend,
+          step.role,
+          "intento " + step.attempt,
+          step.status,
+          step.exit_code == null ? null : "exit " + step.exit_code
+        ].filter(Boolean).join(" · ");
+        details.append(heading);
+        for (const [label, output] of [
+          ["Salida", step.stdout], ["Logs del proceso", step.stderr]
+        ]) {
+          const stream = document.createElement("div");
+          stream.className = "log-stream";
+          const title = document.createElement("h3");
+          title.textContent = label;
+          const text = document.createElement("pre");
+          text.className = "log-output";
+          text.textContent = output || "(sin salida capturada)";
+          stream.append(title, text);
+          details.append(stream);
+        }
+        return details;
+      });
+      if (!entries.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = "Todavía no hay pasos con logs guardados.";
+        entries.push(empty);
+      }
+      element("run-logs").replaceChildren(...entries);
+      element("run-logs").hidden = false;
+      requestAnimationFrame(() => {
+        for (const details of element("run-logs").querySelectorAll(".log-step")) {
+          const previousView = previous.get(details.dataset.logKey);
+          for (const [index, output] of Array.from(
+            details.querySelectorAll(".log-output")
+          ).entries()) {
+            const followBottom = previousView
+              ? previousView.atBottom[index]
+              : true;
+            output.scrollTop = followBottom
+              ? output.scrollHeight
+              : previousView.scrollTops[index];
+          }
+          if (details.open) details.dataset.initialized = "true";
+        }
+      });
+    }
+
+    async function loadLogs(automatic = false) {
+      if (logsLoading) return;
+      logsLoading = true;
+      const button = element("load-logs");
+      if (!automatic) {
+        logsRequested = true;
+        button.disabled = true;
+        button.textContent = "Cargando...";
+      }
+      try {
+        const query = scopeQuery();
+        if (selectedRunId) query.set("run_id", selectedRunId);
+        const url = "/api/runs/" + encodeURIComponent(issueKey) + "/logs?" + query;
+        const response = await fetch(url);
+        if (!response.ok) throw new Error("Network error");
+        const data = await response.json();
+        if (data.workflow_run_id !== displayedRunId) return;
+        renderLogs(data.steps || []);
+        button.textContent = "Actualizar logs";
+      } catch (_error) {
+        if (!automatic) {
+          element("run-logs").textContent = "No se pudieron cargar los logs.";
+          element("run-logs").hidden = false;
+          button.textContent = "Reintentar";
+        }
+      } finally {
+        logsLoading = false;
+        if (!automatic) button.disabled = false;
+      }
+    }
+
+    element("load-logs").addEventListener("click", () => loadLogs());
+
+    async function cancelRun() {
+      const button = element("cancel-run");
+      button.disabled = true;
+      button.textContent = "Cancelando...";
+      try {
+        const url = "/api/runs/" + encodeURIComponent(issueKey) + "/cancel?" + scopeQuery();
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "X-Requested-With": "XMLHttpRequest" }
+        });
+        if (!response.ok) throw new Error("Network error");
+        element("detail-message").textContent = "Cancelacion solicitada.";
+      } catch (_error) {
+        button.disabled = false;
+        button.textContent = "Cancelar agente";
+        element("detail-message").textContent = "No se pudo solicitar la cancelacion.";
+      }
+    }
+
+    element("cancel-run").addEventListener("click", cancelRun);
+
+    element("keep-workspace").addEventListener("click", () => {
+      const action = element("keep-workspace").dataset.pinned === "true" ? "unpin" : "pin";
+      const message = action === "pin"
+        ? "Workspace fijado; no se eliminará automáticamente."
+        : "Workspace liberado; vuelve a contar el plazo de retención.";
+      workspaceAction(action, message);
+    });
+    element("delete-workspace").addEventListener("click", () => {
+      if (window.confirm("¿Eliminar todo el workspace retenido? La rama Git se conservará. "
+          + "Si hay cambios locales, se mostrará la lista para confirmar su descarte.")) {
+        workspaceAction("delete", "Workspace eliminado.");
+      }
+    });
+
+    async function refresh() {
+      try {
+        const requests = [
+          fetch("/api/health"),
+          fetch("/api/runs"),
+          fetch("/api/workspaces")
+        ];
+        if (issueKey) {
+          const query = scopeQuery();
+          if (selectedRunId) query.set("run_id", selectedRunId);
+          requests.push(fetch("/api/runs/" + encodeURIComponent(issueKey) + "?" + query));
+        }
+        const [healthResponse, runsResponse, workspacesResponse, detailResponse] = await Promise.all(requests);
+        if (!healthResponse.ok || !runsResponse.ok || !workspacesResponse.ok) throw new Error("Network error");
+        const health = await healthResponse.json();
+        const runs = await runsResponse.json();
+        const online = health.status === "ok";
+        element("connection").className = "connection " + (online ? "online" : "offline");
+        element("health").textContent = online ? "Poller activo" : "Poller detenido";
+        element("current-count").textContent = runs.current.length;
+        element("recent-count").textContent = runs.recent.length;
+        element("updated-at").textContent = new Date().toLocaleTimeString("es-ES");
+        showRuns(element("current-runs"), runs.current, "No hay ejecuciones en curso.");
+        showRuns(element("recent-runs"), runs.recent, "Aún no hay ejecuciones finalizadas.");
+        showWorkspaces(await workspacesResponse.json());
+        if (detailResponse) {
+          if (detailResponse.status === 404) {
+            element("detail-fields").hidden = true;
+            element("detail-files").hidden = true;
+            element("detail-error").hidden = true;
+            element("detail-timeline").hidden = true;
+            element("issue-status").textContent = "";
+            element("detail-message").textContent = "No se encontró esta ejecución.";
+          } else {
+            if (!detailResponse.ok) throw new Error("Network error");
+            showDetail(await detailResponse.json());
+            if (logsRequested) await loadLogs(true);
+          }
+        }
+      } catch (_error) {
+        element("connection").className = "connection offline";
+        element("health").textContent = "Sin conexión";
+        if (issueKey) element("detail-message").textContent = "No se puede actualizar el detalle.";
+      } finally {
+        window.setTimeout(refresh, 1500);
+      }
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

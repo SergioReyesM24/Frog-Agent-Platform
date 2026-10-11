@@ -1,0 +1,36 @@
+"""Mark workflows left running by a previous process as interrupted."""
+
+import logging
+from typing import Protocol
+
+
+class RecoveryStore(Protocol):
+    def incomplete_runs(self) -> list[dict]: ...
+
+    def finish_workflow(self, run_id: int, status: str) -> None: ...
+
+    def get_run(self, run_id: int) -> dict | None: ...
+
+LOGGER = logging.getLogger(__name__)
+
+
+def detect_interrupted_runs(
+    store: RecoveryStore, logger: logging.Logger | None = None
+) -> list[dict]:
+    """Close persisted running workflows and return their historical snapshots."""
+    active_logger = logger if logger is not None else LOGGER
+    interrupted = []
+    for run in store.incomplete_runs():
+        store.finish_workflow(run["id"], "INTERRUPTED")
+        active_logger.info(
+            "Interrupted workflow run id=%s work_item_id=%s source=%s external_id=%s current_step=%s",
+            run["id"],
+            run["work_item_id"],
+            run["source"],
+            run["external_id"],
+            run["current_step"],
+        )
+        snapshot = store.get_run(run["id"])
+        assert snapshot is not None
+        interrupted.append(snapshot)
+    return interrupted

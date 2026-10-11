@@ -1,0 +1,1839 @@
+"""Durable work-item and workflow history for supported SQL databases."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    PrimaryKeyConstraint,
+    String,
+    Table,
+    create_engine,
+    delete,
+    event,
+    func,
+    insert,
+    select,
+    update,
+)
+from sqlalchemy import inspect as sqlalchemy_inspect
+from sqlalchemy.dialects.postgresql import Insert as PostgreSQLInsert
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import URL, Connection, make_url
+from sqlalchemy.pool import NullPool
+
+from app.domain import RunIdentity, WorkItem, WorkKind
+from app.evidence.models import EvidenceBundle
+from app.runtime.redaction import redact_output
+
+_metadata = MetaData()
+_work_items = Table(
+    "work_items",
+    _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("source", String, nullable=False),
+    Column("connection_id", String, nullable=False, default="default"),
+    Column("external_id", String, nullable=False),
+    Column("source_revision", String),
+    Column("type", String, nullable=False),
+    Column("kind", String, nullable=False, default="change"),
+    Column("state", String, nullable=False),
+    Column("title", String, nullable=False),
+    Column("description", String, nullable=False),
+    Column("repository", String, nullable=False),
+    Column("base_branch", String),
+    Column("branch", String, nullable=False),
+    Column("workspace", String, nullable=False),
+    Column("source_metadata", JSON),
+    Column("created_at", String, nullable=False),
+    Column("updated_at", String, nullable=False),
+)
+_workflow_runs = Table(
+    "workflow_runs",
+    _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("work_item_id", ForeignKey("work_items.id"), nullable=False),
+    Column("workflow_name", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("workflow_family", String),
+    Column("parent_run_id", Integer),
+    Column("group_id", String),
+    Column("execution_kind", String),
+    Column("gate_status", String),
+    Column("current_step", String),
+    Column("started_at", String, nullable=False),
+    Column("finished_at", String),
+)
+_step_runs = Table(
+    "step_runs",
+    _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("workflow_run_id", ForeignKey("workflow_runs.id"), nullable=False),
+    Column("step_id", String, nullable=False),
+    Column("step_type", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("started_at", String, nullable=False),
+    Column("finished_at", String),
+    Column("attempt", Integer, nullable=False),
+    Column("exit_code", Integer),
+    Column("stdout", String),
+    Column("stderr", String),
+)
+_agent_runs = Table(
+    "agent_runs",
+    _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("step_run_id", ForeignKey("step_runs.id"), nullable=False),
+    Column("backend", String, nullable=False),
+    Column("role", String, nullable=False),
+    Column("prompt", String, nullable=False),
+    Column("raw_output", String, nullable=False),
+    Column("parsed_output", JSON),
+    Column("exit_code", Integer),
+    Column("session_id", String),
+    Column("active_pid", Integer),
+    Column("started_at", String, nullable=False),
+    Column("finished_at", String, nullable=False),
+)
+_workspace_retention = Table(
+    "workspace_retention",
+    _metadata,
+    Column("workspace", String, primary_key=True),
+    Column("source", String, nullable=False),
+    Column("connection_id", String, nullable=False, default="default"),
+    Column("external_id", String, nullable=False),
+    Column("repository_path", String, nullable=False),
+    Column("workspace_root", String, nullable=False),
+    Column("base_branch", String, nullable=False),
+    Column("branch", String, nullable=False),
+    Column("outcome", String),
+    Column("retained_at", String),
+    Column("last_used_at", String),
+    Column("retention_days", Integer),
+    Column("pinned", Integer, nullable=False, default=0),
+)
+_events = Table(
+    "events",
+    _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("work_item_id", ForeignKey("work_items.id"), nullable=False),
+    Column("type", String, nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("created_at", String, nullable=False),
+)
+_poll_cursors = Table(
+    "poll_cursors",
+    _metadata,
+    Column("source", String, nullable=False),
+    Column("connection_id", String, nullable=False, default="default"),
+    Column("external_id", String, nullable=False),
+    Column("initialized", Integer, nullable=False),
+    Column("activity_id", String, key="cursor", nullable=False),
+    Column("updated_at", String, nullable=False),
+    PrimaryKeyConstraint("connection_id", "source", "external_id"),
+)
+_bug_followups = Table(
+    "bug_followups",
+    _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("work_item_id", ForeignKey("work_items.id"), nullable=False),
+    Column("parent_run_id", ForeignKey("workflow_runs.id"), nullable=False),
+    Column("connection_id", String, nullable=False, default="default"),
+    Column("source", String, nullable=False),
+    Column("issue_key", String, nullable=False),
+    Column("finding", JSON, nullable=False),
+    Column("status", String, nullable=False),
+    Column("run_id", ForeignKey("workflow_runs.id")),
+    Column("error", String),
+    Column("created_at", String, nullable=False),
+    Column("started_at", String),
+    Column("finished_at", String),
+)
+_pr_fixes = Table(
+    "pr_fixes",
+    _metadata,
+    Column("source", String, nullable=False),
+    Column("connection_id", String, nullable=False),
+    Column("external_id", String, nullable=False),
+    Column("comment_id", String, nullable=False),
+    Column("occurrence_id", String, nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("status", String, nullable=False),
+    Column("claimed_status", String),
+    Column("delivery", JSON, nullable=False),
+    Column("result", String),
+    Column("retryable", Integer, nullable=False, default=0),
+    PrimaryKeyConstraint("source", "connection_id", "external_id", "comment_id"),
+)
+Index(
+    "uq_bug_followups_active_issue",
+    _bug_followups.c.source,
+    _bug_followups.c.connection_id,
+    _bug_followups.c.issue_key,
+    unique=True,
+    sqlite_where=_bug_followups.c.status.in_(("PENDING", "RUNNING")),
+    postgresql_where=_bug_followups.c.status.in_(("PENDING", "RUNNING")),
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _redact_json(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_output(value)
+    if isinstance(value, dict):
+        return {key: _redact_json(part) for key, part in value.items()}
+    if isinstance(value, list):
+        return [_redact_json(part) for part in value]
+    return value
+
+
+def _insert_id(connection, table: Table, **values: Any) -> int:
+    return int(
+        connection.execute(insert(table).values(**values)).inserted_primary_key[0]
+    )
+
+
+def _upsert(
+    connection,
+    table: Table,
+    values: dict[str, Any],
+    keys: list[str],
+    updates: dict[str, Any] | None = None,
+) -> None:
+    dialect = connection.dialect.name
+    statement: SQLiteInsert | PostgreSQLInsert
+    if dialect == "sqlite":
+        statement = sqlite_insert(table)
+    elif dialect == "postgresql":
+        statement = postgresql_insert(table)
+    else:
+        raise ValueError(f"Database dialect {dialect!r} is not supported")
+    insert_statement = statement.values(**values)
+    if updates is None:
+        insert_statement = insert_statement.on_conflict_do_nothing(index_elements=keys)
+    else:
+        insert_statement = insert_statement.on_conflict_do_update(
+            index_elements=keys,
+            set_=updates,
+        )
+    connection.execute(insert_statement)
+
+
+def _migrate_pr_fixes(connection: Connection) -> None:
+    inspector = sqlalchemy_inspect(connection)
+    if "pr_fixes" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("pr_fixes")}
+    if "source" in columns:
+        return
+    primary_key = inspector.get_pk_constraint("pr_fixes").get("name")
+    if connection.dialect.name == "sqlite":
+        legacy_expressions = {
+            "connection_id": "connection_id" if "connection_id" in columns else "''",
+            "occurrence_id": "occurrence_id" if "occurrence_id" in columns else "''",
+            "payload": "payload" if "payload" in columns else "comment",
+            "claimed_status": "claimed_status"
+            if "claimed_status" in columns
+            else "NULL",
+            "delivery": "delivery" if "delivery" in columns else "'{}'",
+            "result": "result" if "result" in columns else "NULL",
+            "retryable": "retryable" if "retryable" in columns else "0",
+            "comment_id": "CAST(comment_id AS VARCHAR)"
+            if "comment_id" in columns
+            else "comment_id",
+        }
+        connection.exec_driver_sql("ALTER TABLE pr_fixes RENAME TO pr_fixes_legacy")
+        _pr_fixes.create(connection)
+        connection.exec_driver_sql(
+            "INSERT INTO pr_fixes "
+            "(source, connection_id, external_id, comment_id, occurrence_id, payload, status, "
+            "claimed_status, delivery, result, retryable) SELECT 'bitbucket_pr', "
+            f"{legacy_expressions['connection_id']}, external_id, "
+            f"{legacy_expressions['comment_id']}, {legacy_expressions['occurrence_id']}, "
+            f"{legacy_expressions['payload']}, status, {legacy_expressions['claimed_status']}, "
+            f"{legacy_expressions['delivery']}, {legacy_expressions['result']}, "
+            f"{legacy_expressions['retryable']} FROM pr_fixes_legacy"
+        )
+        connection.exec_driver_sql("DROP TABLE pr_fixes_legacy")
+        return
+    if connection.dialect.name == "postgresql":
+        if "connection_id" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE pr_fixes ADD COLUMN connection_id VARCHAR NOT NULL DEFAULT ''"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE pr_fixes ADD COLUMN occurrence_id VARCHAR NOT NULL DEFAULT ''"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE pr_fixes ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0"
+            )
+        connection.exec_driver_sql(
+            "ALTER TABLE pr_fixes ADD COLUMN source VARCHAR NOT NULL DEFAULT 'bitbucket_pr'"
+        )
+        if "claimed_status" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE pr_fixes ADD COLUMN claimed_status VARCHAR"
+            )
+        if "comment" in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE pr_fixes RENAME COLUMN comment TO payload"
+            )
+        connection.exec_driver_sql(
+            "ALTER TABLE pr_fixes ALTER COLUMN comment_id TYPE VARCHAR USING comment_id::VARCHAR"
+        )
+        if primary_key:
+            connection.exec_driver_sql(
+                f'ALTER TABLE pr_fixes DROP CONSTRAINT "{primary_key}"'
+            )
+        connection.exec_driver_sql(
+            "ALTER TABLE pr_fixes ADD PRIMARY KEY (source, connection_id, external_id, comment_id)"
+        )
+        return
+    raise ValueError(f"Database dialect {connection.dialect.name!r} is not supported")
+
+
+def _migrate_connection_scopes(connection: Connection) -> None:
+    inspector = sqlalchemy_inspect(connection)
+    tables = set(inspector.get_table_names())
+    if "workspace_retention" in tables:
+        columns = {
+            column["name"] for column in inspector.get_columns("workspace_retention")
+        }
+        if "connection_id" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE workspace_retention ADD COLUMN connection_id VARCHAR "
+                "NOT NULL DEFAULT 'default'"
+            )
+    if "bug_followups" in tables:
+        columns = {column["name"] for column in inspector.get_columns("bug_followups")}
+        if "connection_id" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE bug_followups ADD COLUMN connection_id VARCHAR "
+                "NOT NULL DEFAULT 'default'"
+            )
+        if "source" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE bug_followups ADD COLUMN source VARCHAR NOT NULL DEFAULT 'default'"
+            )
+            connection.exec_driver_sql(
+                "UPDATE bug_followups SET source = (SELECT source FROM work_items "
+                "WHERE work_items.id = bug_followups.work_item_id)"
+            )
+        connection.exec_driver_sql("DROP INDEX IF EXISTS uq_bug_followups_active_issue")
+        next(
+            index
+            for index in _bug_followups.indexes
+            if index.name == "uq_bug_followups_active_issue"
+        ).create(connection, checkfirst=True)
+    if "poll_cursors" not in tables:
+        return
+    columns = {column["name"] for column in inspector.get_columns("poll_cursors")}
+    if "connection_id" in columns:
+        return
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql(
+            "ALTER TABLE poll_cursors RENAME TO poll_cursors_legacy"
+        )
+        _poll_cursors.create(connection)
+        connection.exec_driver_sql(
+            "INSERT INTO poll_cursors "
+            "(source, connection_id, external_id, initialized, activity_id, updated_at) "
+            "SELECT source, 'default', external_id, initialized, activity_id, updated_at "
+            "FROM poll_cursors_legacy"
+        )
+        connection.exec_driver_sql("DROP TABLE poll_cursors_legacy")
+        return
+    if connection.dialect.name == "postgresql":
+        constraint = inspector.get_pk_constraint("poll_cursors").get("name")
+        connection.exec_driver_sql(
+            "ALTER TABLE poll_cursors ADD COLUMN connection_id VARCHAR "
+            "NOT NULL DEFAULT 'default'"
+        )
+        if constraint:
+            connection.exec_driver_sql(
+                f'ALTER TABLE poll_cursors DROP CONSTRAINT "{constraint}"'
+            )
+        connection.exec_driver_sql(
+            "ALTER TABLE poll_cursors ADD PRIMARY KEY (connection_id, source, external_id)"
+        )
+        return
+    raise ValueError(f"Database dialect {connection.dialect.name!r} is not supported")
+
+
+def _configure_sqlite_transactions(engine) -> None:
+    """Make SQLAlchemy transaction scopes real before SQLite DDL executes."""
+
+    @event.listens_for(engine, "connect")
+    def configure_connection(dbapi_connection, connection_record) -> None:
+        # sqlite3's legacy mode otherwise autocommits DDL even inside begin().
+        dbapi_connection.isolation_level = None
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    @event.listens_for(engine, "begin")
+    def begin_transaction(connection) -> None:
+        connection.exec_driver_sql("BEGIN")
+
+
+def _record_protected_test_reset(
+    connection: Connection,
+    source: str,
+    external_id: str,
+    connection_id: str = "default",
+) -> None:
+    work_item_id = connection.execute(
+        select(_work_items.c.id)
+        .where(_work_items.c.source == source)
+        .where(_work_items.c.connection_id == connection_id)
+        .where(_work_items.c.external_id == external_id)
+        .order_by(_work_items.c.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if work_item_id is not None:
+        _insert_id(
+            connection,
+            _events,
+            work_item_id=work_item_id,
+            type="regression_test_protections_reset",
+            payload={"reason": "workspace_removed"},
+            created_at=_now(),
+        )
+
+
+_run_columns = (
+    _workflow_runs.c.id,
+    _workflow_runs.c.work_item_id,
+    _work_items.c.source,
+    _work_items.c.connection_id,
+    _work_items.c.external_id,
+    _work_items.c.source_revision,
+    _work_items.c.type,
+    _work_items.c.state,
+    _work_items.c.repository,
+    _work_items.c.base_branch,
+    _work_items.c.branch,
+    _work_items.c.workspace,
+    _workflow_runs.c.workflow_name,
+    _workflow_runs.c.status,
+    _workflow_runs.c.workflow_family,
+    _workflow_runs.c.parent_run_id,
+    _workflow_runs.c.group_id,
+    _workflow_runs.c.execution_kind,
+    _workflow_runs.c.gate_status,
+    _workflow_runs.c.current_step,
+    _workflow_runs.c.started_at,
+    _workflow_runs.c.finished_at,
+)
+
+
+@dataclass(frozen=True)
+class NormalizedFixRequest:
+    identity: RunIdentity
+    comment_id: str
+    occurrence_id: str
+    payload: Mapping[str, Any]
+
+
+class RunStore:
+    """Persist workflow executions; public snapshots omit captured agent text."""
+
+    def adopt_legacy_connection(self, source: str, connection_id: str) -> int:
+        """Assign legacy default-scoped history to one explicitly known connection.
+
+        Composition must call this only when ownership is unambiguous. Conflicting
+        cursor state is rejected; adoption never picks which cursor wins.
+        """
+        RunIdentity(source, connection_id, "validation")
+        if connection_id == "default":
+            return 0
+        with self._engine.begin() as connection:
+            legacy_ids = select(_poll_cursors.c.external_id).where(
+                _poll_cursors.c.source == source,
+                _poll_cursors.c.connection_id == "default",
+            )
+            conflict = connection.execute(
+                select(_poll_cursors.c.external_id)
+                .where(
+                    _poll_cursors.c.source == source,
+                    _poll_cursors.c.connection_id == connection_id,
+                    _poll_cursors.c.external_id.in_(legacy_ids),
+                )
+                .limit(1)
+            ).first()
+            if conflict is not None:
+                raise ValueError(
+                    "Legacy polling cursors conflict with connection-scoped state"
+                )
+            count = 0
+            for table in (
+                _poll_cursors,
+                _work_items,
+                _workspace_retention,
+                _bug_followups,
+            ):
+                result = connection.execute(
+                    update(table)
+                    .where(
+                        table.c.source == source,
+                        table.c.connection_id == "default",
+                    )
+                    .values(connection_id=connection_id)
+                )
+                count += result.rowcount
+            return count
+
+    def request_fix(self, request: "NormalizedFixRequest") -> None:
+        identity = request.identity
+        with self._engine.begin() as connection:
+            where_request = (
+                _pr_fixes.c.source == identity.source,
+                _pr_fixes.c.connection_id == identity.connection_id,
+                _pr_fixes.c.external_id == identity.external_id,
+                _pr_fixes.c.comment_id == request.comment_id,
+            )
+            previous = (
+                connection.execute(select(_pr_fixes).where(*where_request))
+                .mappings()
+                .first()
+            )
+            if previous is not None:
+                if (
+                    previous["occurrence_id"] != request.occurrence_id
+                    and previous["status"] == "DONE"
+                    and previous["retryable"]
+                ):
+                    connection.execute(
+                        update(_pr_fixes)
+                        .where(*where_request)
+                        .where(_pr_fixes.c.status == "DONE")
+                        .values(
+                            occurrence_id=request.occurrence_id,
+                            payload=_redact_json(dict(request.payload)),
+                            status="PENDING",
+                            delivery={},
+                            result=None,
+                            retryable=0,
+                        )
+                    )
+                return
+            connection.execute(
+                insert(_pr_fixes).values(
+                    source=identity.source,
+                    connection_id=identity.connection_id,
+                    external_id=identity.external_id,
+                    comment_id=request.comment_id,
+                    occurrence_id=request.occurrence_id,
+                    payload=_redact_json(dict(request.payload)),
+                    status="PENDING",
+                    delivery={},
+                    retryable=0,
+                )
+            )
+
+    def adopt_legacy_fix_connection(self, source: str, connection_id: str) -> int:
+        """Assign unscoped legacy requests to a known single configured connection."""
+        RunIdentity(source, connection_id, "legacy-fix-adoption")
+        adopted = 0
+        with self._engine.begin() as connection:
+            legacy_rows = connection.execute(
+                select(_pr_fixes.c.external_id, _pr_fixes.c.comment_id).where(
+                    _pr_fixes.c.source == source,
+                    _pr_fixes.c.connection_id == "",
+                )
+            ).all()
+            for row in legacy_rows:
+                scoped_exists = connection.execute(
+                    select(_pr_fixes.c.comment_id)
+                    .where(_pr_fixes.c.source == source)
+                    .where(_pr_fixes.c.connection_id == connection_id)
+                    .where(_pr_fixes.c.external_id == row.external_id)
+                    .where(_pr_fixes.c.comment_id == row.comment_id)
+                ).first()
+                legacy_request = (
+                    _pr_fixes.c.source == source,
+                    _pr_fixes.c.connection_id == "",
+                    _pr_fixes.c.external_id == row.external_id,
+                    _pr_fixes.c.comment_id == row.comment_id,
+                )
+                if scoped_exists is not None:
+                    raise ValueError(
+                        "Legacy fix requests conflict with scoped requests; resolve the "
+                        "connection ownership before adopting them."
+                    )
+                connection.execute(
+                    update(_pr_fixes)
+                    .where(*legacy_request)
+                    .values(connection_id=connection_id)
+                )
+                adopted += 1
+        return adopted
+
+    def pending_fixes(self, identity: RunIdentity) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(_pr_fixes)
+                .where(_pr_fixes.c.source == identity.source)
+                .where(_pr_fixes.c.connection_id == identity.connection_id)
+                .where(_pr_fixes.c.external_id == identity.external_id)
+                .where(_pr_fixes.c.status.in_(("PENDING", "COMMITTED", "RESULT_READY")))
+                .order_by(_pr_fixes.c.comment_id)
+            )
+            return [dict(row._mapping) for row in rows]
+
+    def claim_fix(
+        self, identity: RunIdentity, comment_id: str
+    ) -> dict[str, Any] | None:
+        with self._engine.begin() as connection:
+            where_request = (
+                _pr_fixes.c.source == identity.source,
+                _pr_fixes.c.connection_id == identity.connection_id,
+                _pr_fixes.c.external_id == identity.external_id,
+                _pr_fixes.c.comment_id == comment_id,
+            )
+            claimed = connection.execute(
+                update(_pr_fixes)
+                .where(*where_request)
+                .where(_pr_fixes.c.status.in_(("PENDING", "COMMITTED", "RESULT_READY")))
+                .values(status="RUNNING", claimed_status=_pr_fixes.c.status)
+            )
+            if claimed.rowcount != 1:
+                return None
+            row = (
+                connection.execute(select(_pr_fixes).where(*where_request))
+                .mappings()
+                .one()
+            )
+            request = dict(row)
+            request["status"] = request["claimed_status"]
+            request["claimed_status"] = None
+            return request
+
+    def release_fix_claim(self, identity: RunIdentity, comment_id: str) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(
+                update(_pr_fixes)
+                .where(_pr_fixes.c.source == identity.source)
+                .where(_pr_fixes.c.connection_id == identity.connection_id)
+                .where(_pr_fixes.c.external_id == identity.external_id)
+                .where(_pr_fixes.c.comment_id == comment_id)
+                .where(_pr_fixes.c.status == "RUNNING")
+                .where(_pr_fixes.c.claimed_status.is_not(None))
+                .values(status=_pr_fixes.c.claimed_status, claimed_status=None)
+            )
+
+    def recover_fix_claims(self, source: str, connection_id: str) -> None:
+        """Release abandoned claims for one configured provider connection."""
+        RunIdentity(source, connection_id, "fix-claim-recovery")
+        with self._engine.begin() as connection:
+            connection.execute(
+                update(_pr_fixes)
+                .where(_pr_fixes.c.source == source)
+                .where(_pr_fixes.c.connection_id == connection_id)
+                .where(_pr_fixes.c.status == "RUNNING")
+                .where(_pr_fixes.c.claimed_status.is_not(None))
+                .values(status=_pr_fixes.c.claimed_status, claimed_status=None)
+            )
+
+    def fix_identities_with_pending(self) -> list[RunIdentity]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    _pr_fixes.c.source,
+                    _pr_fixes.c.connection_id,
+                    _pr_fixes.c.external_id,
+                )
+                .distinct()
+                .where(
+                    _pr_fixes.c.status.in_(
+                        ("PENDING", "RUNNING", "COMMITTED", "RESULT_READY")
+                    )
+                )
+            )
+            return [
+                RunIdentity(row.source, row.connection_id, row.external_id)
+                for row in rows
+            ]
+
+    def update_fix(
+        self,
+        identity: RunIdentity,
+        comment_id: str,
+        status: str,
+        *,
+        delivery: dict[str, Any] | None = None,
+        result: str | None = None,
+        retryable: bool | None = None,
+    ) -> None:
+        values: dict[str, Any] = {"status": status, "claimed_status": None}
+        if delivery is not None:
+            values["delivery"] = _redact_json(delivery)
+        if result is not None:
+            values["result"] = redact_output(result)
+        if retryable is not None:
+            values["retryable"] = int(retryable)
+        with self._engine.begin() as connection:
+            connection.execute(
+                update(_pr_fixes)
+                .where(_pr_fixes.c.source == identity.source)
+                .where(_pr_fixes.c.connection_id == identity.connection_id)
+                .where(_pr_fixes.c.external_id == identity.external_id)
+                .where(_pr_fixes.c.comment_id == comment_id)
+                .values(**values)
+            )
+
+    def __init__(self, database: Path | str | URL):
+        database_url: str | URL
+        if isinstance(database, URL) or isinstance(database, str) and "://" in database:
+            database_url = database
+        else:
+            db_path = Path(database)
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            database_url = URL.create("sqlite", database=str(db_path))
+        self._engine = create_engine(database_url, poolclass=NullPool)
+
+        if self._engine.dialect.name == "sqlite":
+            _configure_sqlite_transactions(self._engine)
+
+        _metadata.create_all(self._engine)
+        with self._engine.begin() as connection:
+            tables = set(sqlalchemy_inspect(connection).get_table_names())
+            if "work_items" in tables:
+                item_columns = {
+                    column["name"]
+                    for column in sqlalchemy_inspect(connection).get_columns(
+                        "work_items"
+                    )
+                }
+                if "connection_id" not in item_columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE work_items ADD COLUMN connection_id VARCHAR "
+                        "NOT NULL DEFAULT 'default'"
+                    )
+                if "kind" not in item_columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE work_items ADD COLUMN kind VARCHAR NOT NULL DEFAULT 'change'"
+                    )
+            if "workflow_runs" in tables:
+                columns = {
+                    column["name"]
+                    for column in sqlalchemy_inspect(connection).get_columns(
+                        "workflow_runs"
+                    )
+                }
+                if "gate_status" not in columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE workflow_runs ADD COLUMN gate_status VARCHAR"
+                    )
+                for name, sql_type in (
+                    ("workflow_family", "VARCHAR"),
+                    ("parent_run_id", "INTEGER"),
+                    ("group_id", "VARCHAR"),
+                    ("execution_kind", "VARCHAR"),
+                ):
+                    if name not in columns:
+                        connection.exec_driver_sql(
+                            f"ALTER TABLE workflow_runs ADD COLUMN {name} {sql_type}"
+                        )
+            if "agent_runs" in tables:
+                agent_columns = {
+                    column["name"]
+                    for column in sqlalchemy_inspect(connection).get_columns(
+                        "agent_runs"
+                    )
+                }
+                if "session_id" not in agent_columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE agent_runs ADD COLUMN session_id VARCHAR"
+                    )
+                if "active_pid" not in agent_columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE agent_runs ADD COLUMN active_pid INTEGER"
+                    )
+            _migrate_pr_fixes(connection)
+            _migrate_connection_scopes(connection)
+            # Historical completed bug gates are semantic evidence of their kind.
+            if "kind" not in item_columns:
+                connection.execute(
+                    update(_work_items)
+                    .where(
+                        _work_items.c.id.in_(
+                            select(_workflow_runs.c.work_item_id).where(
+                                _workflow_runs.c.gate_status == "BUG_COMPLETED"
+                            )
+                        )
+                    )
+                    .values(kind=WorkKind.BUG.value)
+                )
+
+    def save_work_item(self, item: WorkItem) -> int:
+        """Create a work item record; separate revisions retain separate history."""
+        timestamp = _now()
+        with self._engine.begin() as connection:
+            return _insert_id(
+                connection,
+                _work_items,
+                source=item.source,
+                connection_id=item.connection_id,
+                external_id=item.external_id,
+                source_revision=getattr(item, "source_revision", None),
+                type=item.type,
+                kind=item.kind.value,
+                state=item.state,
+                title=redact_output(item.title),
+                description=redact_output(item.description),
+                repository=item.repository,
+                base_branch=item.base_branch,
+                branch=item.branch,
+                workspace=str(item.workspace),
+                source_metadata=_redact_json(
+                    getattr(item, "source_metadata", None) or {}
+                ),
+                created_at=timestamp,
+                updated_at=timestamp,
+            )
+
+    def start_workflow(
+        self,
+        work_item_id: int,
+        workflow_name: str,
+        *,
+        workflow_family: str | None = None,
+        parent_run_id: int | None = None,
+        group_id: str | None = None,
+        execution_kind: str | None = None,
+    ) -> int:
+        with self._engine.begin() as connection:
+            return _insert_id(
+                connection,
+                _workflow_runs,
+                work_item_id=work_item_id,
+                workflow_name=workflow_name,
+                status="RUNNING",
+                workflow_family=workflow_family,
+                parent_run_id=parent_run_id,
+                group_id=group_id,
+                execution_kind=execution_kind,
+                started_at=_now(),
+            )
+
+    def start_step(
+        self, run_id: int, step_id: str, step_type: str, attempt: int = 1
+    ) -> int:
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_workflow_runs)
+                .where(_workflow_runs.c.id == run_id)
+                .where(_workflow_runs.c.status == "RUNNING")
+                .values(current_step=step_id)
+            )
+            if result.rowcount != 1:
+                raise ValueError("Workflow run is not running")
+            return _insert_id(
+                connection,
+                _step_runs,
+                workflow_run_id=run_id,
+                step_id=step_id,
+                step_type=step_type,
+                status="RUNNING",
+                started_at=_now(),
+                attempt=attempt,
+            )
+
+    def finish_step(
+        self,
+        step_run_id: int,
+        status: str,
+        exit_code: int | None = None,
+        stdout: str = "",
+        stderr: str = "",
+    ) -> None:
+        if status not in {"SUCCESS", "FAILED", "INTERRUPTED", "NEEDS_EVIDENCE"}:
+            raise ValueError(
+                "Step status must be SUCCESS, FAILED, INTERRUPTED or NEEDS_EVIDENCE"
+            )
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_step_runs)
+                .where(_step_runs.c.id == step_run_id)
+                .where(_step_runs.c.status == "RUNNING")
+                .values(
+                    status=status,
+                    exit_code=exit_code,
+                    stdout=redact_output(stdout),
+                    stderr=redact_output(stderr),
+                    finished_at=_now(),
+                )
+            )
+            if result.rowcount != 1:
+                raise ValueError("Step run is not running")
+
+    def append_step_output(self, step_run_id: int, stream: str, output: str) -> None:
+        if stream not in {"stdout", "stderr"}:
+            raise ValueError("Output stream must be stdout or stderr")
+        if not output:
+            return
+        column = _step_runs.c[stream]
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_step_runs)
+                .where(_step_runs.c.id == step_run_id)
+                .where(_step_runs.c.status == "RUNNING")
+                .values({stream: func.coalesce(column, "") + redact_output(output)})
+            )
+            if result.rowcount != 1:
+                raise ValueError("Step run is not running")
+
+    def record_agent_run(
+        self,
+        step_run_id: int,
+        backend: str,
+        role: str,
+        prompt: str,
+        raw_output: str,
+        parsed_output: Any,
+        exit_code: int | None,
+        started_at: datetime | str,
+        finished_at: datetime | str,
+        session_id: str | None = None,
+    ) -> int:
+        with self._engine.begin() as connection:
+            return _insert_id(
+                connection,
+                _agent_runs,
+                step_run_id=step_run_id,
+                backend=backend,
+                role=role,
+                prompt=redact_output(prompt),
+                raw_output=redact_output(raw_output),
+                parsed_output=_redact_json(parsed_output),
+                exit_code=exit_code,
+                session_id=session_id,
+                started_at=(
+                    started_at.isoformat()
+                    if isinstance(started_at, datetime)
+                    else started_at
+                ),
+                finished_at=(
+                    finished_at.isoformat()
+                    if isinstance(finished_at, datetime)
+                    else finished_at
+                ),
+            )
+
+    def finish_workflow(self, run_id: int, status: str) -> None:
+        if status not in {"SUCCESS", "FAILED", "INTERRUPTED", "NEEDS_EVIDENCE"}:
+            raise ValueError(
+                "Workflow status must be SUCCESS, FAILED, INTERRUPTED or NEEDS_EVIDENCE"
+            )
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_workflow_runs)
+                .where(_workflow_runs.c.id == run_id)
+                .where(_workflow_runs.c.status == "RUNNING")
+                .values(status=status, finished_at=_now())
+            )
+            if result.rowcount != 1:
+                raise ValueError("Workflow run is not running")
+
+    def set_workflow_gate_status(self, run_id: int, status: str) -> None:
+        """Persist the latest domain gate independently of process execution status."""
+        if status not in {
+            "RED_CONFIRMED",
+            "PROTECTED_TEST_MODIFIED",
+            "FIX_FAILED",
+            "GREEN_CONFIRMED",
+            "REGRESSION_FAILED",
+            "FIX_VERIFIED",
+            "REVIEWER_MODIFIED_FILES",
+            "NEEDS_CHANGES",
+            "REVIEW_FAILED",
+            "REVIEW_APPROVED",
+            "COMMIT_SUCCESS",
+            "PUSH_SUCCESS",
+            "BUG_COMPLETED",
+        }:
+            raise ValueError("Invalid workflow gate status")
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_workflow_runs)
+                .where(_workflow_runs.c.id == run_id)
+                .values(gate_status=status)
+            )
+            if result.rowcount != 1:
+                raise ValueError("Workflow run does not exist")
+
+    def fail_successful_workflow(self, run_id: int) -> None:
+        """Record a gate failure discovered after the workflow steps completed."""
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_workflow_runs)
+                .where(_workflow_runs.c.id == run_id)
+                .where(_workflow_runs.c.status == "SUCCESS")
+                .values(status="FAILED", finished_at=_now())
+            )
+            if result.rowcount != 1:
+                raise ValueError("Workflow run is not successful")
+
+    def record_event(self, work_item_id: int, type: str, payload: dict) -> int:
+        with self._engine.begin() as connection:
+            return _insert_id(
+                connection,
+                _events,
+                work_item_id=work_item_id,
+                type=type,
+                payload=_redact_json(payload),
+                created_at=_now(),
+            )
+
+    def enqueue_bug_followup(
+        self,
+        identity: RunIdentity,
+        finding: Mapping[str, Any],
+    ) -> dict:
+        """Queue a follow-up for a completed bug on its retained workspace."""
+        issue_key, connection_id = identity.external_id, identity.connection_id
+        timestamp = _now()
+        normalized_finding = _redact_json(dict(finding))
+        try:
+            with self._engine.begin() as connection:
+                active = connection.execute(
+                    select(
+                        _bug_followups.c.id,
+                        _bug_followups.c.finding,
+                        _bug_followups.c.status,
+                    )
+                    .where(_bug_followups.c.issue_key == issue_key)
+                    .where(_bug_followups.c.source == identity.source)
+                    .where(_bug_followups.c.connection_id == connection_id)
+                    .where(_bug_followups.c.status.in_(("PENDING", "RUNNING")))
+                    .limit(1)
+                ).first()
+                if active is not None:
+                    if active.finding == normalized_finding:
+                        return {
+                            "id": active.id,
+                            "issue_key": issue_key,
+                            "status": active.status,
+                        }
+                    raise ValueError("A follow-up is already active for this work item")
+
+                latest_run_id = (
+                    select(_workflow_runs.c.id)
+                    .join(_work_items)
+                    .where(_work_items.c.source == identity.source)
+                    .where(_work_items.c.connection_id == connection_id)
+                    .where(_work_items.c.external_id == issue_key)
+                    .order_by(_workflow_runs.c.id.desc())
+                    .limit(1)
+                    .scalar_subquery()
+                )
+                item = connection.execute(
+                    select(
+                        _work_items.c.id,
+                        _workflow_runs.c.id.label("parent_run_id"),
+                        _work_items.c.workspace.label("parent_workspace"),
+                        _work_items.c.repository,
+                        _work_items.c.base_branch,
+                        _work_items.c.branch,
+                    )
+                    .join(_workflow_runs)
+                    .where(_workflow_runs.c.id == latest_run_id)
+                    .where(_work_items.c.source == identity.source)
+                    .where(_work_items.c.connection_id == connection_id)
+                    .where(_work_items.c.external_id == issue_key)
+                    .where(_work_items.c.kind == WorkKind.BUG.value)
+                    .where(_workflow_runs.c.status == "SUCCESS")
+                    .where(_workflow_runs.c.gate_status == "BUG_COMPLETED")
+                ).first()
+                if item is None:
+                    raise LookupError("A completed bug review is required")
+
+                workspace = connection.execute(
+                    select(_workspace_retention.c.workspace)
+                    .where(_workspace_retention.c.source == identity.source)
+                    .where(_workspace_retention.c.connection_id == connection_id)
+                    .where(_workspace_retention.c.external_id == issue_key)
+                    .where(
+                        _workspace_retention.c.workspace
+                        == str(Path(item.parent_workspace).resolve())
+                    )
+                    .where(_workspace_retention.c.retained_at.is_not(None))
+                    .limit(1)
+                ).first()
+                if workspace is None:
+                    raise LookupError(
+                        "The completed bug workspace is no longer retained"
+                    )
+                followup_id = _insert_id(
+                    connection,
+                    _bug_followups,
+                    work_item_id=item.id,
+                    parent_run_id=item.parent_run_id,
+                    connection_id=connection_id,
+                    source=identity.source,
+                    issue_key=issue_key,
+                    finding=normalized_finding,
+                    status="PENDING",
+                    created_at=timestamp,
+                )
+                _insert_id(
+                    connection,
+                    _events,
+                    work_item_id=item.id,
+                    type="bug_followup_queued",
+                    payload={
+                        "followup_id": followup_id,
+                        "parent_run_id": item.parent_run_id,
+                        "finding": normalized_finding,
+                    },
+                    created_at=timestamp,
+                )
+                return {
+                    "id": followup_id,
+                    "issue_key": issue_key,
+                    "status": "PENDING",
+                }
+        except Exception as error:
+            queued_followup = self._active_bug_followup(identity)
+            if queued_followup is not None:
+                if queued_followup["finding"] == normalized_finding:
+                    return {
+                        "id": queued_followup["id"],
+                        "issue_key": issue_key,
+                        "status": queued_followup["status"],
+                    }
+                raise ValueError(
+                    "A follow-up is already active for this work item"
+                ) from error
+            raise
+
+    def _active_bug_followup(self, identity: RunIdentity) -> dict | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(
+                    _bug_followups.c.id,
+                    _bug_followups.c.finding,
+                    _bug_followups.c.status,
+                )
+                .where(_bug_followups.c.issue_key == identity.external_id)
+                .where(_bug_followups.c.connection_id == identity.connection_id)
+                .where(_bug_followups.c.source == identity.source)
+                .where(_bug_followups.c.status.in_(("PENDING", "RUNNING")))
+                .limit(1)
+            ).first()
+        if row is None:
+            return None
+        return {
+            "id": row.id,
+            "issue_key": identity.external_id,
+            "finding": row.finding,
+            "status": row.status,
+        }
+
+    def claim_bug_followup(
+        self, connection_id: str = "default", *, source: str = "default"
+    ) -> dict | None:
+        """Claim the oldest pending follow-up for the single local worker."""
+        with self._engine.begin() as connection:
+            pending = (
+                connection.execute(
+                    select(
+                        _bug_followups,
+                        _work_items.c.workspace.label("followup_workspace"),
+                        _work_items.c.repository,
+                        _work_items.c.base_branch,
+                        _work_items.c.branch,
+                    )
+                    .join(
+                        _work_items,
+                        _bug_followups.c.work_item_id == _work_items.c.id,
+                    )
+                    .where(_bug_followups.c.status == "PENDING")
+                    .where(_bug_followups.c.connection_id == connection_id)
+                    .where(_bug_followups.c.source == source)
+                    .order_by(_bug_followups.c.id)
+                    .limit(1)
+                )
+                .mappings()
+                .first()
+            )
+            if pending is None:
+                return None
+            started_at = _now()
+            result = connection.execute(
+                update(_bug_followups)
+                .where(_bug_followups.c.id == pending["id"])
+                .where(_bug_followups.c.status == "PENDING")
+                .values(status="RUNNING", started_at=started_at)
+            )
+            if result.rowcount != 1:
+                return None
+            return {**dict(pending), "status": "RUNNING", "started_at": started_at}
+
+    def finish_bug_followup(
+        self,
+        followup_id: int,
+        *,
+        run_id: int | None,
+        success: bool,
+        error: str | None = None,
+    ) -> None:
+        status = "SUCCESS" if success else "FAILED"
+        timestamp = _now()
+        safe_error = redact_output(error)[:2000] if error else None
+        with self._engine.begin() as connection:
+            followup = connection.execute(
+                select(_bug_followups.c.work_item_id, _bug_followups.c.issue_key).where(
+                    _bug_followups.c.id == followup_id
+                )
+            ).first()
+            if followup is None:
+                raise ValueError("Bug follow-up does not exist")
+            result = connection.execute(
+                update(_bug_followups)
+                .where(_bug_followups.c.id == followup_id)
+                .where(_bug_followups.c.status == "RUNNING")
+                .values(
+                    status=status,
+                    run_id=run_id,
+                    error=safe_error,
+                    finished_at=timestamp,
+                )
+            )
+            if result.rowcount != 1:
+                raise ValueError("Bug follow-up is not running")
+            _insert_id(
+                connection,
+                _events,
+                work_item_id=followup.work_item_id,
+                type="bug_followup_finished",
+                payload={
+                    "followup_id": followup_id,
+                    "run_id": run_id,
+                    "status": status,
+                    "error": safe_error,
+                },
+                created_at=timestamp,
+            )
+
+    def defer_bug_followup(self, followup_id: int) -> None:
+        """Return an unstarted job to the queue when the worker shuts down."""
+        with self._engine.begin() as connection:
+            connection.execute(
+                update(_bug_followups)
+                .where(_bug_followups.c.id == followup_id)
+                .where(_bug_followups.c.status == "RUNNING")
+                .values(status="PENDING", started_at=None)
+            )
+
+    def recover_interrupted_bug_followups(self) -> int:
+        """Mark jobs interrupted by a server restart; they need a fresh submission."""
+        timestamp = _now()
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_bug_followups)
+                .where(_bug_followups.c.status == "RUNNING")
+                .values(
+                    status="FAILED",
+                    error="Orchestrator restarted while the follow-up was running",
+                    finished_at=timestamp,
+                )
+            )
+        return result.rowcount
+
+    def protected_regression_tests(
+        self,
+        source: str,
+        external_id: str,
+        *,
+        connection_id: str = "default",
+    ) -> list[dict]:
+        """Return the latest verified RED hash for each protected test path."""
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(_events.c.type, _events.c.payload)
+                .join(_work_items, _events.c.work_item_id == _work_items.c.id)
+                .where(_work_items.c.source == source)
+                .where(_work_items.c.connection_id == connection_id)
+                .where(_work_items.c.external_id == external_id)
+                .where(
+                    _events.c.type.in_(
+                        (
+                            "regression_test_protected",
+                            "regression_test_protections_reset",
+                        )
+                    )
+                )
+                .order_by(_events.c.id)
+            )
+            tests: dict[str, str] = {}
+            for row in rows:
+                payload = row.payload
+                if row.type == "regression_test_protections_reset":
+                    tests.clear()
+                    continue
+                if (
+                    isinstance(payload, dict)
+                    and payload.get("verification") == "RED"
+                    and isinstance(payload.get("path"), str)
+                    and isinstance(payload.get("sha256"), str)
+                ):
+                    tests[payload["path"]] = payload["sha256"]
+        return [{"path": path, "sha256": sha256} for path, sha256 in tests.items()]
+
+    def reset_protected_regression_tests(
+        self,
+        source: str,
+        external_id: str,
+        *,
+        connection_id: str = "default",
+    ) -> None:
+        """Invalidate workspace-bound test hashes while retaining their event history."""
+        with self._engine.begin() as connection:
+            _record_protected_test_reset(connection, source, external_id, connection_id)
+
+    def record_evidence(self, work_item_id: int, evidence: EvidenceBundle) -> int:
+        """Store query metadata while keeping log documents out of SQLite."""
+        payload = {
+            "source": evidence.source,
+            "status": evidence.status.value,
+            "identifiers": evidence.identifiers,
+            "record_count": len(evidence.records),
+            "human_url": evidence.human_url,
+            "error": redact_output(evidence.error) if evidence.error else None,
+            "retrieved_at": evidence.retrieved_at,
+        }
+        with self._engine.begin() as connection:
+            return _insert_id(
+                connection,
+                _events,
+                work_item_id=work_item_id,
+                type="evidence_collected",
+                payload=payload,
+                created_at=_now(),
+            )
+
+    def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        if limit < 0:
+            raise ValueError("limit must be nonnegative")
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(*_run_columns)
+                .join(_work_items)
+                .order_by(_workflow_runs.c.id.desc())
+                .limit(limit)
+            )
+            return [dict(row._mapping) for row in rows]
+
+    def get_run(self, run_id: int) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            run = connection.execute(
+                select(*_run_columns)
+                .join(_work_items)
+                .where(_workflow_runs.c.id == run_id)
+            ).first()
+            if run is None:
+                return None
+            snapshot = dict(run._mapping)
+            steps = connection.execute(
+                select(
+                    _step_runs.c.id,
+                    _step_runs.c.step_id,
+                    _step_runs.c.step_type,
+                    _step_runs.c.status,
+                    _step_runs.c.attempt,
+                    _step_runs.c.exit_code,
+                    _step_runs.c.started_at,
+                    _step_runs.c.finished_at,
+                )
+                .where(_step_runs.c.workflow_run_id == run_id)
+                .order_by(_step_runs.c.id)
+            )
+            snapshot["steps"] = [dict(row._mapping) for row in steps]
+            agent_runs = connection.execute(
+                select(
+                    _agent_runs.c.id,
+                    _agent_runs.c.step_run_id,
+                    _agent_runs.c.backend,
+                    _agent_runs.c.role,
+                    _agent_runs.c.session_id,
+                    _agent_runs.c.active_pid,
+                    _agent_runs.c.exit_code,
+                    _agent_runs.c.started_at,
+                    _agent_runs.c.finished_at,
+                )
+                .join(_step_runs)
+                .where(_step_runs.c.workflow_run_id == run_id)
+                .order_by(_agent_runs.c.id)
+            )
+            snapshot["agent_runs"] = [dict(row._mapping) for row in agent_runs]
+            events = connection.execute(
+                select(
+                    _events.c.id,
+                    _events.c.type,
+                    _events.c.payload,
+                    _events.c.created_at,
+                )
+                .where(_events.c.work_item_id == snapshot["work_item_id"])
+                .order_by(_events.c.id)
+            )
+            snapshot["events"] = [dict(row._mapping) for row in events]
+            return snapshot
+
+    def get_run_logs(self, run_id: int) -> list[dict[str, Any]]:
+        """Return captured stdout and stderr for each step attempt in a run."""
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    _step_runs.c.step_id,
+                    _step_runs.c.step_type,
+                    _step_runs.c.attempt,
+                    _step_runs.c.status,
+                    _step_runs.c.exit_code,
+                    _step_runs.c.started_at,
+                    _step_runs.c.finished_at,
+                    _step_runs.c.stdout,
+                    _step_runs.c.stderr,
+                    _agent_runs.c.backend,
+                    _agent_runs.c.role,
+                )
+                .where(_step_runs.c.workflow_run_id == run_id)
+                .outerjoin(
+                    _agent_runs,
+                    _agent_runs.c.step_run_id == _step_runs.c.id,
+                )
+                .order_by(_step_runs.c.id)
+            )
+            return [dict(row._mapping) for row in rows]
+
+    def register_workspace(
+        self,
+        *,
+        source: str,
+        connection_id: str = "default",
+        external_id: str,
+        workspace: Path,
+        repository_path: Path,
+        workspace_root: Path,
+        base_branch: str,
+        branch: str,
+    ) -> None:
+        if not connection_id:
+            raise ValueError("connection_id must be nonempty")
+        values = {
+            "workspace": str(workspace.resolve()),
+            "source": source,
+            "connection_id": connection_id,
+            "external_id": external_id,
+            "repository_path": str(repository_path.resolve()),
+            "workspace_root": str(workspace_root.resolve()),
+            "base_branch": base_branch,
+            "branch": branch,
+            "outcome": None,
+            "retained_at": None,
+            "last_used_at": None,
+            "retention_days": None,
+        }
+        with self._engine.begin() as connection:
+            _upsert(
+                connection,
+                _workspace_retention,
+                values,
+                ["workspace"],
+                {
+                    name: value
+                    for name, value in values.items()
+                    if name
+                    not in {"workspace", "source", "connection_id", "external_id"}
+                },
+            )
+
+    def workspaces_for_run(self, identity: RunIdentity) -> list[dict[str, Any]]:
+        """Return prior local workspace registrations for one durable run identity."""
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(_workspace_retention)
+                .where(_workspace_retention.c.source == identity.source)
+                .where(_workspace_retention.c.connection_id == identity.connection_id)
+                .where(_workspace_retention.c.external_id == identity.external_id)
+                .order_by(_workspace_retention.c.last_used_at.desc())
+            )
+            records = [dict(row._mapping) for row in rows]
+        for record in records:
+            record["pinned"] = bool(record["pinned"])
+        return records
+
+    def retain_workspace(
+        self,
+        source: str,
+        external_id: str,
+        outcome: str,
+        retention_days: int,
+        *,
+        connection_id: str = "default",
+    ) -> bool:
+        if not connection_id:
+            raise ValueError("connection_id must be nonempty")
+        if outcome not in {"completed", "failed"}:
+            raise ValueError("Workspace outcome must be completed or failed")
+        timestamp = _now()
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_workspace_retention)
+                .where(_workspace_retention.c.source == source)
+                .where(_workspace_retention.c.connection_id == connection_id)
+                .where(_workspace_retention.c.external_id == external_id)
+                .where(_workspace_retention.c.retained_at.is_(None))
+                .values(
+                    outcome=outcome,
+                    retained_at=timestamp,
+                    last_used_at=timestamp,
+                    retention_days=retention_days,
+                )
+            )
+            return result.rowcount > 0
+
+    def get_retained_workspace(
+        self, source: str, external_id: str, *, connection_id: str = "default"
+    ) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(_workspace_retention)
+                .where(_workspace_retention.c.source == source)
+                .where(_workspace_retention.c.connection_id == connection_id)
+                .where(_workspace_retention.c.external_id == external_id)
+                .where(_workspace_retention.c.retained_at.is_not(None))
+                .order_by(_workspace_retention.c.retained_at.desc())
+                .limit(1)
+            ).first()
+        if row is None:
+            return None
+        workspace = dict(row._mapping)
+        workspace["pinned"] = bool(workspace["pinned"])
+        return workspace
+
+    def list_retained_workspaces(
+        self, *, connection_id: str = "default"
+    ) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(_workspace_retention)
+                .where(_workspace_retention.c.retained_at.is_not(None))
+                .where(_workspace_retention.c.connection_id == connection_id)
+                .order_by(_workspace_retention.c.last_used_at)
+            )
+            workspaces = [dict(row._mapping) for row in rows]
+        for workspace in workspaces:
+            workspace["pinned"] = bool(workspace["pinned"])
+        return workspaces
+
+    def touch_workspace(self, workspace: str) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(
+                update(_workspace_retention)
+                .where(_workspace_retention.c.workspace == workspace)
+                .where(_workspace_retention.c.retained_at.is_not(None))
+                .values(last_used_at=_now())
+            )
+
+    def set_workspace_pinned(
+        self,
+        source: str,
+        external_id: str,
+        pinned: bool,
+        workspace: str | None = None,
+        *,
+        connection_id: str = "default",
+    ) -> bool:
+        with self._engine.begin() as connection:
+            statement = (
+                update(_workspace_retention)
+                .where(_workspace_retention.c.source == source)
+                .where(_workspace_retention.c.connection_id == connection_id)
+                .where(_workspace_retention.c.external_id == external_id)
+                .where(_workspace_retention.c.retained_at.is_not(None))
+            )
+            if workspace is not None:
+                statement = statement.where(
+                    _workspace_retention.c.workspace == workspace
+                )
+            result = connection.execute(
+                statement.values(pinned=int(pinned), last_used_at=_now())
+            )
+            return result.rowcount > 0
+
+    def delete_workspace_retention(self, workspace: str) -> None:
+        with self._engine.begin() as connection:
+            retained = connection.execute(
+                select(
+                    _workspace_retention.c.source,
+                    _workspace_retention.c.connection_id,
+                    _workspace_retention.c.external_id,
+                ).where(_workspace_retention.c.workspace == workspace)
+            ).first()
+            if retained is not None:
+                _record_protected_test_reset(
+                    connection,
+                    retained.source,
+                    retained.external_id,
+                    retained.connection_id,
+                )
+            connection.execute(
+                delete(_workspace_retention).where(
+                    _workspace_retention.c.workspace == workspace
+                )
+            )
+
+    def latest_agent_sessions(
+        self,
+        source: str,
+        external_id: str,
+        workspace: str | None = None,
+        *,
+        connection_id: str = "default",
+    ) -> list[dict[str, Any]]:
+        """Return resumable sessions from the most recent workflow for this issue."""
+        with self._engine.connect() as connection:
+            latest_workflow = (
+                select(_workflow_runs.c.id)
+                .join(_work_items, _workflow_runs.c.work_item_id == _work_items.c.id)
+                .where(_work_items.c.source == source)
+                .where(_work_items.c.connection_id == connection_id)
+                .where(_work_items.c.external_id == external_id)
+            )
+            if workspace is not None:
+                latest_workflow = latest_workflow.where(
+                    _work_items.c.workspace == workspace
+                )
+            latest_workflow_id = (
+                latest_workflow.order_by(_workflow_runs.c.id.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+            statement = (
+                select(
+                    _agent_runs.c.id.label("agent_run_id"),
+                    _agent_runs.c.backend,
+                    _agent_runs.c.role,
+                    _agent_runs.c.session_id,
+                    _agent_runs.c.active_pid,
+                    _workflow_runs.c.workflow_name,
+                    _workflow_runs.c.gate_status,
+                    _work_items.c.type.label("work_item_type"),
+                    _work_items.c.kind.label("work_item_kind"),
+                )
+                .join(_step_runs, _agent_runs.c.step_run_id == _step_runs.c.id)
+                .join(
+                    _workflow_runs,
+                    _step_runs.c.workflow_run_id == _workflow_runs.c.id,
+                )
+                .join(
+                    _work_items,
+                    _workflow_runs.c.work_item_id == _work_items.c.id,
+                )
+                .where(_workflow_runs.c.id == latest_workflow_id)
+                .where(_agent_runs.c.session_id.is_not(None))
+                .order_by(_agent_runs.c.id.desc())
+            )
+            rows = connection.execute(statement)
+            sessions: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                session = dict(row._mapping)
+                if session["backend"] not in sessions:
+                    sessions[session["backend"]] = session
+        return list(sessions.values())
+
+    def active_agent_sessions(
+        self, workspace: str, *, connection_id: str = "default"
+    ) -> list[dict[str, int]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    _agent_runs.c.id.label("agent_run_id"),
+                    _agent_runs.c.active_pid,
+                )
+                .join(_step_runs, _agent_runs.c.step_run_id == _step_runs.c.id)
+                .join(
+                    _workflow_runs,
+                    _step_runs.c.workflow_run_id == _workflow_runs.c.id,
+                )
+                .join(_work_items, _workflow_runs.c.work_item_id == _work_items.c.id)
+                .where(_work_items.c.workspace == workspace)
+                .where(_work_items.c.connection_id == connection_id)
+                .where(_agent_runs.c.active_pid.is_not(None))
+            )
+            return [dict(row._mapping) for row in rows]
+
+    def set_agent_session_pid(self, agent_run_id: int, pid: int | None) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(
+                update(_agent_runs)
+                .where(_agent_runs.c.id == agent_run_id)
+                .values(active_pid=pid)
+            )
+
+    def find_latest_run(
+        self, source: str, external_id: str, *, connection_id: str = "default"
+    ) -> dict[str, Any] | None:
+        """Return the newest workflow for a work item, across its revisions."""
+        with self._engine.connect() as connection:
+            run_id = connection.execute(
+                select(_workflow_runs.c.id)
+                .join(_work_items)
+                .where(_work_items.c.source == source)
+                .where(_work_items.c.connection_id == connection_id)
+                .where(_work_items.c.external_id == external_id)
+                .order_by(_workflow_runs.c.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        return self.get_run(run_id) if run_id is not None else None
+
+    def find_by_external_id(
+        self, source: str, external_id: str, *, connection_id: str = "default"
+    ) -> dict | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(_work_items)
+                .where(_work_items.c.source == source)
+                .where(_work_items.c.connection_id == connection_id)
+                .where(_work_items.c.external_id == external_id)
+                .order_by(_work_items.c.id.desc())
+                .limit(1)
+            ).first()
+            if row is None:
+                return None
+            return dict(row._mapping)
+
+    def get_poll_cursor(
+        self, source: str, external_id: str, *, connection_id: str = "default"
+    ) -> dict[str, Any] | None:
+        if not connection_id:
+            raise ValueError("connection_id must be nonempty")
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(
+                    _poll_cursors.c.source,
+                    _poll_cursors.c.connection_id,
+                    _poll_cursors.c.external_id,
+                    _poll_cursors.c.initialized,
+                    _poll_cursors.c.cursor.label("cursor"),
+                    _poll_cursors.c.updated_at,
+                )
+                .where(_poll_cursors.c.source == source)
+                .where(_poll_cursors.c.connection_id == connection_id)
+                .where(_poll_cursors.c.external_id == external_id)
+            ).first()
+        return dict(row._mapping) if row is not None else None
+
+    def list_poll_cursors(
+        self, source: str, *, connection_id: str = "default"
+    ) -> list[dict[str, Any]]:
+        if not connection_id:
+            raise ValueError("connection_id must be nonempty")
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    _poll_cursors.c.source,
+                    _poll_cursors.c.connection_id,
+                    _poll_cursors.c.external_id,
+                    _poll_cursors.c.initialized,
+                    _poll_cursors.c.cursor.label("cursor"),
+                    _poll_cursors.c.updated_at,
+                )
+                .where(_poll_cursors.c.source == source)
+                .where(_poll_cursors.c.connection_id == connection_id)
+                .order_by(_poll_cursors.c.external_id)
+            )
+            return [dict(row._mapping) for row in rows]
+
+    def set_poll_cursor(
+        self,
+        source: str,
+        external_id: str,
+        initialized: bool,
+        cursor: str,
+        *,
+        connection_id: str = "default",
+    ) -> None:
+        if not connection_id:
+            raise ValueError("connection_id must be nonempty")
+        values = {
+            "source": source,
+            "connection_id": connection_id,
+            "external_id": external_id,
+            "initialized": int(initialized),
+            "cursor": cursor,
+            "updated_at": _now(),
+        }
+        with self._engine.begin() as connection:
+            _upsert(
+                connection,
+                _poll_cursors,
+                values,
+                ["connection_id", "source", "external_id"],
+                {
+                    name: value
+                    for name, value in values.items()
+                    if name not in {"connection_id", "source", "external_id"}
+                },
+            )
+
+    def delete_poll_cursor(
+        self, source: str, external_id: str, *, connection_id: str = "default"
+    ) -> None:
+        if not connection_id:
+            raise ValueError("connection_id must be nonempty")
+        from sqlalchemy import delete
+
+        with self._engine.begin() as connection:
+            connection.execute(
+                delete(_poll_cursors)
+                .where(_poll_cursors.c.source == source)
+                .where(_poll_cursors.c.connection_id == connection_id)
+                .where(_poll_cursors.c.external_id == external_id)
+            )
+
+    def incomplete_runs(self) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(*_run_columns)
+                .join(_work_items)
+                .where(_workflow_runs.c.status == "RUNNING")
+                .order_by(_workflow_runs.c.id.desc())
+            )
+            return [dict(row._mapping) for row in rows]
+
+
+def open_run_store(config: Mapping[str, Any], config_root: Path) -> RunStore:
+    """Open configured run history and recover executions left by a stopped process."""
+    database_url = config.get("database_url")
+    if database_url is not None:
+        if not isinstance(database_url, str) or not database_url.strip():
+            raise ValueError("database_url must be a nonempty SQLAlchemy URL")
+        store = RunStore(make_url(database_url))
+    else:
+        database_path = config.get("database_path", "data/orchestrator.db")
+        if not isinstance(database_path, str) or not database_path.strip():
+            raise ValueError("database_path must be a nonempty path")
+        path = Path(database_path).expanduser()
+        store = RunStore(path if path.is_absolute() else config_root / path)
+
+    from app.storage.recovery import detect_interrupted_runs
+
+    detect_interrupted_runs(store)
+    store.recover_interrupted_bug_followups()
+    return store

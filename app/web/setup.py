@@ -1,0 +1,686 @@
+"""Local first-run configuration for the supported CLI and integrations."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.configuration import load_configuration
+from app.repositories.git.auth import GitCredentials, git_auth_environment
+from app.runtime.redaction import redact_output
+
+_CLI_COMMANDS = {
+    "codex_cli": ("codex", ("login", "status")),
+    "claude_code": ("claude", ("auth", "status")),
+}
+_ROLES = ("implementer", "investigator", "test_writer", "reviewer")
+_DEFAULT_JIRA_URL = "https://your-domain.atlassian.net"
+_DEFAULT_BITBUCKET_URL = "https://bitbucket.example.com"
+
+
+def create_setup_router(config_path: Path) -> APIRouter:
+    router = APIRouter()
+    static_dir = Path(__file__).with_name("static")
+    if static_dir.is_dir():
+        router.mount(
+            "/assets", StaticFiles(directory=static_dir / "assets"), name="setup-assets"
+        )
+
+    @router.get("/setup", response_class=FileResponse)
+    def setup_page() -> FileResponse:
+        index = static_dir / "index.html"
+        if not index.is_file():
+            raise HTTPException(status_code=503, detail="Setup frontend is not built")
+        return FileResponse(index)
+
+    @router.get("/api/setup/options")
+    def setup_options() -> dict[str, Any]:
+        configuration = _existing_configuration(config_path)
+        jira = configuration.get("jira", {})
+        bitbucket = configuration.get("bitbucket", {})
+        repositories = configuration.get("repositories", {})
+        repository_name = (
+            next(iter(repositories), "my-repository")
+            if isinstance(repositories, dict)
+            else "my-repository"
+        )
+        repository = (
+            repositories.get(repository_name, {})
+            if isinstance(repositories, dict)
+            else {}
+        )
+        agents = configuration.get("agents", {})
+        selected_cli = "codex_cli"
+        if isinstance(agents, dict):
+            selected = agents.get("implementer", {})
+            if isinstance(selected, dict) and selected.get("backend") in _CLI_COMMANDS:
+                selected_cli = selected["backend"]
+        return {
+            "config_exists": config_path.is_file(),
+            "config_path": str(config_path),
+            "workspace_root": configuration.get("workspace_root", "./workspaces"),
+            "repository": {
+                "name": repository_name,
+                "local_path": repository.get(
+                    "local_path", "./repositories/my-repository"
+                )
+                if isinstance(repository, dict)
+                else "./repositories/my-repository",
+                "url": repository.get(
+                    "url",
+                    repository.get(
+                        "remote_url", "https://github.com/company/repository.git"
+                    ),
+                )
+                if isinstance(repository, dict)
+                else "https://github.com/company/repository.git",
+                "base_branch": repository.get("base_branch", "main")
+                if isinstance(repository, dict)
+                else "main",
+                "credentials_configured": _repository_credentials_configured(
+                    config_path, repository
+                ),
+            },
+            "cli": {
+                name: {"installed": shutil.which(executable) is not None}
+                for name, (executable, _) in _CLI_COMMANDS.items()
+            },
+            "selected_cli": selected_cli,
+            "jira": {
+                "enabled": isinstance(jira, dict) and "jira" in configuration,
+                "base_url": _clean_url(
+                    _existing_env(config_path, "JIRA_URL") or _DEFAULT_JIRA_URL,
+                    _DEFAULT_JIRA_URL,
+                ),
+                "project_key": _first_jira_project(configuration),
+                "jql": jira.get("jql", "project = PROJECT")
+                if isinstance(jira, dict)
+                else "project = PROJECT",
+                "ready_label": jira.get("ready_label", "agent-ready")
+                if isinstance(jira, dict)
+                else "agent-ready",
+                "poll_interval_seconds": jira.get("poll_interval_seconds", 30)
+                if isinstance(jira, dict)
+                else 30,
+                "credentials_configured": bool(
+                    _existing_env(config_path, "JIRA_TOKEN")
+                ),
+            },
+            "bitbucket": {
+                "enabled": "bitbucket" in configuration,
+                "base_url": _clean_url(
+                    bitbucket.get("base_url")
+                    or os.environ.get("BITBUCKET_URL")
+                    or _DEFAULT_BITBUCKET_URL,
+                    _DEFAULT_BITBUCKET_URL,
+                )
+                if isinstance(bitbucket, dict)
+                else _DEFAULT_BITBUCKET_URL,
+                "poll_interval_seconds": bitbucket.get("poll_interval_seconds", 60)
+                if isinstance(bitbucket, dict)
+                else 60,
+                "credentials_configured": bool(
+                    _existing_env(config_path, "BITBUCKET_API_TOKEN")
+                    or _existing_env(config_path, "BITBUCKET_TOKEN")
+                ),
+                "username_configured": bool(
+                    _existing_env(config_path, "BITBUCKET_USERNAME")
+                    or _existing_env(config_path, "BITBUCKET_EMAIL")
+                ),
+            },
+            "capabilities": {
+                "jira_board": "available",
+                "linear_board": "manual_only",
+                "bitbucket_reviews": "available",
+                "github_reviews": "adapter_only",
+            },
+        }
+
+    @router.post("/api/setup/check-cli")
+    def check_cli(body: dict[str, Any]) -> dict[str, Any]:
+        name = body.get("backend")
+        if name not in _CLI_COMMANDS:
+            raise HTTPException(status_code=400, detail="CLI no reconocido")
+        executable, auth_args = _CLI_COMMANDS[name]
+        path = shutil.which(executable)
+        if path is None:
+            return {
+                "installed": False,
+                "authenticated": False,
+                "message": f"No se encuentra {executable} en PATH.",
+            }
+        version = _run_cli((path, "--version"))
+        if version[0] != 0:
+            return {
+                "installed": True,
+                "authenticated": False,
+                "message": "El CLI está instalado, pero no responde a --version.",
+            }
+        auth = _run_cli((path, *auth_args))
+        return {
+            "installed": True,
+            "authenticated": auth[0] == 0,
+            "version": version[1][:120],
+            "message": _safe_cli_message(auth[1], auth[2], auth[0]),
+        }
+
+    @router.post("/api/setup/check-integration")
+    def check_integration(body: dict[str, Any]) -> dict[str, str]:
+        provider = body.get("provider")
+        if provider not in {"jira", "bitbucket"}:
+            raise HTTPException(status_code=400, detail="Proveedor no reconocido")
+        base_url = _validate_base_url(body.get("base_url"))
+        token_env_name = "JIRA_TOKEN" if provider == "jira" else "BITBUCKET_API_TOKEN"
+        token = _required_secret(
+            body.get("token") or _existing_env(config_path, token_env_name), "token"
+        )
+        try:
+            if provider == "jira":
+                response = httpx.get(
+                    f"{base_url}/rest/api/2/myself",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/json",
+                    },
+                    timeout=12,
+                )
+            elif provider == "bitbucket":
+                username = _required_secret(
+                    body.get("username")
+                    or _existing_env(config_path, "BITBUCKET_USERNAME"),
+                    "username",
+                )
+                response = httpx.get(
+                    f"{base_url}/rest/api/1.0/dashboard/pull-requests?role=REVIEWER&state=OPEN",
+                    auth=(username, token),
+                    headers={"Accept": "application/json"},
+                    timeout=12,
+                )
+            else:
+                raise HTTPException(status_code=400, detail="Proveedor no reconocido")
+            response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in (401, 403):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El servicio rechazó las credenciales o sus permisos.",
+                ) from error
+            raise HTTPException(
+                status_code=400,
+                detail=f"El servicio respondió HTTP {error.response.status_code}.",
+            ) from error
+        except httpx.RequestError as error:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No se pudo conectar con el servicio: {type(error).__name__}.",
+            ) from error
+        return {"message": "Conexión y autenticación correctas."}
+
+    @router.post("/api/setup/check-repository")
+    def check_repository(body: dict[str, Any]) -> dict[str, str]:
+        repository_url = _validate_git_url(body.get("url"))
+        username = body.get("username")
+        token = body.get("token")
+        if bool(username) != bool(token):
+            raise HTTPException(
+                status_code=400,
+                detail="Para probar un repositorio privado, indica usuario y token Git juntos.",
+            )
+        if username and token:
+            username = _required_secret(username, "username")
+            token = _required_secret(token, "token")
+        command = ["git", "ls-remote", "--heads", repository_url]
+        try:
+            if username and token:
+                with git_auth_environment(
+                    GitCredentials(username, token)
+                ) as environment:
+                    result = subprocess.run(
+                        command,
+                        capture_output=True,
+                        text=True,
+                        timeout=25,
+                        check=False,
+                        env=environment,
+                    )
+            else:
+                environment = os.environ.copy()
+                environment["GIT_TERMINAL_PROMPT"] = "0"
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                    check=False,
+                    env=environment,
+                )
+        except subprocess.TimeoutExpired as error:
+            raise HTTPException(
+                status_code=400,
+                detail="La comprobación del remoto agotó el tiempo de espera.",
+            ) from error
+        except OSError as error:
+            raise HTTPException(
+                status_code=400,
+                detail="No se pudo ejecutar Git para comprobar el remoto.",
+            ) from error
+        if result.returncode != 0:
+            raise HTTPException(
+                status_code=400,
+                detail="No se pudo leer el remoto. Comprueba la URL y los permisos Git.",
+            )
+        return {"message": "Remoto Git accesible."}
+
+    @router.post("/api/setup/save")
+    def save_setup(body: dict[str, Any]) -> dict[str, str]:
+        cli = body.get("backend")
+        if cli not in _CLI_COMMANDS or shutil.which(_CLI_COMMANDS[cli][0]) is None:
+            raise HTTPException(status_code=400, detail="Selecciona un CLI instalado.")
+        if not body.get("cli_authenticated"):
+            raise HTTPException(
+                status_code=400,
+                detail="Verifica la autenticación del CLI antes de guardar.",
+            )
+
+        configuration = _existing_configuration(config_path)
+        agents = configuration.get("agents")
+        if not isinstance(agents, dict):
+            agents = {}
+        for role in _ROLES:
+            current = agents.get(role)
+            agents[role] = {
+                **(current if isinstance(current, dict) else {}),
+                "backend": cli,
+            }
+        configuration["agents"] = agents
+
+        env_values: dict[str, str] = {}
+        if body.get("jira_enabled"):
+            if not body.get("jira_verified"):
+                raise HTTPException(
+                    status_code=400, detail="Prueba la conexión Jira antes de guardar."
+                )
+            jira_url = _validate_base_url(body.get("jira_base_url"))
+            jira_token = _required_secret(
+                body.get("jira_token") or _existing_env(config_path, "JIRA_TOKEN"),
+                "jira_token",
+            )
+            project_key = _required_identifier(
+                body.get("jira_project_key"), "jira_project_key"
+            )
+            jql = body.get("jira_jql")
+            ready_label = body.get("jira_ready_label", "agent-ready")
+            interval = body.get("jira_poll_interval_seconds", 30)
+            repository_url = _validate_git_url(body.get("repository_url"))
+            if not body.get("repository_verified"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Prueba el acceso al repositorio Git antes de guardar.",
+                )
+            repository_name = _required_identifier(
+                body.get("repository_name"), "repository_name"
+            )
+            repository_local_path = _required_text(
+                body.get("repository_local_path"), "repository_local_path"
+            )
+            base_branch = _required_branch(body.get("base_branch", "main"))
+            workspace_root = _required_text(
+                body.get("workspace_root"), "workspace_root"
+            )
+            if (
+                not isinstance(jql, str)
+                or not jql.strip()
+                or not isinstance(ready_label, str)
+                or not ready_label.strip()
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Completa el filtro y la etiqueta de trabajo lista.",
+                )
+            if (
+                isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or interval < 5
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El intervalo de consulta debe ser de al menos 5 segundos.",
+                )
+            repositories = configuration.get("repositories")
+            existing_repository = (
+                repositories.get(repository_name, {})
+                if isinstance(repositories, dict)
+                else {}
+            )
+            configuration.update(
+                {
+                    "workspace_root": workspace_root,
+                    "repositories": {
+                        **(
+                            configuration.get("repositories", {})
+                            if isinstance(configuration.get("repositories"), dict)
+                            else {}
+                        ),
+                        repository_name: {
+                            **(
+                                existing_repository
+                                if isinstance(existing_repository, dict)
+                                else {}
+                            ),
+                            "local_path": repository_local_path,
+                            "url": repository_url,
+                            "base_branch": base_branch,
+                        },
+                    },
+                    "jira_projects": {
+                        **(
+                            configuration.get("jira_projects", {})
+                            if isinstance(configuration.get("jira_projects"), dict)
+                            else {}
+                        ),
+                        project_key: {"repository": repository_name},
+                    },
+                    "jira": {
+                        **(
+                            configuration.get("jira", {})
+                            if isinstance(configuration.get("jira"), dict)
+                            else {}
+                        ),
+                        "jql": jql.strip(),
+                        "ready_label": ready_label.strip(),
+                        "poll_interval_seconds": interval,
+                    },
+                }
+            )
+            env_values.update({"JIRA_URL": jira_url, "JIRA_TOKEN": jira_token})
+        else:
+            configuration.pop("jira", None)
+
+        if body.get("bitbucket_enabled"):
+            if not body.get("bitbucket_verified"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Prueba la conexión Bitbucket antes de guardar.",
+                )
+            bitbucket_url = _validate_base_url(body.get("bitbucket_base_url"))
+            username = _required_secret(
+                body.get("bitbucket_username")
+                or _existing_env(config_path, "BITBUCKET_USERNAME"),
+                "bitbucket_username",
+            )
+            token = _required_secret(
+                body.get("bitbucket_token")
+                or _existing_env(config_path, "BITBUCKET_API_TOKEN"),
+                "bitbucket_token",
+            )
+            interval = body.get("bitbucket_poll_interval_seconds", 60)
+            if (
+                isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or interval < 5
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El intervalo de consulta debe ser de al menos 5 segundos.",
+                )
+            configuration["bitbucket"] = {
+                **(
+                    configuration.get("bitbucket", {})
+                    if isinstance(configuration.get("bitbucket"), dict)
+                    else {}
+                ),
+                "base_url": bitbucket_url,
+                "poll_interval_seconds": interval,
+                "cache_root": "workspaces/bitbucket-pr-review",
+            }
+            env_values.update(
+                {
+                    "BITBUCKET_USERNAME": username,
+                    "BITBUCKET_API_TOKEN": token,
+                    "BITBUCKET_URL": bitbucket_url,
+                }
+            )
+        else:
+            configuration.pop("bitbucket", None)
+
+        if "jira" not in configuration and "bitbucket" not in configuration:
+            raise HTTPException(
+                status_code=400,
+                detail="Activa al menos un tablero o una integración de revisión disponible.",
+            )
+        if "workspace_root" not in configuration:
+            configuration["workspace_root"] = _required_text(
+                body.get("workspace_root"), "workspace_root"
+            )
+        git_username = body.get("git_username")
+        git_token = body.get("git_token")
+        if git_username or git_token:
+            if not git_username or not git_token:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Para repositorios privados, configura usuario y token Git juntos.",
+                )
+            env_values["REPOSITORY_GIT_USER"] = _required_secret(
+                git_username, "git_username"
+            )
+            env_values["REPOSITORY_GIT_TOKEN"] = _required_secret(
+                git_token, "git_token"
+            )
+            repositories = configuration.get("repositories")
+            configured_repository_name = body.get("repository_name")
+            if (
+                isinstance(repositories, dict)
+                and isinstance(configured_repository_name, str)
+                and isinstance(repositories.get(configured_repository_name), dict)
+            ):
+                repositories[configured_repository_name]["credentials"] = {
+                    "username_env": "REPOSITORY_GIT_USER",
+                    "password_env": "REPOSITORY_GIT_TOKEN",
+                }
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            json.dumps(configuration, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        _write_env(config_path.parent / ".env", env_values)
+        return {
+            "message": "Configuración guardada.",
+            "config_path": str(config_path),
+            "next_command": f'python -m app run --config "{config_path}"',
+        }
+
+    return router
+
+
+def _existing_configuration(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    return load_configuration(path)
+
+
+def _existing_env(config_path: Path, name: str) -> str | None:
+    value = os.environ.get(name)
+    if value:
+        return value
+    env_path = config_path.parent / ".env"
+    if not env_path.is_file():
+        return None
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == name:
+            return value.strip().strip("'\"")
+    return None
+
+
+def _repository_credentials_configured(config_path: Path, repository: Any) -> bool:
+    settings = repository.get("credentials") if isinstance(repository, dict) else None
+    if not isinstance(settings, dict):
+        settings = {
+            "username_env": "REPOSITORY_GIT_USER",
+            "password_env": "REPOSITORY_GIT_TOKEN",
+        }
+    username_name = settings.get("username_env")
+    password_name = settings.get("password_env")
+    if not isinstance(username_name, str) or not isinstance(password_name, str):
+        return False
+    return bool(
+        _existing_env(config_path, username_name)
+        and _existing_env(config_path, password_name)
+    )
+
+
+def _run_cli(command: tuple[str, ...]) -> tuple[int, str, str]:
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=15, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, "", type(error).__name__
+    return result.returncode, result.stdout.strip(), result.stderr.strip()
+
+
+def _safe_cli_message(stdout: str, stderr: str, return_code: int) -> str:
+    if return_code == 0:
+        return "Sesión autenticada."
+    detail = redact_output(stderr or stdout).splitlines()
+    if detail:
+        return detail[0][:180]
+    return "El CLI no confirma una sesión autenticada."
+
+
+def _validate_base_url(value: Any) -> str:
+    if not isinstance(value, str) or value != value.strip():
+        raise HTTPException(status_code=400, detail="Introduce una URL HTTP(S) válida.")
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="La URL debe ser HTTP(S), sin credenciales, query ni fragmento.",
+        )
+    return value.rstrip("/")
+
+
+def _validate_git_url(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise HTTPException(
+            status_code=400, detail="Introduce la URL Git del repositorio."
+        )
+    parsed = urlsplit(value)
+    if (
+        value.startswith("https://")
+        and parsed.netloc
+        and not parsed.username
+        and not parsed.password
+    ):
+        return value
+    if value.startswith("ssh://") and parsed.netloc and not parsed.password:
+        return value
+    if value.startswith("git@") and ":" in value:
+        return value
+    raise HTTPException(
+        status_code=400, detail="Usa una URL HTTPS o SSH sin token embebido."
+    )
+
+
+def _required_secret(value: Any, field: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or "\n" in value
+        or "\r" in value
+    ):
+        raise HTTPException(status_code=400, detail=f"{field} es obligatorio.")
+    return value.strip()
+
+
+def _required_text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(status_code=400, detail=f"{field} es obligatorio.")
+    return value.strip()
+
+
+def _required_identifier(value: Any, field: str) -> str:
+    value = _required_text(value, field)
+    if not all(character.isalnum() or character in "_.-" for character in value):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field} solo puede contener letras, números, punto, guion o guion bajo.",
+        )
+    return value
+
+
+def _required_branch(value: Any) -> str:
+    branch = _required_text(value, "base_branch")
+    if branch.startswith("-") or "\x00" in branch:
+        raise HTTPException(status_code=400, detail="La rama base no es válida.")
+    return branch
+
+
+def _first_jira_project(configuration: dict[str, Any]) -> str:
+    projects = configuration.get("jira_projects")
+    return next(iter(projects), "PROJECT") if isinstance(projects, dict) else "PROJECT"
+
+
+def _clean_url(value: str, fallback: str) -> str:
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        return fallback
+    return value.rstrip("/")
+
+
+def _write_env(path: Path, updates: dict[str, str]) -> None:
+    lines = (
+        path.read_text(encoding="utf-8").splitlines(keepends=True)
+        if path.is_file()
+        else []
+    )
+    seen: set[str] = set()
+    content_lines: list[str] = []
+    for line in lines:
+        key, separator, _ = line.partition("=")
+        name = key.strip()
+        if name.startswith("export "):
+            name = name[7:].strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            name = ""
+        if separator and name in updates:
+            content_lines.append(f"{name}={updates[name]}\n")
+            seen.add(name)
+        else:
+            content_lines.append(line)
+    if content_lines and not content_lines[-1].endswith(("\n", "\r")):
+        content_lines[-1] += "\n"
+    content_lines.extend(
+        f"{name}={value}\n" for name, value in updates.items() if name not in seen
+    )
+    content = "".join(content_lines)
+    path.write_text(content, encoding="utf-8")
+    if os.name != "nt":
+        path.chmod(0o600)

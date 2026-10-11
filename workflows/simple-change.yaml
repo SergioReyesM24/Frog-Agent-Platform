@@ -1,0 +1,14 @@
+name: simple-change
+steps:
+  - id: setup
+    type: command
+    command: repository_setup
+  - id: implement
+    type: agent
+    agent: implementer
+  - id: setup-after-agent
+    type: command
+    command: repository_setup
+  - id: tests
+    type: command
+    command: repository_tests

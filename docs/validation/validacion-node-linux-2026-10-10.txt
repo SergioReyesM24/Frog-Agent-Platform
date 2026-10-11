@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.6.0 -- /tmp/frog-node-validation-7m0x8pra/venv/bin/python
+cachedir: .pytest_cache
+rootdir: /mnt/c/Users/Sergi/Documents/ChatGPT/Frog Agent Platform
+plugins: anyio-4.15.1
+collecting ... collected 3 items
+
+tests/test_dashboard_scope.py::test_dashboard_preserves_scope_in_links_and_requests <- C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\test_dashboard_scope.py PASSED [ 33%]
+tests/test_linear_node_bug.py::test_linear_bug_uses_node_profile_and_requires_real_red_before_implementation[True] <- C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\test_linear_node_bug.py PASSED [ 66%]
+tests/test_linear_node_bug.py::test_linear_bug_uses_node_profile_and_requires_real_red_before_implementation[False] <- C:\Users\Sergi\Documents\ChatGPT\Frog Agent Platform\tests\test_linear_node_bug.py PASSED [100%]
+
+============================== 3 passed in 3.12s ===============================

@@ -1,0 +1,13 @@
+services:
+  tests:
+    build:
+      context: .
+      target: tests
+    init: true
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

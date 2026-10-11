@@ -1,0 +1,270 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+______ PostgreSQLPersistenceTest.test_migration_scope_and_durable_claims ______
+
+self = <sqlalchemy.engine.base.Connection object at 0x000001803BBB2D20>
+dialect = <sqlalchemy.dialects.postgresql.psycopg.PGDialect_psycopg object at 0x000001803BB0BDA0>
+context = <sqlalchemy.dialects.postgresql.psycopg.PGExecutionContext_psycopg object at 0x000001803BB349B0>
+statement = <sqlalchemy.dialects.postgresql.psycopg.PGCompiler_psycopg object at 0x000001803BB34440>
+parameters = [{}]
+
+    def _exec_single_context(
+        self,
+        dialect: Dialect,
+        context: ExecutionContext,
+        statement: Union[str, Compiled],
+        parameters: Optional[_AnyMultiExecuteParams],
+    ) -> CursorResult[Unpack[TupleAny]]:
+        """continue the _execute_context() method for a single DBAPI
+        cursor.execute() or cursor.executemany() call.
+    
+        """
+        if dialect.bind_typing is BindTyping.SETINPUTSIZES:
+            generic_setinputsizes = context._prepare_set_input_sizes()
+    
+            if generic_setinputsizes:
+                try:
+                    dialect.do_set_input_sizes(
+                        context.cursor, generic_setinputsizes, context
+                    )
+                except BaseException as e:
+                    self._handle_dbapi_exception(
+                        e, str(statement), parameters, None, context
+                    )
+    
+        cursor, str_statement, parameters = (
+            context.cursor,
+            context.statement,
+            context.parameters,
+        )
+    
+        effective_parameters: Optional[_AnyExecuteParams]
+    
+        if not context.executemany:
+            effective_parameters = parameters[0]
+        else:
+            effective_parameters = parameters
+    
+        evt_handled: bool = False
+        try:
+            if self._has_events or self.engine._has_events:
+                for fn in self.dispatch.before_cursor_execute:
+                    str_statement, effective_parameters = fn(
+                        self,
+                        cursor,
+                        str_statement,
+                        effective_parameters,
+                        context,
+                        context.executemany,
+                    )
+    
+            if self._echo:
+                self._log_info(str_statement)
+    
+                stats = context._get_cache_stats()
+    
+                if not self.engine.hide_parameters:
+                    self._log_info(
+                        "[%s] %r",
+                        stats,
+                        sql_util._repr_params(
+                            effective_parameters,
+                            batches=10,
+                            ismulti=context.executemany,
+                        ),
+                    )
+                else:
+                    self._log_info(
+                        "[%s] [SQL parameters hidden due to "
+                        "hide_parameters=True]",
+                        stats,
+                    )
+            if context.execute_style is ExecuteStyle.EXECUTEMANY:
+                effective_parameters = cast(
+                    "_CoreMultiExecuteParams", effective_parameters
+                )
+                if self.dialect._has_events:
+                    for fn in self.dialect.dispatch.do_executemany:
+                        if fn(
+                            cursor,
+                            str_statement,
+                            effective_parameters,
+                            context,
+                        ):
+                            evt_handled = True
+                            break
+                if not evt_handled:
+                    self.dialect.do_executemany(
+                        cursor,
+                        str_statement,
+                        effective_parameters,
+                        context,
+                    )
+            elif not effective_parameters and context.no_parameters:
+                if self.dialect._has_events:
+                    for fn in self.dialect.dispatch.do_execute_no_params:
+                        if fn(cursor, str_statement, context):
+                            evt_handled = True
+                            break
+                if not evt_handled:
+                    self.dialect.do_execute_no_params(
+                        cursor, str_statement, context
+                    )
+            else:
+                effective_parameters = cast(
+                    "_CoreSingleExecuteParams", effective_parameters
+                )
+                if self.dialect._has_events:
+                    for fn in self.dialect.dispatch.do_execute:
+                        if fn(
+                            cursor,
+                            str_statement,
+                            effective_parameters,
+                            context,
+                        ):
+                            evt_handled = True
+                            break
+                if not evt_handled:
+>                   self.dialect.do_execute(
+                        cursor, str_statement, effective_parameters, context
+                    )
+
+.venv\Lib\site-packages\sqlalchemy\engine\base.py:1946: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+.venv\Lib\site-packages\sqlalchemy\engine\default.py:1192: in do_execute
+    cursor.execute(statement, parameters)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <psycopg.Cursor [closed] [IDLE] (host=127.0.0.1 port=56908 database=frog_test) at 0x1803bc61910>
+query = "SELECT comment_id, comment FROM pr_fixes WHERE connection_id = '' AND external_id = 'pull-1'"
+params = {}, prepare = None, binary = None
+
+    def execute(
+        self,
+        query: Query,
+        params: Params | None = None,
+        *,
+        prepare: bool | None = None,
+        binary: bool | None = None,
+    ) -> Self:
+        """
+        Execute a query or command to the database.
+        """
+        try:
+            with self._conn.lock:
+                self._conn.wait(
+                    self._execute_gen(query, params, prepare=prepare, binary=binary)
+                )
+        except e._NO_TRACEBACK as ex:
+>           raise ex.with_traceback(None)
+E           psycopg.errors.UndefinedColumn: column "comment" does not exist
+E           LINE 1: SELECT comment_id, comment FROM pr_fixes WHERE connection_id...
+E                                      ^
+E           HINT:  Perhaps you meant to reference the column "pr_fixes.comment_id".
+
+.venv\Lib\site-packages\psycopg\cursor.py:117: UndefinedColumn
+
+The above exception was the direct cause of the following exception:
+
+self = <test_postgres_persistence.PostgreSQLPersistenceTest testMethod=test_migration_scope_and_durable_claims>
+
+    def test_migration_scope_and_durable_claims(self):
+        database_url = os.environ.get("STORAGE_TEST_DATABASE_URL")
+        if not database_url:
+            self.skipTest("Set STORAGE_TEST_DATABASE_URL to enable PostgreSQL coverage")
+        schema = f"storage_test_{uuid4().hex}"
+        admin_engine = create_engine(database_url)
+        scoped_url = make_url(database_url).update_query_dict(
+            {"options": f"-csearch_path={schema}"}
+        )
+        try:
+            with admin_engine.begin() as connection:
+                connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+            scoped_engine = create_engine(scoped_url)
+            with scoped_engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "CREATE TABLE pr_fixes (external_id VARCHAR NOT NULL, comment_id INTEGER NOT NULL, "
+                    "comment JSON NOT NULL, status VARCHAR NOT NULL, claimed_status VARCHAR, "
+                    "delivery JSON NOT NULL, result VARCHAR, PRIMARY KEY (external_id, comment_id))"
+                )
+                connection.exec_driver_sql(
+                    "INSERT INTO pr_fixes VALUES ('pull-1', 7, '{\"text\":\"legacy\"}', "
+                    "'PENDING', NULL, '{}', NULL)"
+                )
+                connection.exec_driver_sql(
+                    "CREATE TABLE poll_cursors (source VARCHAR NOT NULL, "
+                    "external_id VARCHAR NOT NULL, initialized INTEGER NOT NULL, "
+                    "activity_id VARCHAR NOT NULL, updated_at VARCHAR NOT NULL, "
+                    "PRIMARY KEY (source, external_id))"
+                )
+                connection.exec_driver_sql(
+                    "INSERT INTO poll_cursors VALUES "
+                    "('bitbucket_pr', 'repo#4', 1, '100:12', '2026-01-01T00:00:00+00:00')"
+                )
+            store = RunStore(scoped_url)
+            fix_identity = RunIdentity("bitbucket_pr", "connection-1", "pull-1")
+            with scoped_engine.connect() as connection:
+                legacy = (
+>                   connection.execute(
+                        text(
+                            "SELECT comment_id, comment FROM pr_fixes "
+                            "WHERE connection_id = '' AND external_id = 'pull-1'"
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+
+tests\test_postgres_persistence.py:52: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+.venv\Lib\site-packages\sqlalchemy\engine\base.py:1451: in execute
+    return meth(
+.venv\Lib\site-packages\sqlalchemy\sql\elements.py:533: in _execute_on_connection
+    return connection._execute_clauseelement(
+.venv\Lib\site-packages\sqlalchemy\engine\base.py:1671: in _execute_clauseelement
+    ret = self._execute_context(
+.venv\Lib\site-packages\sqlalchemy\engine\base.py:1825: in _execute_context
+    return self._exec_single_context(
+.venv\Lib\site-packages\sqlalchemy\engine\base.py:1965: in _exec_single_context
+    self._handle_dbapi_exception(
+.venv\Lib\site-packages\sqlalchemy\engine\base.py:2335: in _handle_dbapi_exception
+    raise sqlalchemy_exception.with_traceback(exc_info[2]) from e
+.venv\Lib\site-packages\sqlalchemy\engine\base.py:1946: in _exec_single_context
+    self.dialect.do_execute(
+.venv\Lib\site-packages\sqlalchemy\engine\default.py:1192: in do_execute
+    cursor.execute(statement, parameters)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <psycopg.Cursor [closed] [IDLE] (host=127.0.0.1 port=56908 database=frog_test) at 0x1803bc61910>
+query = "SELECT comment_id, comment FROM pr_fixes WHERE connection_id = '' AND external_id = 'pull-1'"
+params = {}, prepare = None, binary = None
+
+    def execute(
+        self,
+        query: Query,
+        params: Params | None = None,
+        *,
+        prepare: bool | None = None,
+        binary: bool | None = None,
+    ) -> Self:
+        """
+        Execute a query or command to the database.
+        """
+        try:
+            with self._conn.lock:
+                self._conn.wait(
+                    self._execute_gen(query, params, prepare=prepare, binary=binary)
+                )
+        except e._NO_TRACEBACK as ex:
+>           raise ex.with_traceback(None)
+E           sqlalchemy.exc.ProgrammingError: (psycopg.errors.UndefinedColumn) column "comment" does not exist
+E           LINE 1: SELECT comment_id, comment FROM pr_fixes WHERE connection_id...
+E                                      ^
+E           HINT:  Perhaps you meant to reference the column "pr_fixes.comment_id".
+E           [SQL: SELECT comment_id, comment FROM pr_fixes WHERE connection_id = '' AND external_id = 'pull-1']
+E           (Background on this error at: https://sqlalche.me/e/21/f405)
+
+.venv\Lib\site-packages\psycopg\cursor.py:117: ProgrammingError
+=========================== short test summary info ===========================
+FAILED tests/test_postgres_persistence.py::PostgreSQLPersistenceTest::test_migration_scope_and_durable_claims
+1 failed in 1.79s
