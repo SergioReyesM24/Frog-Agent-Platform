@@ -658,3 +658,9 @@ def _workflow_summary(run: Mapping[str, Any]) -> dict[str, Any]:
         "finished_at": run["finished_at"],
         "steps": run.get("steps", []),
     }
+
+@app.get("/api/sum")
+def sum_numbers(a: int, b: int) -> dict[str, int]:
+    """Endpoint to sum two numbers."""
+    return {"sum": a + b}
+
