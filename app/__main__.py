@@ -327,7 +327,9 @@ def _server_host() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("issue_key", help="Task identifier or 'run' for polling")
+    parser.add_argument(
+        "issue_key", help="Task identifier, 'hello', or 'run' for polling"
+    )
     parser.add_argument(
         "--source",
         choices=("jira", "linear"),
@@ -343,6 +345,9 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
+        if args.issue_key == "hello":
+            print("Hola mundo")
+            return 0
         load_env(args.config.resolve().parent / ".env")
         if args.issue_key == "setup":
             run_setup(args.config)

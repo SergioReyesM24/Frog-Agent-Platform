@@ -20,6 +20,17 @@ def test_environment_loader_accepts_adapter_names_and_keeps_existing_values(tmp_
         assert "INVALID-NAME" not in os.environ
 
 
+def test_hello_command_prints_greeting_without_loading_configuration(capsys):
+    with (
+        patch.object(sys, "argv", ["app", "hello"]),
+        patch("app.__main__.load_env") as load_environment,
+    ):
+        assert main() == 0
+
+    assert capsys.readouterr().out == "Hola mundo\n"
+    load_environment.assert_not_called()
+
+
 def test_linear_dispatch_does_not_construct_jira_client(tmp_path):
     config = tmp_path / "config.json"
     config.write_text("{}", encoding="utf-8")
