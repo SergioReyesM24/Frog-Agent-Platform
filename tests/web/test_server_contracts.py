@@ -68,7 +68,7 @@ def test_core_server_composes_arbitrary_sources_without_source_rules():
     assert action.calls[0][0].connection_id == "team-a"
     assert action.calls[0][1] == {"reason": "reviewed"}
 
-def test_sum_numbers():
+def test_sum_endpoint_adds_query_parameters():
     app = create_app()
 
     with TestClient(app) as client:
