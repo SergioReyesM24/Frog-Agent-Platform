@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, StrictInt
 
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
@@ -22,6 +23,13 @@ from app.web.contracts import (
     WorkerStatus,
     WorkspaceActions,
 )
+
+
+class MultiplicationRequest(BaseModel):
+    """Two integer factors accepted by the multiplication endpoint."""
+
+    a: StrictInt
+    b: StrictInt
 
 
 def _registry_run(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -364,6 +372,10 @@ def create_app(
             if workers and all(worker.running for worker in workers)
             else "stopped"
         }
+
+    @app.post("/api/multiply")
+    def multiply_numbers(payload: MultiplicationRequest) -> dict[str, int]:
+        return {"result": payload.a * payload.b}
 
     @app.get("/api/runs")
     def list_runs() -> dict[str, list[dict[str, Any]]]:
