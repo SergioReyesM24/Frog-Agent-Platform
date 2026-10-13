@@ -365,6 +365,12 @@ def create_app(
             else "stopped"
         }
 
+    @app.get("/api/divide")
+    def divide(dividend: float, divisor: float) -> dict[str, float]:
+        if divisor == 0:
+            raise HTTPException(status_code=400, detail="Divisor cannot be zero")
+        return {"result": dividend / divisor}
+
     @app.get("/api/runs")
     def list_runs() -> dict[str, list[dict[str, Any]]]:
         runs = (
