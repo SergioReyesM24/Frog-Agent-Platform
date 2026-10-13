@@ -13,6 +13,7 @@ __pycache__/
 .ruff_cache/
 node_modules/
 /data/
+/workspaces/
 *.log
 /.pytest-*-results.txt
 /docs_local

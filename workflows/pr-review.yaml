@@ -1,5 +1,5 @@
 # Nombre del workflow registrado en el historial.
-name: bitbucket-pr-review
+name: pr-review
 # Revisión de PR: este workflow no ejecuta comandos ni modifica el worktree.
 steps:
   # Identificador del paso; se usa para asociar la salida estructurada del revisor.

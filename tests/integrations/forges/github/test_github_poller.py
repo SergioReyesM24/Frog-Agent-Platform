@@ -10,7 +10,7 @@ class Provider:
     repository = "payments"
     connection_id = "github-test"
 
-    def assigned_open_pull_requests(self):
+    def reviewable_open_pull_requests(self):
         return ["7"]
 
     def pull_request_revisions(self, number):

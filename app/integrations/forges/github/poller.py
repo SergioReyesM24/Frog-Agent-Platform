@@ -62,12 +62,14 @@ class GitHubPoller:
             self.provider.close()
 
     async def _poll_once(self) -> None:
-        assigned = await asyncio.to_thread(self.provider.assigned_open_pull_requests)
+        reviewable = await asyncio.to_thread(
+            self.provider.reviewable_open_pull_requests
+        )
         cursors = self.store.list_poll_cursors(
             _CURSOR_SOURCE, connection_id=self.connection_id
         )
         tracked = [row["external_id"].rsplit("#", 1)[-1] for row in cursors]
-        numbers = sorted(set(assigned) | set(tracked), key=int)
+        numbers = sorted(set(reviewable) | set(tracked), key=int)
         self.tracked_pull_requests = numbers
         for number in numbers:
             if self._stop.is_set():

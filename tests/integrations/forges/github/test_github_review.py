@@ -63,8 +63,26 @@ class FakeGitHub:
             return httpx.Response(
                 200,
                 json=[
-                    {"number": 7, "requested_reviewers": [{"login": "sergi"}]},
-                    {"number": 8, "requested_reviewers": [{"login": "another"}]},
+                    {
+                        "number": 7,
+                        "user": {"login": "maintainer"},
+                        "requested_reviewers": [{"login": "sergi"}],
+                    },
+                    {
+                        "number": 8,
+                        "user": {"login": "another"},
+                        "requested_reviewers": [{"login": "another"}],
+                    },
+                    {
+                        "number": 9,
+                        "user": {"login": "Sergi"},
+                        "requested_reviewers": [],
+                    },
+                    {
+                        "number": 10,
+                        "user": {"login": "another"},
+                        "requested_reviewers": [],
+                    },
                 ],
             )
         if request.method == "GET" and path.endswith("/pulls/7"):
@@ -218,8 +236,10 @@ class GitHubReviewProviderTest(unittest.TestCase):
             )
         )
 
-    def test_discovers_only_open_pull_requests_requested_from_authenticated_user(self):
-        self.assertEqual(self.provider.assigned_open_pull_requests(), ["7"])
+    def test_discovers_open_pull_requests_authored_by_or_requested_from_authenticated_user(
+        self,
+    ):
+        self.assertEqual(self.provider.reviewable_open_pull_requests(), ["7", "9"])
         self.assertEqual(
             self.provider.pull_request_revisions("7"),
             (self.server.base, self.server.head),

@@ -179,24 +179,30 @@ class GitHubReviewProvider:
             raise RuntimeError("GitHub did not return the authenticated user's login")
         return login
 
-    def assigned_open_pull_requests(self) -> list[str]:
+    def reviewable_open_pull_requests(self) -> list[str]:
         login = self.current_user_login().casefold()
         pulls = self._list(self._repo_path + "/pulls?state=open")
-        assigned = []
+        reviewable = []
         for row in pulls:
+            number = row.get("number")
+            if not isinstance(number, int):
+                continue
+            author = row.get("user")
+            authored_by_user = (
+                isinstance(author, dict)
+                and isinstance(author.get("login"), str)
+                and author["login"].casefold() == login
+            )
             reviewers = row.get("requested_reviewers")
-            if (
-                isinstance(row.get("number"), int)
-                and isinstance(reviewers, list)
-                and any(
-                    isinstance(reviewer, dict)
-                    and isinstance(reviewer.get("login"), str)
-                    and reviewer["login"].casefold() == login
-                    for reviewer in reviewers
-                )
-            ):
-                assigned.append(str(row["number"]))
-        return sorted(assigned, key=int)
+            review_requested = isinstance(reviewers, list) and any(
+                isinstance(reviewer, dict)
+                and isinstance(reviewer.get("login"), str)
+                and reviewer["login"].casefold() == login
+                for reviewer in reviewers
+            )
+            if authored_by_user or review_requested:
+                reviewable.append(str(number))
+        return sorted(reviewable, key=int)
 
     def publish_snapshot(self, snapshot: ReviewSnapshot, review: dict) -> None:
         CodeReviewPublisher().publish(snapshot, review, self)

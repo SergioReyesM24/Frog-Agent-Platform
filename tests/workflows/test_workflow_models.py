@@ -44,6 +44,7 @@ class WorkflowLoaderTest(unittest.TestCase):
         workflow = WorkflowLoader.load(
             PROJECT_ROOT / "workflows" / "pr-review.yaml"
         )
+        self.assertEqual(workflow.name, "pr-review")
         self.assertEqual(workflow.steps[0].timeout_minutes, 30)
         self.assertEqual(workflow.steps[0].timeout_seconds, 1800)
 
