@@ -96,7 +96,7 @@ def generic_agent_plan(
     request = AgentRequest(
         work_item=item,
         role=step.agent,
-        prompt=generic_agent_prompt(item, step.agent),
+        prompt=generic_agent_prompt(item, step.agent, context.test_command),
         cwd=context.cwd,
         policy=AgentPolicy(),
         on_output=context.on_output,

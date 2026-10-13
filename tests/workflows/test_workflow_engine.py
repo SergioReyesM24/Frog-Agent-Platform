@@ -125,6 +125,11 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent.calls[0].cwd, self.workspace)
         for value in ("42", "Fix a bug", "Add coverage"):
             self.assertIn(value, agent.calls[0].prompt)
+        self.assertIn(
+            json.dumps(default_python_test_command()), agent.calls[0].prompt
+        )
+        self.assertIn("run tests relevant to your changes", agent.calls[0].prompt)
+        self.assertIn("full test step afterward", agent.calls[0].prompt)
         self.assertEqual(
             runner.requests[0].executable,
             default_python_test_command()[0],
