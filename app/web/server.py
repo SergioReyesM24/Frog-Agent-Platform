@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
@@ -22,6 +23,13 @@ from app.web.contracts import (
     WorkerStatus,
     WorkspaceActions,
 )
+
+
+class DivisionRequest(BaseModel):
+    """Operands accepted by the division endpoint."""
+
+    dividend: float = Field(allow_inf_nan=False)
+    divisor: float = Field(allow_inf_nan=False)
 
 
 def _registry_run(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -364,6 +372,12 @@ def create_app(
             if workers and all(worker.running for worker in workers)
             else "stopped"
         }
+
+    @app.post("/api/divide")
+    def divide(payload: DivisionRequest) -> dict[str, float]:
+        if payload.divisor == 0:
+            raise HTTPException(status_code=400, detail="Divisor must not be zero")
+        return {"result": payload.dividend / payload.divisor}
 
     @app.get("/api/runs")
     def list_runs() -> dict[str, list[dict[str, Any]]]:
