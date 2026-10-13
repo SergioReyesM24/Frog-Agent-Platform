@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import inspect as sqlalchemy_inspect
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import Insert as PostgreSQLInsert
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
@@ -58,6 +60,32 @@ _work_items = Table(
     Column("created_at", String, nullable=False),
     Column("updated_at", String, nullable=False),
 )
+_task_executions = Table(
+    "task_executions",
+    _metadata,
+    Column("execution_id", String, primary_key=True),
+    Column("source", String, nullable=False),
+    Column("connection_id", String, nullable=False),
+    Column("work_item_id", String, nullable=False),
+    Column("attempt", Integer, nullable=False),
+    Column("base_commit_sha", String, nullable=False),
+    Column("spec", JSON, nullable=False),
+    Column("status", String, nullable=False),
+    Column("error", String),
+    Column("runtime_backend", String),
+    Column("runtime_id", String),
+    Column("created_at", String, nullable=False),
+    Column("started_at", String),
+    Column("finished_at", String),
+)
+Index(
+    "uq_task_executions_work_item_attempt",
+    _task_executions.c.source,
+    _task_executions.c.connection_id,
+    _task_executions.c.work_item_id,
+    _task_executions.c.attempt,
+    unique=True,
+)
 _workflow_runs = Table(
     "workflow_runs",
     _metadata,
@@ -69,6 +97,7 @@ _workflow_runs = Table(
     Column("parent_run_id", Integer),
     Column("group_id", String),
     Column("execution_kind", String),
+    Column("execution_id", ForeignKey("task_executions.execution_id")),
     Column("gate_status", String),
     Column("current_step", String),
     Column("started_at", String, nullable=False),
@@ -433,11 +462,16 @@ _run_columns = (
     _workflow_runs.c.parent_run_id,
     _workflow_runs.c.group_id,
     _workflow_runs.c.execution_kind,
+    _workflow_runs.c.execution_id,
     _workflow_runs.c.gate_status,
     _workflow_runs.c.current_step,
     _workflow_runs.c.started_at,
     _workflow_runs.c.finished_at,
 )
+
+
+class TaskExecutionAttemptConflict(ValueError):
+    """A concurrent execution already claimed this work item's attempt number."""
 
 
 @dataclass(frozen=True)
@@ -695,7 +729,9 @@ class RunStore:
                 .values(**values)
             )
 
-    def __init__(self, database: Path | str | URL):
+    def __init__(
+        self, database: Path | str | URL, *, initialize_schema: bool = True
+    ):
         database_url: str | URL
         if isinstance(database, URL) or isinstance(database, str) and "://" in database:
             database_url = database
@@ -708,6 +744,8 @@ class RunStore:
         if self._engine.dialect.name == "sqlite":
             _configure_sqlite_transactions(self._engine)
 
+        if not initialize_schema:
+            return
         _metadata.create_all(self._engine)
         with self._engine.begin() as connection:
             tables = set(sqlalchemy_inspect(connection).get_table_names())
@@ -748,6 +786,22 @@ class RunStore:
                         connection.exec_driver_sql(
                             f"ALTER TABLE workflow_runs ADD COLUMN {name} {sql_type}"
                         )
+                if "execution_id" not in columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE workflow_runs ADD COLUMN execution_id VARCHAR"
+                    )
+            if "task_executions" in tables:
+                execution_columns = {
+                    column["name"]
+                    for column in sqlalchemy_inspect(connection).get_columns(
+                        "task_executions"
+                    )
+                }
+                for name in ("runtime_backend", "runtime_id"):
+                    if name not in execution_columns:
+                        connection.exec_driver_sql(
+                            f"ALTER TABLE task_executions ADD COLUMN {name} VARCHAR"
+                        )
             if "agent_runs" in tables:
                 agent_columns = {
                     column["name"]
@@ -778,6 +832,10 @@ class RunStore:
                     )
                     .values(kind=WorkKind.BUG.value)
                 )
+
+    def close(self) -> None:
+        """Release the database engine and its pooled resources."""
+        self._engine.dispose()
 
     def save_work_item(self, item: WorkItem) -> int:
         """Create a work item record; separate revisions retain separate history."""
@@ -815,6 +873,7 @@ class RunStore:
         parent_run_id: int | None = None,
         group_id: str | None = None,
         execution_kind: str | None = None,
+        execution_id: str | None = None,
     ) -> int:
         with self._engine.begin() as connection:
             return _insert_id(
@@ -827,8 +886,130 @@ class RunStore:
                 parent_run_id=parent_run_id,
                 group_id=group_id,
                 execution_kind=execution_kind,
+                execution_id=execution_id,
                 started_at=_now(),
             )
+
+    def next_task_execution_attempt(
+        self, identity: RunIdentity
+    ) -> int:
+        """Return the next durable attempt number for one external work item."""
+        with self._engine.connect() as connection:
+            latest = connection.execute(
+                select(func.max(_task_executions.c.attempt))
+                .where(_task_executions.c.source == identity.source)
+                .where(_task_executions.c.connection_id == identity.connection_id)
+                .where(_task_executions.c.work_item_id == identity.external_id)
+            ).scalar_one()
+        return (latest or 0) + 1
+
+    def create_task_execution(
+        self,
+        execution_id: str,
+        identity: RunIdentity,
+        attempt: int,
+        base_commit_sha: str,
+        spec: dict[str, Any],
+    ) -> None:
+        """Persist the portable execution contract before a runner is launched."""
+        if attempt < 1:
+            raise ValueError("Task execution attempt must be positive")
+        try:
+            with self._engine.begin() as connection:
+                connection.execute(
+                    insert(_task_executions).values(
+                        execution_id=execution_id,
+                        source=identity.source,
+                        connection_id=identity.connection_id,
+                        work_item_id=identity.external_id,
+                        attempt=attempt,
+                        base_commit_sha=base_commit_sha,
+                        spec=spec,
+                        status="QUEUED",
+                        created_at=_now(),
+                    )
+                )
+        except IntegrityError as error:
+            with self._engine.connect() as connection:
+                claimed = connection.execute(
+                    select(_task_executions.c.execution_id)
+                    .where(_task_executions.c.source == identity.source)
+                    .where(_task_executions.c.connection_id == identity.connection_id)
+                    .where(_task_executions.c.work_item_id == identity.external_id)
+                    .where(_task_executions.c.attempt == attempt)
+                ).scalar_one_or_none()
+            if claimed is not None and claimed != execution_id:
+                raise TaskExecutionAttemptConflict(
+                    "Task execution attempt was claimed concurrently"
+                ) from error
+            raise
+
+    def update_task_execution(
+        self, execution_id: str, status: str, error: str | None = None
+    ) -> None:
+        """Advance the lifecycle of a persisted execution attempt."""
+        if status not in {"RUNNING", "SUCCESS", "FAILED", "CANCELLED"}:
+            raise ValueError("Unsupported task execution status")
+        values: dict[str, Any] = {"status": status, "error": error}
+        if status == "RUNNING":
+            values["started_at"] = _now()
+            expected_status = "QUEUED"
+        else:
+            values["finished_at"] = _now()
+            expected_status = "RUNNING"
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_task_executions)
+                .where(_task_executions.c.execution_id == execution_id)
+                .where(_task_executions.c.status == expected_status)
+                .values(**values)
+            )
+            if result.rowcount != 1:
+                raise ValueError("Task execution status transition is invalid")
+
+    def update_task_execution_runtime(
+        self, execution_id: str, backend: str, runtime_id: str | None = None
+    ) -> None:
+        """Persist the selected backend and its runtime identifier while running."""
+        if backend not in {"local", "docker"}:
+            raise ValueError("Unsupported task execution runtime backend")
+        if runtime_id is not None and (
+            not runtime_id.strip()
+            or any(character in runtime_id for character in "\r\n\0")
+        ):
+            raise ValueError("Task execution runtime ID is invalid")
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_task_executions)
+                .where(_task_executions.c.execution_id == execution_id)
+                .where(_task_executions.c.status == "RUNNING")
+                .values(runtime_backend=backend, runtime_id=runtime_id)
+            )
+            if result.rowcount != 1:
+                raise ValueError("Task execution runtime can only change while running")
+
+    def get_task_execution(self, execution_id: str) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(_task_executions).where(
+                    _task_executions.c.execution_id == execution_id
+                )
+            ).first()
+        return dict(row._mapping) if row is not None else None
+
+    def interrupt_incomplete_task_executions(self) -> int:
+        """Close queued or running executions left by a stopped control process."""
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_task_executions)
+                .where(_task_executions.c.status.in_(("QUEUED", "RUNNING")))
+                .values(
+                    status="INTERRUPTED",
+                    error="Control process stopped before execution completed",
+                    finished_at=_now(),
+                )
+            )
+        return result.rowcount
 
     def start_step(
         self, run_id: int, step_id: str, step_type: str, attempt: int = 1
@@ -1818,22 +1999,51 @@ class RunStore:
             return [dict(row._mapping) for row in rows]
 
 
-def open_run_store(config: Mapping[str, Any], config_root: Path) -> RunStore:
-    """Open configured run history and recover executions left by a stopped process."""
+def open_run_store(
+    config: Mapping[str, Any],
+    config_root: Path,
+    *,
+    recover: bool = True,
+    initialize_schema: bool = True,
+) -> RunStore:
+    """Open configured history, optionally recovering workflows left by a stopped process.
+
+    Worker processes share the server's store and must pass ``recover=False``
+    and ``initialize_schema=False``; schema creation and recovery belong to the
+    control process that owns startup, not every opener.
+    """
     database_url = config.get("database_url")
+    database_url_env = config.get("database_url_env")
+    if database_url_env is not None:
+        if (
+            not isinstance(database_url_env, str)
+            or not database_url_env.isidentifier()
+        ):
+            raise ValueError("database_url_env must name an environment variable")
+        if database_url is not None:
+            raise ValueError("Configure either database_url or database_url_env, not both")
+        database_url = os.environ.get(database_url_env)
+        if not database_url:
+            raise ValueError(
+                f"Database environment variable {database_url_env!r} is empty"
+            )
     if database_url is not None:
         if not isinstance(database_url, str) or not database_url.strip():
             raise ValueError("database_url must be a nonempty SQLAlchemy URL")
-        store = RunStore(make_url(database_url))
+        store = RunStore(make_url(database_url), initialize_schema=initialize_schema)
     else:
         database_path = config.get("database_path", "data/orchestrator.db")
         if not isinstance(database_path, str) or not database_path.strip():
             raise ValueError("database_path must be a nonempty path")
         path = Path(database_path).expanduser()
-        store = RunStore(path if path.is_absolute() else config_root / path)
+        store = RunStore(
+            path if path.is_absolute() else config_root / path,
+            initialize_schema=initialize_schema,
+        )
 
-    from app.storage.recovery import detect_interrupted_runs
+    if recover:
+        from app.storage.recovery import detect_interrupted_runs
 
-    detect_interrupted_runs(store)
-    store.recover_interrupted_bug_followups()
+        detect_interrupted_runs(store)
+        store.recover_interrupted_bug_followups()
     return store

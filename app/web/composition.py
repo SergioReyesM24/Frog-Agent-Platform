@@ -100,19 +100,55 @@ class BitbucketStatus:
         }
 
 
+class LinearStatus:
+    def __init__(self, poller: Any) -> None:
+        self._poller = poller
+
+    def snapshot(self) -> Mapping[str, Any]:
+        poller = self._poller
+        return {
+            "linear_running": poller.running,
+            "last_linear_poll": poller.last_poll,
+            "ready_linear_issues": poller.last_ready_issues,
+            "current_linear_issue": poller.current_issue,
+        }
+
+
+class GitHubStatus:
+    def __init__(self, poller: Any) -> None:
+        self._poller = poller
+
+    def snapshot(self) -> Mapping[str, Any]:
+        poller = self._poller
+        return {
+            "github_running": poller.running,
+            "last_github_poll": poller.last_poll,
+            "tracked_github_pull_requests": poller.tracked_pull_requests,
+            "current_github_pull_request": poller.current_pull_request,
+        }
+
+
 def create_composed_app(
     jira_poller: Any | None,
     registry: RunRegistry | None = None,
     store: RunStore | None = None,
     *,
     bitbucket_poller: Any | None = None,
+    linear_poller: Any | None = None,
+    github_poller: Any | None = None,
     bug_followup_worker: Any | None = None,
     workspace_retention: Any | None = None,
 ):
     """Build the current product composition while keeping server core generic."""
     workers = tuple(
         worker
-        for worker in (jira_poller, bitbucket_poller, bug_followup_worker)
+        for worker in (
+            jira_poller,
+            bitbucket_poller,
+            linear_poller,
+            github_poller,
+            bug_followup_worker,
+        )
         if worker is not None
     )
     presenters: dict[tuple[str, str], RunPresenter] = {}
@@ -134,6 +170,10 @@ def create_composed_app(
         status["bitbucket"] = BitbucketStatus(bitbucket_poller)
     else:
         presenters[("bitbucket_pr", "default")] = BitbucketRunPresenter()
+    if linear_poller is not None:
+        status["linear"] = LinearStatus(linear_poller)
+    if github_poller is not None:
+        status["github"] = GitHubStatus(github_poller)
     retention: dict[tuple[str, str], WorkspaceActions] = {}
     routers = []
     if workspace_retention is not None:
@@ -145,6 +185,10 @@ def create_composed_app(
         if jira_poller is not None
         else ("bitbucket_pr", getattr(bitbucket_poller.client, "base_url", "default"))
         if bitbucket_poller is not None
+        else ("linear", linear_poller.connection_id)
+        if linear_poller is not None
+        else ("github_pr", github_poller.connection_id)
+        if github_poller is not None
         else ("default", "default")
     )
     return create_app(

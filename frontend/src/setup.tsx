@@ -15,7 +15,8 @@ import {
 } from "lucide-react";
 
 type Backend = "codex_cli" | "claude_code";
-type Provider = "jira" | "bitbucket";
+type Provider = "jira" | "bitbucket" | "linear" | "github";
+type CodexProvider = "openai" | "azure";
 type Options = {
   config_exists: boolean;
   config_path: string;
@@ -28,6 +29,12 @@ type Options = {
     credentials_configured: boolean;
   };
   selected_cli: Backend;
+  codex_cli: {
+    provider: CodexProvider;
+    base_url: string;
+    model: string;
+    azure_credentials_configured: boolean;
+  };
   cli: Record<Backend, { installed: boolean }>;
   jira: {
     enabled: boolean;
@@ -45,6 +52,23 @@ type Options = {
     credentials_configured: boolean;
     username_configured: boolean;
   };
+  linear: {
+    enabled: boolean;
+    endpoint: string;
+    team_id: string;
+    project_id: string;
+    ready_label: string;
+    poll_interval_seconds: number;
+    credentials_configured: boolean;
+  };
+  github: {
+    enabled: boolean;
+    api_url: string;
+    owner: string;
+    repository: string;
+    poll_interval_seconds: number;
+    credentials_configured: boolean;
+  };
   capabilities: Record<string, string>;
 };
 
@@ -57,9 +81,15 @@ const steps = [
 
 const initialForm = {
   backend: "codex_cli" as Backend,
+  codexProvider: "openai" as CodexProvider,
+  codexBaseUrl: "",
+  codexModel: "",
+  azureOpenAiKey: "",
   cliAuthenticated: false,
   jiraEnabled: false,
   bitbucketEnabled: false,
+  linearEnabled: false,
+  githubEnabled: false,
   jiraBaseUrl: "https://your-domain.atlassian.net",
   jiraToken: "",
   jiraProjectKey: "PROJECT",
@@ -78,6 +108,17 @@ const initialForm = {
   bitbucketUsername: "",
   bitbucketToken: "",
   bitbucketInterval: 60,
+  linearEndpoint: "https://api.linear.app/graphql",
+  linearToken: "",
+  linearTeamId: "",
+  linearProjectId: "",
+  linearReadyLabel: "agent-ready",
+  linearInterval: 30,
+  githubApiUrl: "https://api.github.com",
+  githubToken: "",
+  githubOwner: "",
+  githubRepository: "",
+  githubInterval: 60,
 };
 
 type Form = typeof initialForm;
@@ -189,17 +230,27 @@ export function Setup() {
   const [checks, setChecks] = useState<Record<Provider, string>>({
     jira: "",
     bitbucket: "",
+    linear: "",
+    github: "",
   });
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
-  const enabledCount = Number(form.jiraEnabled) + Number(form.bitbucketEnabled);
+  const enabledCount = [form.jiraEnabled, form.bitbucketEnabled, form.linearEnabled, form.githubEnabled].filter(Boolean).length;
 
   const update = <K extends keyof Form>(key: K, value: Form[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
+    if (["codexProvider", "codexBaseUrl", "codexModel", "azureOpenAiKey"].includes(String(key))) {
+      setForm((current) => ({ ...current, cliAuthenticated: false }));
+      setCliMessage("");
+    }
     if (String(key).startsWith("jira"))
       setChecks((current) => ({ ...current, jira: "" }));
     if (String(key).startsWith("bitbucket"))
       setChecks((current) => ({ ...current, bitbucket: "" }));
+    if (String(key).startsWith("linear"))
+      setChecks((current) => ({ ...current, linear: "" }));
+    if (String(key).startsWith("github"))
+      setChecks((current) => ({ ...current, github: "" }));
     if (
       [
         "repositoryName",
@@ -219,6 +270,9 @@ export function Setup() {
         setForm((current) => ({
           ...current,
           backend: data.selected_cli,
+          codexProvider: data.codex_cli.provider,
+          codexBaseUrl: data.codex_cli.base_url,
+          codexModel: data.codex_cli.model,
           workspaceRoot: data.workspace_root,
           repositoryName: data.repository.name,
           repositoryLocalPath: data.repository.local_path,
@@ -226,6 +280,8 @@ export function Setup() {
           baseBranch: data.repository.base_branch,
           jiraEnabled: data.jira.enabled,
           bitbucketEnabled: data.bitbucket.enabled,
+          linearEnabled: data.linear.enabled,
+          githubEnabled: data.github.enabled,
           jiraBaseUrl: data.jira.base_url,
           jiraProjectKey: data.jira.project_key,
           jiraJql: data.jira.jql,
@@ -233,6 +289,15 @@ export function Setup() {
           jiraInterval: data.jira.poll_interval_seconds,
           bitbucketBaseUrl: data.bitbucket.base_url,
           bitbucketInterval: data.bitbucket.poll_interval_seconds,
+          linearEndpoint: data.linear.endpoint,
+          linearTeamId: data.linear.team_id,
+          linearProjectId: data.linear.project_id,
+          linearReadyLabel: data.linear.ready_label,
+          linearInterval: data.linear.poll_interval_seconds,
+          githubApiUrl: data.github.api_url,
+          githubOwner: data.github.owner,
+          githubRepository: data.github.repository,
+          githubInterval: data.github.poll_interval_seconds,
         }));
       })
       .catch((reason: Error) => setError(reason.message));
@@ -254,7 +319,13 @@ export function Setup() {
         authenticated: boolean;
         version?: string;
         message: string;
-      }>("/api/setup/check-cli", { backend: form.backend });
+      }>("/api/setup/check-cli", {
+        backend: form.backend,
+        codex_provider: form.codexProvider,
+        codex_base_url: form.codexBaseUrl,
+        codex_model: form.codexModel,
+        azure_openai_api_key: form.azureOpenAiKey,
+      });
       setCliMessage(
         `${result.message}${result.version ? ` ${result.version}` : ""}`,
       );
@@ -271,15 +342,24 @@ export function Setup() {
     setBusy(true);
     setError("");
     setChecks((current) => ({ ...current, [provider]: "" }));
-    const body =
-      provider === "jira"
-        ? { provider, base_url: form.jiraBaseUrl, token: form.jiraToken }
-        : {
+    const body = provider === "jira"
+      ? { provider, base_url: form.jiraBaseUrl, token: form.jiraToken }
+      : provider === "bitbucket"
+        ? {
             provider,
             base_url: form.bitbucketBaseUrl,
             username: form.bitbucketUsername,
             token: form.bitbucketToken,
-          };
+          }
+        : provider === "linear"
+          ? { provider, endpoint: form.linearEndpoint, token: form.linearToken }
+          : {
+              provider,
+              api_url: form.githubApiUrl,
+              owner: form.githubOwner,
+              repository: form.githubRepository,
+              token: form.githubToken,
+            };
     try {
       const result = await request<{ message: string }>(
         "/api/setup/check-integration",
@@ -321,6 +401,10 @@ export function Setup() {
     setSaved("");
     const body = {
       backend: form.backend,
+      codex_provider: form.codexProvider,
+      codex_base_url: form.codexBaseUrl,
+      codex_model: form.codexModel,
+      azure_openai_api_key: form.azureOpenAiKey,
       cli_authenticated: form.cliAuthenticated,
       jira_enabled: form.jiraEnabled,
       jira_verified: Boolean(checks.jira),
@@ -341,6 +425,21 @@ export function Setup() {
       bitbucket_username: form.bitbucketUsername,
       bitbucket_token: form.bitbucketToken,
       bitbucket_poll_interval_seconds: form.bitbucketInterval,
+      linear_enabled: form.linearEnabled,
+      linear_verified: Boolean(checks.linear),
+      linear_endpoint: form.linearEndpoint,
+      linear_token: form.linearToken,
+      linear_team_id: form.linearTeamId,
+      linear_project_id: form.linearProjectId,
+      linear_ready_label: form.linearReadyLabel,
+      linear_poll_interval_seconds: form.linearInterval,
+      github_enabled: form.githubEnabled,
+      github_verified: Boolean(checks.github),
+      github_api_url: form.githubApiUrl,
+      github_token: form.githubToken,
+      github_owner: form.githubOwner,
+      github_repository: form.githubRepository,
+      github_poll_interval_seconds: form.githubInterval,
       git_username: form.gitUsername,
       git_token: form.gitToken,
       repository_verified: form.repositoryVerified,
@@ -434,7 +533,7 @@ export function Setup() {
               <p>
                 {
                   [
-                    "El agente que ejecutará las tareas debe estar instalado y autenticado en este equipo.",
+                    "Elige el CLI y el proveedor de modelos que ejecutará las tareas.",
                     "Combina un tablero de trabajo con una forge para revisar pull requests.",
                     "Usa los endpoints de tu empresa o los servicios públicos; las URLs se pueden cambiar.",
                     "Define qué tareas y repositorios atender, y guarda la configuración local.",
@@ -498,17 +597,82 @@ export function Setup() {
                   </button>
                 ))}
               </div>
+              {form.backend === "codex_cli" && (
+                <>
+                  <div className="section-title">
+                    <div>
+                      <h2>Proveedor de modelos</h2>
+                      <p>Elige dónde está desplegado el modelo de Codex.</p>
+                    </div>
+                  </div>
+                  <div className="choice-grid">
+                    {(["openai", "azure"] as const).map((provider) => (
+                      <button
+                        key={provider}
+                        className={`choice ${form.codexProvider === provider ? "selected" : ""}`}
+                        onClick={() => update("codexProvider", provider)}
+                      >
+                        <span className="choice-radio">
+                          {form.codexProvider === provider && <span />}
+                        </span>
+                        <span className="choice-copy">
+                          <strong>{provider === "azure" ? "Azure OpenAI" : "OpenAI API"}</strong>
+                          <small>{provider === "azure" ? "Deployment y API key de Azure" : "Sesión del Codex CLI"}</small>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  {form.codexProvider === "azure" && (
+                    <div className="provider-panel">
+                      <div className="field-grid">
+                        <TextField
+                          label="Endpoint de Azure OpenAI"
+                          value={form.codexBaseUrl}
+                          onChange={(value) => update("codexBaseUrl", value)}
+                          placeholder="https://recurso.openai.azure.com/"
+                          required
+                          hint="Usa la URL del recurso; Frog añade /openai/v1 para Codex."
+                        />
+                        <TextField
+                          label="Deployment"
+                          value={form.codexModel}
+                          onChange={(value) => update("codexModel", value)}
+                          placeholder="nombre-del-deployment"
+                          required
+                        />
+                        <TextField
+                          label="API key de Azure OpenAI"
+                          value={form.azureOpenAiKey}
+                          onChange={(value) => update("azureOpenAiKey", value)}
+                          type="password"
+                          placeholder={options.codex_cli.azure_credentials_configured ? "Clave local disponible; opcional" : "Pega la API key de Azure"}
+                          required={!options.codex_cli.azure_credentials_configured}
+                          hint="Se guarda en .env y solo se inyecta al proceso Codex del runner."
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="verify-row">
                 <div>
-                  <strong>Comprobar sesión</strong>
+                  <strong>{form.codexProvider === "azure" && form.backend === "codex_cli" ? "Probar Azure OpenAI" : "Comprobar sesión"}</strong>
                   <span>
-                    Verifica instalación y autenticación con el CLI elegido.
+                    {form.codexProvider === "azure" && form.backend === "codex_cli"
+                      ? "Realiza una petición corta al deployment con la API key configurada."
+                      : "Verifica instalación y autenticación con el CLI elegido."}
                   </span>
                 </div>
                 <button
                   className="button secondary"
                   onClick={checkCli}
-                  disabled={busy || !selectedCliAvailable}
+                  disabled={
+                    busy ||
+                    !selectedCliAvailable ||
+                    (form.backend === "codex_cli" && form.codexProvider === "azure" &&
+                      (!form.codexBaseUrl || !form.codexModel ||
+                        (!form.azureOpenAiKey && !options.codex_cli.azure_credentials_configured)))
+                  }
                 >
                   {busy ? (
                     <LoaderCircle className="spin" size={16} />
@@ -560,24 +724,25 @@ export function Setup() {
                   icon={<Workflow size={18} />}
                   title="Linear"
                   category="Tablero"
-                  description="Ejecución de issues bajo demanda; el polling continuo aún no está conectado."
-                  disabled
-                  badge="Solo manual"
+                  description="Issues con la etiqueta de activación en el team configurado."
+                  enabled={form.linearEnabled}
+                  onChange={(value) => update("linearEnabled", value)}
+                  badge="Polling disponible"
                 />
                 <IntegrationRow
                   icon={<GitPullRequest size={18} />}
                   title="GitHub"
                   category="Pull requests"
-                  description="El adaptador existe; falta conectarlo al arranque automático del servidor."
-                  disabled
-                  badge="Pendiente de runtime"
+                  description="Revisa PRs abiertas con una solicitud para tu usuario."
+                  enabled={form.githubEnabled}
+                  onChange={(value) => update("githubEnabled", value)}
+                  badge="Polling disponible"
                 />
               </div>
               <div className="inline-note">
                 <CircleHelp size={16} />
                 <span>
-                  Jira y Bitbucket pueden activarse desde este asistente. Las
-                  otras opciones se muestran para dejar claro su estado actual.
+                  Las conexiones seleccionadas se iniciarán al arrancar el servidor.
                 </span>
               </div>
             </section>
@@ -717,6 +882,65 @@ export function Setup() {
                   )}
                 </div>
               )}
+              {form.linearEnabled && (
+                <div className="provider-panel">
+                  <div className="provider-heading">
+                    <div className="provider-icon linear">L</div>
+                    <div>
+                      <strong>Linear</strong>
+                      <span>Workspace y credencial de API</span>
+                    </div>
+                  </div>
+                  <div className="field-grid">
+                    <TextField
+                      label="Endpoint GraphQL"
+                      value={form.linearEndpoint}
+                      onChange={(value) => update("linearEndpoint", value)}
+                      placeholder="https://api.linear.app/graphql"
+                      required
+                    />
+                    <TextField
+                      label="API key"
+                      value={form.linearToken}
+                      onChange={(value) => update("linearToken", value)}
+                      type="password"
+                      placeholder={options.linear.credentials_configured ? "Credencial local disponible; opcional" : "Pega la API key"}
+                      required={!options.linear.credentials_configured}
+                    />
+                  </div>
+                  <div className="provider-actions">
+                    <span className="help-text">Se verifica la identidad autenticada en Linear.</span>
+                    <button className="button secondary" onClick={() => checkProvider("linear")} disabled={busy || (!form.linearToken && !options.linear.credentials_configured)}>
+                      <ShieldCheck size={16} /> Probar conexión
+                    </button>
+                  </div>
+                  {checks.linear && <Notice kind="success">{checks.linear}</Notice>}
+                </div>
+              )}
+              {form.githubEnabled && (
+                <div className="provider-panel">
+                  <div className="provider-heading">
+                    <div className="provider-icon github">G</div>
+                    <div>
+                      <strong>GitHub</strong>
+                      <span>API, repositorio y token</span>
+                    </div>
+                  </div>
+                  <div className="field-grid">
+                    <TextField label="URL base de la API" value={form.githubApiUrl} onChange={(value) => update("githubApiUrl", value)} placeholder="https://api.github.com" required hint="Para GitHub Enterprise, usa la raíz REST /api/v3." />
+                    <TextField label="Owner" value={form.githubOwner} onChange={(value) => update("githubOwner", value)} placeholder="organizacion" required />
+                    <TextField label="Repositorio" value={form.githubRepository} onChange={(value) => update("githubRepository", value)} placeholder="proyecto" required />
+                    <TextField label="Personal access token" value={form.githubToken} onChange={(value) => update("githubToken", value)} type="password" placeholder={options.github.credentials_configured ? "Credencial local disponible; opcional" : "Permisos de lectura y escritura de PRs"} required={!options.github.credentials_configured} />
+                  </div>
+                  <div className="provider-actions">
+                    <span className="help-text">La prueba lee la cuenta y el repositorio configurado.</span>
+                    <button className="button secondary" onClick={() => checkProvider("github")} disabled={busy || (!form.githubToken && !options.github.credentials_configured) || !form.githubOwner || !form.githubRepository}>
+                      <ShieldCheck size={16} /> Probar conexión
+                    </button>
+                  </div>
+                  {checks.github && <Notice kind="success">{checks.github}</Notice>}
+                </div>
+              )}
               {!enabledCount && (
                 <div className="empty-state">
                   Activa al menos una tecnología en el paso anterior para
@@ -781,7 +1005,24 @@ export function Setup() {
                   </div>
                 </div>
               )}
-              {form.jiraEnabled && (
+              {form.linearEnabled && (
+                <div className="provider-panel">
+                  <div className="provider-heading">
+                    <div className="provider-icon linear">L</div>
+                    <div>
+                      <strong>Ámbito Linear</strong>
+                      <span>Solo se ejecutan issues con la etiqueta elegida.</span>
+                    </div>
+                  </div>
+                  <div className="field-grid">
+                    <TextField label="ID del team" value={form.linearTeamId} onChange={(value) => update("linearTeamId", value)} placeholder="UUID del team" required hint="Copia el UUID desde Linear (menú de comandos, Copiar UUID)." />
+                    <TextField label="ID del proyecto (opcional)" value={form.linearProjectId} onChange={(value) => update("linearProjectId", value)} placeholder="UUID del proyecto" hint="Vacío = todo el team." />
+                    <TextField label="Etiqueta de activación" value={form.linearReadyLabel} onChange={(value) => update("linearReadyLabel", value)} placeholder="agent-ready" required />
+                    <NumberField label="Frecuencia de consulta" value={form.linearInterval} min={5} onChange={(value) => update("linearInterval", value)} hint="Intervalo mínimo: 5 segundos." />
+                  </div>
+                </div>
+              )}
+              {(form.jiraEnabled || form.linearEnabled || form.githubEnabled) && (
                 <div className="provider-panel">
                   <div className="provider-heading">
                     <div className="provider-icon repo">
@@ -896,6 +1137,18 @@ export function Setup() {
                   />
                 </div>
               )}
+              {form.githubEnabled && (
+                <div className="provider-panel compact-panel">
+                  <div className="provider-heading">
+                    <div className="provider-icon github">G</div>
+                    <div>
+                      <strong>Ámbito de revisiones GitHub</strong>
+                      <span>Se procesan PRs abiertas con review solicitada a tu usuario.</span>
+                    </div>
+                  </div>
+                  <NumberField label="Frecuencia de consulta" value={form.githubInterval} min={5} onChange={(value) => update("githubInterval", value)} hint="Intervalo mínimo: 5 segundos." />
+                </div>
+              )}
               <div className="summary-strip">
                 <div>
                   <span className="summary-label">CLI</span>
@@ -962,7 +1215,9 @@ export function Setup() {
                     !enabledCount ||
                     (form.jiraEnabled && !checks.jira) ||
                     (form.bitbucketEnabled && !checks.bitbucket) ||
-                    (form.jiraEnabled && !form.repositoryVerified)
+                    (form.linearEnabled && !checks.linear) ||
+                    (form.githubEnabled && !checks.github) ||
+                    ((form.jiraEnabled || form.linearEnabled || form.githubEnabled) && !form.repositoryVerified)
                   }
                 >
                   {busy && <LoaderCircle className="spin" size={16} />}

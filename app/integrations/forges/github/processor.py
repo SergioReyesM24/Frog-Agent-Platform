@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any
 
 from app.agents.backend import AgentBackend, configured_agents
-from app.agents.submission import ReviewSubmission
 from app.configuration import load_configuration
 from app.integrations.forges.github.review import GitHubReviewProvider
 from app.integrations.forges.github.workspace import GitHubWorkspace
-from app.reviews.contracts import ReviewIntent
+from app.reviews.contracts import ReviewSnapshot
 from app.reviews.execution import execute_pr_review, review_work_item
 from app.run_registry import RunRegistry
 from app.runtime.process_runner import ProcessRunner
@@ -52,10 +49,10 @@ class GitHubReviewProcessor:
             raise TypeError("agents.reviewer must be an object")
         self.agents = configured_agents({"reviewer": reviewer}, available_backends)
 
-    async def __call__(self, snapshot, initial: bool, new_comments) -> None:
-        await asyncio.to_thread(self._run, snapshot, initial, new_comments)
+    async def __call__(self, snapshot: ReviewSnapshot) -> None:
+        await asyncio.to_thread(self._run, snapshot)
 
-    def _run(self, snapshot, initial: bool, new_comments) -> None:
+    def _run(self, snapshot: ReviewSnapshot) -> None:
         identity = snapshot.identity
         key = f"{identity.repository_id}#{identity.pull_request_id}"
         workspace_path: Path | None = None
@@ -126,7 +123,10 @@ class GitHubReviewProcessor:
                 connection_id=identity.connection_id,
             )
             self.registry.finish(
-                key, "SUCCESS", source=identity.source, connection_id=identity.connection_id
+                key,
+                "SUCCESS",
+                source=identity.source,
+                connection_id=identity.connection_id,
             )
         except Exception as error:
             LOGGER.exception("GitHub review failed for %s", key)
@@ -149,8 +149,7 @@ class GitHubReviewProcessor:
                 )
             raise
         finally:
-            if workspace_path is not None:
-                self.workspace.remove(identity.pull_request_id)
+            self.workspace.remove(identity.pull_request_id)
 
     def _check_cancelled(self, run_cancel_event: threading.Event | None) -> None:
         if run_cancel_event is not None and run_cancel_event.is_set():

@@ -20,16 +20,8 @@ from app.evidence.composition import create_evidence_collector
 from app.evidence.configuration import load_evidence_config
 from app.evidence.models import EvidenceBundle, EvidenceStatus
 from app.integrations.trackers.jira.agent_planning import jira_agent_planner
-from app.integrations.trackers.jira.client import (
-    CANCELLED_LABEL,
-    DEFAULT_READY_LABEL,
-    DONE_LABEL,
-    FAILED_LABEL,
-    NEEDS_EVIDENCE_LABEL,
-    PROCESSING_LABEL,
-    RED_CONFIRMED_LABEL,
-    JiraClient,
-)
+from app.integrations.trackers.jira.client import JiraClient
+from app.integrations.trackers.jira.lifecycle import JiraTrackerLifecycle
 from app.integrations.trackers.jira.repository_routing import (
     ConfiguredJiraRepositoryResolver,
     JiraRepositoryResolver,
@@ -38,11 +30,22 @@ from app.integrations.trackers.jira.retention import (
     JiraWorkspaceRetention as WorkspaceRetention,
 )
 from app.integrations.trackers.jira.task_reporting import JiraTaskReporter
+from app.integrations.trackers.lifecycle import (
+    DEFAULT_READY_LABEL,
+    TrackerLifecycleService,
+    TrackerState,
+)
 from app.repositories.git.workspace import GitError, GitWorkspace
 from app.repositories.namespace import scope_git_workspace
 from app.repositories.retention import WorkspaceRetentionPolicy
 from app.run_registry import RunRegistry
 from app.runtime.async_bridge import run_coroutine_sync
+from app.runtime.agent_runner import (
+    AgentRunner,
+    FollowupWorkspaceIdentity,
+    prepare_agent_execution,
+    run_persisted_execution,
+)
 from app.runtime.process_runner import RunCancelled
 from app.runtime.redaction import redact_output
 from app.storage.persistence import RunStore, open_run_store
@@ -61,7 +64,11 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _jira_workspace_retention(
-    store: RunStore, configuration: Mapping[str, Any], jira_client: JiraClient
+    store: RunStore,
+    configuration: Mapping[str, Any],
+    jira_client: JiraClient,
+    *,
+    orchestrator_url: str = "http://127.0.0.1:8000",
 ) -> WorkspaceRetention:
     resume_backends, resume_environment_factory = create_resume_configuration(
         os.environ.copy()
@@ -70,14 +77,18 @@ def _jira_workspace_retention(
         store,
         WorkspaceRetentionPolicy.from_config(dict(configuration)),
         jira_client=jira_client,
+        orchestrator_url=orchestrator_url,
         resume_backends=resume_backends,
         resume_environment_factory=resume_environment_factory,
     )
 
 
-def _jira_agents_factory(runner, configuration):
+def _jira_agents_factory(runner, configuration, *, externally_sandboxed=False):
     return create_configured_agents(
-        runner, configuration, {"implementer": {"backend": "codex_cli"}}
+        runner,
+        configuration,
+        {"implementer": {"backend": "codex_cli"}},
+        externally_sandboxed=externally_sandboxed,
     )
 
 
@@ -117,6 +128,7 @@ def run(
     followup_finding: Mapping[str, Any] | None = None,
     followup_id: int | None = None,
     followup_parent: Mapping[str, Any] | None = None,
+    agent_runner: AgentRunner | None = None,
 ) -> bool:
     connection_id = jira_client.connection_id
     if (
@@ -190,18 +202,22 @@ def run(
             branch_name = None
         elif followup_parent is not None:
             branch_name = str(followup_parent["branch"])
-        selected_git, branch_name = retention.bind_registered_workspace(
-            selected_git, key, branch_name
-        )
+        if agent_runner is None:
+            selected_git, branch_name = retention.bind_registered_workspace(
+                selected_git, key, branch_name
+            )
         if followup_parent is not None:
-            parent_workspace = Path(str(followup_parent["followup_workspace"]))
-            if (
+            identity_mismatch = (
                 repository_name != followup_parent["repository"]
                 or selected_git.base_branch != followup_parent["base_branch"]
-                or (selected_git.workspace_root / key).resolve()
-                != parent_workspace.resolve()
                 or branch_name != followup_parent["branch"]
-            ):
+            )
+            workspace_mismatch = (
+                agent_runner is None
+                and (selected_git.workspace_root / key).resolve()
+                != Path(str(followup_parent["followup_workspace"])).resolve()
+            )
+            if identity_mismatch or workspace_mismatch:
                 raise GitError(
                     "repository",
                     "The Jira issue no longer resolves to the workspace used by its completed review",
@@ -235,6 +251,16 @@ def run(
             workflow_route=workflow_route,
             followup_finding=followup_finding,
             followup_id=followup_id,
+            followup_workspace=(
+                FollowupWorkspaceIdentity(
+                    repository=str(followup_parent["repository"]),
+                    base_branch=str(followup_parent["base_branch"]),
+                    branch=str(followup_parent["branch"]),
+                )
+                if followup_parent is not None and agent_runner is not None
+                else None
+            ),
+            agent_runner=agent_runner,
         )
         if not succeeded:
             retention.retain(key, "failed")
@@ -445,6 +471,8 @@ def execute_issue(
     workflow_route: WorkflowRoute | None = None,
     followup_finding: Mapping[str, Any] | None = None,
     followup_id: int | None = None,
+    followup_workspace: FollowupWorkspaceIdentity | None = None,
+    agent_runner: AgentRunner | None = None,
 ) -> bool:
     configuration = load_configuration(config_path) if config_path else {}
     config_root = config_path.resolve().parent if config_path else git.workspace_root
@@ -508,23 +536,42 @@ def execute_issue(
         run_store, configuration, jira_client
     )
     _collect_jira_evidence(item, configuration, registry)
-    context = TaskExecutionContext(
-        configuration=configuration,
-        config_root=config_root,
-        store=run_store,
-        retention=retention,
-        reporter=JiraTaskReporter(jira_client),
-        agent_planner=configured_agent_planner(jira_agent_planner, configuration),
-        agents_factory=_jira_agents_factory,
-        agent_failure_classifier=_jira_agent_failure,
-        test_profile_factory=create_repository_test_profile,
-        runtime_environment=os.environ.copy(),
-        reporting_failure_code="JIRA_FAILED",
-        registry=registry,
-        cancellation=cancellation,
-    )
     try:
-        return execute_task(item, plan, selected_git, context)
+        if agent_runner is None:
+            context = TaskExecutionContext(
+                configuration=configuration,
+                config_root=config_root,
+                store=run_store,
+                retention=retention,
+                reporter=JiraTaskReporter(jira_client),
+                agent_planner=configured_agent_planner(
+                    jira_agent_planner, configuration
+                ),
+                agents_factory=_jira_agents_factory,
+                agent_failure_classifier=_jira_agent_failure,
+                test_profile_factory=create_repository_test_profile,
+                runtime_environment=os.environ.copy(),
+                reporting_failure_code="JIRA_FAILED",
+                registry=registry,
+                cancellation=cancellation,
+            )
+            return execute_task(item, plan, selected_git, context)
+        if config_path is None:
+            raise ValueError("AgentRunner requires the application's config path")
+        execution, local = prepare_agent_execution(
+            item,
+            plan,
+            selected_git,
+            configuration,
+            config_path=config_path,
+            config_root=config_root,
+            store=run_store,
+            control_plane_url=retention.orchestrator_url,
+            followup_workspace=followup_workspace,
+        )
+        return run_persisted_execution(
+            agent_runner, execution, local, run_store, registry=registry
+        )
     except GitError as error:
         if error.phase == "reporting":
             raise GitError(
@@ -545,66 +592,63 @@ async def process_ready_issue(
     config_path: Path | None = None,
     store: RunStore | None = None,
     workspace_retention: WorkspaceRetention | None = None,
+    agent_runner: AgentRunner | None = None,
 ) -> None:
     connection_id = jira_client.connection_id
     if cancellation is not None and cancellation.event.is_set():
         return
-    claimed = await jira_client.change_issue_label_async(
-        issue_key, ready_label, PROCESSING_LABEL
+    lifecycle = TrackerLifecycleService(
+        JiraTrackerLifecycle(jira_client, ready_label)
     )
-    if not claimed:
-        LOGGER.info("%s is no longer ready; skipping", issue_key)
-        return
-    LOGGER.info("%s → processing", issue_key)
-    success = False
-    try:
-        success = await asyncio.to_thread(
-            run,
-            issue_key,
-            git,
-            test_command,
-            registry,
-            cancellation=cancellation,
-            config_path=config_path,
-            store=store,
-            workspace_retention=workspace_retention,
-            jira_client=jira_client,
-        )
-    except Exception:
-        LOGGER.exception("Unexpected error processing %s", issue_key)
-        if workspace_retention is not None:
-            workspace_retention.retain(issue_key, "failed")
+
+    async def process_issue() -> bool:
         try:
-            await asyncio.to_thread(
-                jira_client.comment_on_issue,
-                issue_key,
-                "Execution: FAILED\nPhase: polling\nUnexpected processing error; check local logs",
+            run_options = {
+                "cancellation": cancellation,
+                "config_path": config_path,
+                "store": store,
+                "workspace_retention": workspace_retention,
+                "jira_client": jira_client,
+            }
+            if agent_runner is not None:
+                run_options["agent_runner"] = agent_runner
+            return await asyncio.to_thread(
+                run, issue_key, git, test_command, registry, **run_options
             )
         except Exception:
-            LOGGER.exception("Could not comment on %s", issue_key)
-    run_snapshot = (
-        registry.get(issue_key, source="jira", connection_id=connection_id)
-        if registry is not None
-        else None
-    )
-    final_label = (
-        CANCELLED_LABEL
-        if run_snapshot is not None and run_snapshot["status"] == "CANCELLED"
-        else NEEDS_EVIDENCE_LABEL
-        if run_snapshot is not None and run_snapshot["status"] == "NEEDS_EVIDENCE"
-        else RED_CONFIRMED_LABEL
-        if run_snapshot is not None and run_snapshot["status"] == "RED_CONFIRMED"
-        else DONE_LABEL
-        if success
-        else FAILED_LABEL
-    )
-    if await jira_client.change_issue_label_async(
-        issue_key, PROCESSING_LABEL, final_label
-    ):
-        LOGGER.info("%s → %s", issue_key, final_label)
-    else:
-        LOGGER.warning(
-            "%s no longer has %s; not changing its labels",
-            issue_key,
-            PROCESSING_LABEL,
+            LOGGER.exception("Unexpected error processing %s", issue_key)
+            if workspace_retention is not None:
+                workspace_retention.retain(issue_key, "failed")
+            try:
+                await asyncio.to_thread(
+                    jira_client.comment_on_issue,
+                    issue_key,
+                    "Execution: FAILED\nPhase: polling\nUnexpected processing error; check local logs",
+                )
+            except Exception:
+                LOGGER.exception("Could not comment on %s", issue_key)
+            return False
+
+    def outcome_for_result(_success: bool) -> TrackerState | None:
+        snapshot = (
+            registry.get(issue_key, source="jira", connection_id=connection_id)
+            if registry is not None
+            else None
         )
+        status = snapshot["status"] if snapshot is not None else None
+        if status == "CANCELLED":
+            return TrackerState.CANCELLED
+        if status == "NEEDS_EVIDENCE":
+            return TrackerState.NEEDS_EVIDENCE
+        if status == "RED_CONFIRMED":
+            return TrackerState.RED_CONFIRMED
+        return None
+
+    execution = await lifecycle.run(
+        RunIdentity("jira", connection_id, issue_key),
+        process_issue,
+        outcome_for_result=outcome_for_result,
+    )
+    if not execution.claimed:
+        LOGGER.info("%s is no longer ready; skipping", issue_key)
+        return

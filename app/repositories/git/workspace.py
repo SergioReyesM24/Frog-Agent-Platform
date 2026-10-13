@@ -93,6 +93,50 @@ class GitWorkspace:
         """Return the configured generated branch for an opaque task ID."""
         return f"{self.default_branch_prefix}/{task_id}"
 
+    def resolve_commit_sha(self, branch: str) -> str:
+        """Resolve a branch once, using the configured remote when available."""
+        valid_branch = self._git(
+            self.repo.parent if self.repo.parent.is_dir() else Path.cwd(),
+            "repository",
+            "check-ref-format",
+            "--branch",
+            branch,
+            check=False,
+        )
+        if valid_branch.returncode:
+            raise GitError("repository", "Configured base branch is invalid")
+        if self.url:
+            result = self._git(
+                self.repo.parent if self.repo.parent.is_dir() else Path.cwd(),
+                "repository",
+                "ls-remote",
+                "--exit-code",
+                self.url,
+                f"refs/heads/{branch}",
+            )
+            for line in result.stdout.splitlines():
+                fields = line.split()
+                if len(fields) == 2 and fields[1] == f"refs/heads/{branch}":
+                    sha = fields[0].lower()
+                    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+                        return sha
+            raise GitError("repository", f"Remote branch {branch} has no commit")
+        if not self.repo.is_dir():
+            raise GitError("repository", "Repository is unavailable to resolve a base commit")
+        for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+            result = self._git(
+                self.repo,
+                "repository",
+                "rev-parse",
+                "--verify",
+                f"{ref}^{{commit}}",
+                check=False,
+            )
+            sha = result.stdout.strip().lower()
+            if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+                return sha
+        raise GitError("repository", f"Branch {branch} does not resolve to a commit")
+
     def repository_matches_remote(
         self, repository_path: Path, expected_remote: str
     ) -> bool:
@@ -179,6 +223,7 @@ class GitWorkspace:
         progress: Callable[[str], None] | None = None,
         *,
         branch_name: str | None = None,
+        base_commit_sha: str | None = None,
     ) -> tuple[Path, str]:
         """Prepare a task worktree and publish an explicit branch if absent remotely.
 
@@ -280,8 +325,31 @@ class GitWorkspace:
         )
         if remote_branch.returncode not in (0, 1):
             raise GitError("branch", f"Cannot check remote branch {branch}")
-        start_point = f"refs/remotes/origin/{self.base_branch}"
-        if existing.returncode == 1 and remote_branch.returncode == 0:
+        start_point = base_commit_sha or f"refs/remotes/origin/{self.base_branch}"
+        if base_commit_sha is not None:
+            if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base_commit_sha):
+                raise GitError("branch", "Pinned base commit SHA is invalid")
+            commit = self._git(
+                self.repo,
+                "branch",
+                "rev-parse",
+                "--verify",
+                f"{base_commit_sha}^{{commit}}",
+                check=False,
+            )
+            if commit.returncode:
+                self._git(self.repo, "fetch", "fetch", "origin", base_commit_sha)
+                commit = self._git(
+                    self.repo,
+                    "branch",
+                    "rev-parse",
+                    "--verify",
+                    f"{base_commit_sha}^{{commit}}",
+                    check=False,
+                )
+            if commit.returncode or commit.stdout.strip().lower() != base_commit_sha:
+                raise GitError("branch", "Pinned base commit is unavailable")
+        elif existing.returncode == 1 and remote_branch.returncode == 0:
             start_point = f"refs/remotes/origin/{branch}"
         publish_branch = branch_name is not None and remote_branch.returncode == 1
         if progress is not None:

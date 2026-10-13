@@ -1,0 +1,82 @@
+import json
+import os
+from unittest.mock import patch
+
+from app.__main__ import _require_agent_cli_availability, run_server
+
+
+def test_github_only_requires_the_reviewer_cli_not_codex_implementer():
+    configuration = {
+        "github": {},
+        "agents": {
+            "implementer": {"backend": "codex_cli"},
+            "reviewer": {"backend": "command_cli"},
+        },
+    }
+
+    with patch("app.__main__.shutil.which", return_value=None):
+        _require_agent_cli_availability(configuration)
+
+
+def test_server_composes_linear_and_github_workers(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "agents": {
+                    "implementer": {"backend": "codex_cli"},
+                    "reviewer": {"backend": "codex_cli"},
+                },
+                "repositories": {
+                    "service": {
+                        "local_path": str(tmp_path / "service"),
+                        "url": "https://github.com/acme/service.git",
+                        "base_branch": "main",
+                    }
+                },
+                "workspace_root": str(tmp_path / "workspaces"),
+                "linear": {
+                    "connection_id": "linear-workspace",
+                    "team_id": "team-uuid",
+                    "ready_label": "agent-ready",
+                    "token_env": "LINEAR_API_KEY",
+                    "repositories": [{"team_id": "team-uuid", "repository": "service"}],
+                },
+                "github": {
+                    "owner": "acme",
+                    "repository": "service",
+                    "api_url": "https://api.github.com",
+                    "clone_url": "https://github.com/acme/service.git",
+                    "token_env": "GITHUB_TOKEN",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "github-token")
+
+    from unittest.mock import patch
+
+    with (
+        patch("app.__main__.shutil.which", return_value="codex.exe"),
+        patch("app.__main__.LinearClient") as linear_client,
+        patch("app.__main__.LinearPoller") as linear_poller,
+        patch("app.__main__.GitHubReviewProvider") as github_provider,
+        patch("app.__main__.GitHubWorkspace"),
+        patch("app.__main__.GitHubReviewProcessor"),
+        patch("app.__main__.GitHubPoller") as github_poller,
+        patch("app.web.composition.create_composed_app") as create_app,
+        patch("uvicorn.run") as serve,
+    ):
+        linear_client.return_value.connection_id = "linear-workspace"
+        github_provider.return_value.connection_id = (
+            "https://api.github.com/acme/service"
+        )
+        run_server(config_path, None)
+
+    arguments = create_app.call_args
+    assert arguments.kwargs["linear_poller"] is linear_poller.return_value
+    assert arguments.kwargs["github_poller"] is github_poller.return_value
+    assert serve.call_args.kwargs["workers"] == 1
+    assert os.environ["LINEAR_API_KEY"] == "linear-token"

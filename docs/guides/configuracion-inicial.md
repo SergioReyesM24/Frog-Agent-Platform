@@ -12,12 +12,12 @@ El repositorio incluye el frontend compilado. Para modificar su fuente React/Typ
 
 Abre `http://127.0.0.1:8000` si el navegador no se abre automáticamente. El asistente permite:
 
-1. Seleccionar Codex CLI o Claude Code y verificar que está instalado y autenticado.
-2. Activar las integraciones disponibles para polling: Jira para tareas y Bitbucket Data Center para revisiones asignadas.
+1. Seleccionar Codex CLI o Claude Code. Para Codex, elegir OpenAI o Azure OpenAI; Azure prueba el deployment con una solicitud breve.
+2. Activar Jira o Linear para tareas, y Bitbucket Data Center o GitHub para revisiones.
 3. Probar las credenciales contra la URL elegida. Las URLs pueden apuntar a instalaciones privadas, incluidos context paths de Bitbucket Data Center.
-4. Definir filtro JQL, etiqueta e intervalo para Jira; además de repositorio Git, rama y carpeta de trabajo.
+4. Definir filtro JQL o team/proyecto y etiqueta de activación en Linear; elegir owner/repo para GitHub; y configurar intervalos y repositorio Git.
 
-Las credenciales se guardan en `.env` junto al `config.json` elegido. El fichero está ignorado por Git. `config.json` contiene solo nombres de variables de entorno, configuración funcional y URLs, nunca tokens.
+Las credenciales se guardan en `.env` junto al `config.json` elegido. El fichero está ignorado por Git. `config.json` contiene solo nombres de variables de entorno, configuración funcional y URLs, nunca tokens. La clave de Azure se guarda como `AZURE_OPENAI_API_KEY`.
 
 La URL de la API del tablero/forge y la URL Git del repositorio son campos distintos. Por ejemplo, un Bitbucket corporativo puede usar `https://git.empresa.example/bitbucket`, mientras el repositorio de trabajo puede clonarse desde GitHub Enterprise. En repositorios HTTPS privados, se puede proporcionar usuario y token Git; también se aceptan URLs SSH cuando la clave ya está configurada en el sistema.
 
@@ -27,6 +27,8 @@ Al guardar, el asistente muestra el comando de ejecución. Después de cerrar la
 python -m app run --config config.json
 ```
 
-Linear se puede usar para tareas manuales mediante `python -m app <issue-id> --source linear`; su polling continuo todavía no forma parte del arranque. El adaptador GitHub está disponible para revisión, pero aún no hay composición de polling automático desde este servidor. El asistente marca ambas limitaciones y no permite activarlas como automatizaciones.
+Linear consulta el team (y proyecto opcional) configurado y procesa una sola vez cada issue que tenga la etiqueta de activación. GitHub consulta las PR abiertas del repositorio con una solicitud de revisión para el usuario del token; ejecuta el workflow común en un worktree aislado y vuelve a revisar cambios de código o comentarios nuevos. Los cursores locales evitan repetir issues y revisiones sin cambios.
+
+El token de GitHub necesita leer el repositorio y publicar comentarios de revisión; la prueba de conexión solo verifica identidad y acceso de lectura, sin escribir en la PR. El repo de Git configurado debe corresponder con `owner/repository` y permitir clonar el commit de la PR.
 
 Para cambiar de CLI o de servicios más adelante, vuelve a ejecutar `python -m app setup --config config.json`.

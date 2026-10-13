@@ -15,6 +15,7 @@ from app.agents.backend import (
     available_backends,
     configured_agents,
 )
+from app.agents.codex_cli import CodexCliSettings
 from app.agents.policy import (
     AgentAccess,
     AgentPolicy,
@@ -23,7 +24,8 @@ from app.agents.policy import (
     SubmissionMode,
 )
 from app.domain import AgentRequest, AgentResult, WorkItem
-from app.runtime.process_runner import ProcessCancelled, ProcessRequest
+from app.runtime.execution import ExecutionSpec
+from app.runtime.process_runner import ProcessCancelled
 
 
 class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
@@ -107,7 +109,7 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(
             runner.run.await_args.args[0].args[:3],
-            ["exec", "--sandbox", "workspace-write"],
+            ("exec", "--sandbox", "workspace-write"),
         )
         self.assertEqual(result.parsed_output["kind"], "pr_fix")
 
@@ -163,11 +165,11 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
                 result = await backend.execute(self.request)
 
         process_request = runner.run.await_args.args[0]
-        self.assertIsInstance(process_request, ProcessRequest)
+        self.assertIsInstance(process_request, ExecutionSpec)
         self.assertEqual(process_request.executable, "codex.cmd")
         self.assertEqual(
             process_request.args[:5],
-            ["exec", "--sandbox", "read-only", "--json", "--ephemeral"],
+            ("exec", "--sandbox", "read-only", "--json", "--ephemeral"),
         )
         self.assertEqual(process_request.args[5], "-c")
         self.assertIn("submit_review", process_request.args[6])
@@ -193,6 +195,36 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(list(self.request.cwd.glob("*codex_cli*.log")))
         self.assertFalse(
             (self.request.cwd.parent.parent / "untrusted-codex-proof.log").exists()
+        )
+
+    async def test_codex_relies_on_outer_sandbox_only_for_writable_docker_runs(self):
+        runner = SimpleNamespace(
+            run=AsyncMock(
+                return_value=SimpleNamespace(
+                    exit_code=0,
+                    stdout="answer",
+                    stderr="",
+                    duration_seconds=0.1,
+                    timed_out=False,
+                )
+            )
+        )
+        backend = CodexCliBackend(
+            runner, executable="codex.cmd", externally_sandboxed=True
+        )
+
+        self.request.policy = AgentPolicy(access=AgentAccess.WORKSPACE_WRITE)
+        await backend.execute(self.request)
+        self.assertEqual(
+            runner.run.await_args.args[0].args[:3],
+            ("exec", "--sandbox", "danger-full-access"),
+        )
+
+        self.request.policy = AgentPolicy(access=AgentAccess.READ_ONLY)
+        await backend.execute(self.request)
+        self.assertEqual(
+            runner.run.await_args.args[0].args[:3],
+            ("exec", "--sandbox", "read-only"),
         )
 
     async def test_jira_sessions_are_saved_for_later_cli_resume(self):
@@ -237,7 +269,7 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
         result = await CodexCliBackend(runner, executable="codex.cmd").execute(request)
         process_request = runner.run.await_args.args[0]
         self.assertEqual(
-            process_request.args[:4], ["exec", "--sandbox", "workspace-write", "--json"]
+            process_request.args[:4], ("exec", "--sandbox", "workspace-write", "--json")
         )
         self.assertNotIn("--ephemeral", process_request.args)
         self.assertEqual(result.stdout, "Done")
@@ -285,7 +317,7 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
             process_request = runner.run.await_args.args[0]
             self.assertEqual(
                 process_request.args[:5],
-                ["exec", "--sandbox", "read-only", "--json", "--ephemeral"],
+                ("exec", "--sandbox", "read-only", "--json", "--ephemeral"),
             )
             self.assertIsNone(result.session_id)
 
@@ -308,7 +340,7 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
         result = await backend.execute(self.request)
         process_request = runner.run.await_args.args[0]
         self.assertEqual(process_request.executable, "my-agent")
-        self.assertEqual(process_request.args, ["--format", "plain"])
+        self.assertEqual(process_request.args, ("--format", "plain"))
         self.assertEqual(result.stdout, "answer")
 
     async def test_backend_registry_accepts_explicit_additional_backends(self):
@@ -416,6 +448,49 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
             ValueError, "Unknown agent backend None for role 'implementer'"
         ):
             configured_agents({"implementer": {}}, available)
+
+    async def test_codex_azure_uses_deployment_and_only_forwards_azure_key(self):
+        runner = SimpleNamespace(
+            run=AsyncMock(
+                return_value=SimpleNamespace(
+                    exit_code=0,
+                    stdout="answer",
+                    stderr="",
+                    duration_seconds=0.1,
+                    timed_out=False,
+                )
+            )
+        )
+        settings = CodexCliSettings.from_configuration(
+            {
+                "provider": "azure",
+                "base_url": "https://resource.openai.azure.com/",
+                "model": "deployment-name",
+            }
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "AZURE_OPENAI_API_KEY": "azure-test-key",
+                "OPENAI_API_KEY": "openai-test-key",
+            },
+        ):
+            await CodexCliBackend(
+                runner, executable="codex", settings=settings
+            ).execute(self.request)
+
+        execution = runner.run.await_args.args[0]
+        self.assertEqual(execution.env["AZURE_OPENAI_API_KEY"], "azure-test-key")
+        self.assertNotIn("OPENAI_API_KEY", execution.env)
+        self.assertIn('model="deployment-name"', execution.args)
+        self.assertIn('model_provider="azure"', execution.args)
+        self.assertIn(
+            'model_providers.azure.base_url="https://resource.openai.azure.com/openai/v1"',
+            execution.args,
+        )
+        self.assertIn(
+            'model_providers.azure.env_key="AZURE_OPENAI_API_KEY"', execution.args
+        )
 
 
 if __name__ == "__main__":

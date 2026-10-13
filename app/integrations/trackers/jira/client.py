@@ -9,11 +9,14 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
-DEFAULT_READY_LABEL = "agent-ready"
-PROCESSING_LABEL = "agent-processing"
-DONE_LABEL = "agent-done"
-FAILED_LABEL = "agent-failed"
-CANCELLED_LABEL = "agent-cancelled"
+from app.integrations.trackers.lifecycle import (
+    CANCELLED_LABEL,
+    DEFAULT_READY_LABEL,
+    DONE_LABEL,
+    FAILED_LABEL,
+    PROCESSING_LABEL,
+)
+
 NEEDS_EVIDENCE_LABEL = "agent-needs-evidence"
 RED_CONFIRMED_LABEL = "agent-red-confirmed"
 JIRA_AUTOMATION_COMMENT_MARKER = "<!-- agent-jira:v1 -->"

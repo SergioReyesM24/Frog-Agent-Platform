@@ -99,7 +99,12 @@ class WorkspaceRetention:
         self._lock = threading.RLock()
 
     def bind_registered_workspace(
-        self, git: GitWorkspace, task_id: str, branch: str | None
+        self,
+        git: GitWorkspace,
+        task_id: str,
+        branch: str | None,
+        *,
+        require_existing: bool = False,
     ) -> tuple[GitWorkspace, str | None]:
         """Reuse a prior clone/worktree for this identity when its remote matches.
 
@@ -111,6 +116,10 @@ class WorkspaceRetention:
         identity = RunIdentity(self.source, self.connection_id, task_id)
         records = self._store.workspaces_for_run(identity)
         if not records:
+            if require_existing:
+                raise WorkspaceRetentionError(
+                    "The workspace retained for this follow-up is unavailable", 409
+                )
             return git, branch
 
         matches = [

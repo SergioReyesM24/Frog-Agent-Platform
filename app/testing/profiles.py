@@ -789,12 +789,20 @@ def _junit_summary(root: ET.Element) -> str:
 
 
 def _resolve_python_interpreter(workspace: Path, executable: str) -> str:
-    path = Path(executable)
-    name = path.stem.casefold()
+    normalized = executable.replace("\\", "/")
+    portable_path = PurePosixPath(normalized)
+    name = portable_path.stem.casefold()
     is_python = name in {"python", "python3", "py"} or name.startswith("python3.")
     expected = (workspace.resolve() / default_python_test_command()[0]).resolve()
-    resolved = path.resolve() if path.is_absolute() else (workspace / path).resolve()
-    if not is_python or resolved != expected:
+    worktree_python_paths = {".venv/bin/python", ".venv/Scripts/python.exe"}
+    if not is_python:
+        raise ValueError("Python tests must use the worktree's .venv interpreter")
+    if len(portable_path.parts) == 1 or normalized in worktree_python_paths:
+        resolved = expected
+    else:
+        path = Path(executable)
+        resolved = path.resolve() if path.is_absolute() else (workspace / path).resolve()
+    if resolved != expected:
         raise ValueError("Python tests must use the worktree's .venv interpreter")
     if not expected.is_file():
         raise ValueError(

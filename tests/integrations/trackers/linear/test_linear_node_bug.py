@@ -162,7 +162,9 @@ def test_linear_bug_uses_node_profile_and_requires_real_red_before_implementatio
         "routing": {"default": "bug.yaml"},
     }
     with (
-        patch("app.integrations.trackers.linear.composition.LinearClient") as create_client,
+        patch(
+            "app.integrations.trackers.linear.composition.LinearClient"
+        ) as create_client,
         patch(
             "app.integrations.trackers.linear.composition.create_configured_agents",
             return_value={

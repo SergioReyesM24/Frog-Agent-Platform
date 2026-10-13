@@ -69,6 +69,20 @@ class GitWorkspaceTest(unittest.TestCase):
         self.assertFalse((workspace / "later.txt").exists())
         self.assertTrue((workspace / "pending.txt").exists())
 
+    def test_pinned_base_commit_survives_remote_branch_advancing(self):
+        pinned = self.backend.resolve_commit_sha("develop")
+        (self.seed / "later.txt").write_text("later base\n", encoding="utf-8")
+        git("add", "later.txt", cwd=self.seed)
+        git("commit", "-m", "Advance base", cwd=self.seed)
+        git("push", "origin", "develop", cwd=self.seed)
+
+        workspace, _branch = self.backend.prepare(
+            "PINNED-1", base_commit_sha=pinned
+        )
+
+        self.assertEqual(git("rev-parse", "HEAD", cwd=workspace), pinned)
+        self.assertFalse((workspace / "later.txt").exists())
+
     def test_opaque_task_identity_is_safe_and_uses_generic_branch_policy(self):
         task_id = "run-7e2ab2"
         workspace, branch = self.backend.prepare(task_id)

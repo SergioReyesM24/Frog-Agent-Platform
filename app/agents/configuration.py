@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
+from app.agents.codex_cli import CodexCliSettings
 from app.agents.backend import (
     CommandCliBackend,
     CommandCliCapabilities,
@@ -15,6 +16,7 @@ from app.agents.policy import SessionPersistence, SubmissionMode
 from app.agents.resume import ResumeBackendRegistry, ResumeCommand, ResumeError
 from app.domain import WorkItem
 from app.runtime.environment import agent_environment
+from app.runtime.execution import ExecutionBackend, LocalExecutionBackend
 from app.runtime.process_runner import ProcessRunner
 from app.workflows.engine import AgentExecutionContext, PreparedAgentStep
 from app.workflows.models import AgentStep
@@ -79,7 +81,7 @@ def create_resume_configuration(
 
 
 def command_backends(
-    runner: ProcessRunner, settings: object
+    execution_backend: ExecutionBackend, settings: object
 ) -> dict[str, CommandCliBackend]:
     if not isinstance(settings, Mapping):
         raise TypeError("cli_backends must be an object")
@@ -139,7 +141,7 @@ def command_backends(
                 f"cli_backends.{name}.credential_environment must be a list of variable names"
             )
         result[name] = CommandCliBackend(
-            runner,
+            execution_backend,
             argv,
             capabilities=CommandCliCapabilities(
                 read_only=configured_capabilities["read_only"],
@@ -155,15 +157,44 @@ def create_configured_agents(
     runner: ProcessRunner,
     configuration: Mapping[str, Any],
     default_agents: Mapping[str, Any],
+    *,
+    externally_sandboxed: bool = False,
 ) -> dict[str, Any]:
     """Build the configured agent catalog from explicit application settings."""
+    execution_backend = configured_execution_backend(runner, configuration)
     return configured_agents(
         configuration.get("agents", default_agents),
         available_backends(
-            runner,
-            command_backends(runner, configuration.get("cli_backends", {})),
+            execution_backend,
+            command_backends(
+                execution_backend, configuration.get("cli_backends", {})
+            ),
+            codex_cli_settings=CodexCliSettings.from_configuration(
+                configuration.get("codex_cli")
+            ),
+            codex_cli_externally_sandboxed=externally_sandboxed,
         ),
     )
+
+
+def configured_execution_backend(
+    runner: ProcessRunner, configuration: Mapping[str, Any]
+) -> ExecutionBackend:
+    """Select the configured execution runtime, defaulting to local subprocesses."""
+    settings = configuration.get("execution", {})
+    if not isinstance(settings, Mapping):
+        raise TypeError("execution must be an object")
+    unknown = settings.keys() - {"backend"}
+    if unknown:
+        raise ValueError(f"Unknown execution settings: {sorted(unknown)}")
+    backend = settings.get("backend", "local")
+    if not isinstance(backend, str):
+        raise TypeError("execution.backend must be a string")
+    if backend != "local":
+        raise ValueError(
+            f"Unsupported execution backend {backend!r}; only 'local' is available"
+        )
+    return LocalExecutionBackend(runner)
 
 
 def configured_agent_planner(

@@ -2,6 +2,10 @@
 
 La composición acepta un bloque `cli_backends` con comandos explícitos. El prompt se envía por stdin, el proceso se ejecuta en el worktree y el resultado se obtiene de stdout/stderr y el código de salida.
 
+Las invocaciones de agentes pasan por `ExecutionBackend`. `execution.backend` acepta `local` y usa el `ProcessRunner` existente; si se omite, se selecciona `local`. Otros valores se rechazan hasta que exista su implementación. Esta interfaz cubre el lanzamiento de un CLI.
+
+En las tareas Jira y Linear, `AgentRunner` es la frontera superior: el servidor persiste y envía un `AgentExecutionSpec` portable junto a un `LocalRunnerContext` al proceso `python -m app.runner`, que ejecuta el workflow completo. El proceso local recibe eventos de estado y cancelación por un canal separado del JSON. La [guía de AgentRunner](../architecture/agent-runner.md) describe sus límites actuales. Docker y Kubernetes todavía no son backends de ejecución del agente.
+
 ```json
 {
   "cli_backends": {

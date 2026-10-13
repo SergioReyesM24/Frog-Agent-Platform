@@ -27,6 +27,8 @@ class ExampleConfigTest(unittest.TestCase):
         self.assertEqual(workflow.name, "simple-change")
         self.assertEqual(config["agents"]["implementer"]["backend"], "codex_cli")
         self.assertEqual(config["database_path"], "data/orchestrator.db")
+        self.assertEqual(config["execution"], {"backend": "local"})
+        self.assertEqual(config["agent_runner"], {"backend": "local"})
         self.assertEqual(config["server"]["port"], 8000)
         self.assertEqual(config["workspace_root"], "./workspaces")
         self.assertEqual(config["test_command"][0], "python")

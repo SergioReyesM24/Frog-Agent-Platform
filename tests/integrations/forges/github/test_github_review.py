@@ -15,6 +15,7 @@ from app.integrations.forges.github.review import GitHubReviewProvider
 from app.paths import PROJECT_ROOT
 from app.reviews.contracts import CodeReviewPublisher, PullRequestIdentity, ReviewIntent
 from app.reviews.execution import execute_pr_review
+from app.runtime.execution import LocalExecutionBackend
 from app.runtime.process_runner import ProcessRunner
 from app.storage.persistence import RunStore
 from app.workflows.models import WorkflowLoader
@@ -56,6 +57,16 @@ class FakeGitHub:
     def handle(self, request):
         self.requests.append(request)
         path = request.url.path
+        if request.method == "GET" and path == "/user":
+            return httpx.Response(200, json={"login": "sergi"})
+        if request.method == "GET" and path.endswith("/pulls"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"number": 7, "requested_reviewers": [{"login": "sergi"}]},
+                    {"number": 8, "requested_reviewers": [{"login": "another"}]},
+                ],
+            )
         if request.method == "GET" and path.endswith("/pulls/7"):
             if request.headers.get("accept") == "application/vnd.github.diff":
                 response = httpx.Response(200, text=self.diff())
@@ -207,6 +218,30 @@ class GitHubReviewProviderTest(unittest.TestCase):
             )
         )
 
+    def test_discovers_only_open_pull_requests_requested_from_authenticated_user(self):
+        self.assertEqual(self.provider.assigned_open_pull_requests(), ["7"])
+        self.assertEqual(
+            self.provider.pull_request_revisions("7"),
+            (self.server.base, self.server.head),
+        )
+
+    def test_enterprise_api_context_path_is_preserved(self):
+        provider = GitHubReviewProvider(
+            "acme",
+            "payments",
+            "mock-token",
+            base_url="https://github.enterprise.test/api/v3",
+            transport=self.server.transport(),
+        )
+        self.addCleanup(provider.close)
+
+        provider.pull_request_revisions("7")
+
+        self.assertEqual(
+            self.server.requests[-1].url.path,
+            "/api/v3/repos/acme/payments/pulls/7",
+        )
+
     def test_neutral_publisher_uses_added_line_guard_and_provider_rest_endpoints(self):
         snapshot = self.provider.fetch_snapshot(
             self.identity, intent=ReviewIntent.COMMENT_RESPONSE, new_comment_ids=("50",)
@@ -273,7 +308,9 @@ class GitHubReviewProviderTest(unittest.TestCase):
             _git("config", "user.name", "Review Test", cwd=workspace)
             source = workspace / "src" / "payment.py"
             source.parent.mkdir()
-            source.write_text("def payment(amount):\n    return amount\n", encoding="utf-8")
+            source.write_text(
+                "def payment(amount):\n    return amount\n", encoding="utf-8"
+            )
             _git("add", "src/payment.py", cwd=workspace)
             _git("commit", "-m", "base", cwd=workspace)
             self.server.base = _git("rev-parse", "HEAD", cwd=workspace)
@@ -301,7 +338,7 @@ class GitHubReviewProviderTest(unittest.TestCase):
             )
             runner = ProcessRunner()
             backend = CommandCliBackend(
-                runner,
+                LocalExecutionBackend(runner),
                 [sys.executable, str(script_path)],
                 capabilities=CommandCliCapabilities(
                     read_only=True, json_submissions=("review",)

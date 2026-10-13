@@ -154,6 +154,7 @@ class WorkflowEngine:
         cancel_event: threading.Event | None = None,
         agent_planner: AgentStepPlanner | None = None,
         repository_test_profile: RepositoryTestProfile | None = None,
+        execution_id: str | None = None,
     ) -> None:
         self._runner = runner
         self._agents = agents
@@ -164,6 +165,7 @@ class WorkflowEngine:
         self._cancel_event = cancel_event
         self._repository_test_profile = repository_test_profile
         self._agent_planner = agent_planner or generic_agent_plan
+        self._execution_id = execution_id
 
     def _emit(self, work_item_id: int, kind: str, **fields: object) -> None:
         event = {"kind": kind, "timestamp": _now(), **fields}
@@ -279,7 +281,12 @@ class WorkflowEngine:
         """Return SUCCESS/FAILED; persist and re-raise external/task cancellation."""
         work_item_id = work_item_id or self._store.save_work_item(work_item)
         execution = _execution_metadata(work_item)
-        run_id = self._store.start_workflow(work_item_id, workflow.name, **execution)
+        run_id = self._store.start_workflow(
+            work_item_id,
+            workflow.name,
+            execution_id=self._execution_id,
+            **execution,
+        )
         if work_item.evidence is not None:
             self._store.record_evidence(work_item_id, work_item.evidence)
         self._emit(

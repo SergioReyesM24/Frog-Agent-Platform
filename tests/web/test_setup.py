@@ -33,11 +33,16 @@ class SetupApiTest(unittest.TestCase):
             "JIRA_URL=https://jira.example\nJIRA_TOKEN=hidden-token-value\n",
             encoding="utf-8",
         )
-        options = self.client.get("/api/setup/options")
+        with patch.dict("os.environ", {"AZURE_OPENAI_API_KEY": ""}):
+            options = self.client.get("/api/setup/options")
 
         self.assertEqual(options.status_code, 200)
         self.assertTrue(options.json()["config_exists"])
         self.assertTrue(options.json()["jira"]["credentials_configured"])
+        self.assertEqual(options.json()["codex_cli"]["provider"], "openai")
+        self.assertFalse(
+            options.json()["codex_cli"]["azure_credentials_configured"]
+        )
         self.assertEqual(options.json()["jira"]["base_url"], "https://jira.example")
         self.assertNotIn("token", options.text.lower())
         self.assertNotIn("hidden-token-value", options.text)
@@ -128,6 +133,45 @@ class SetupApiTest(unittest.TestCase):
         self.assertIn("Prueba la conexión Jira", response.json()["detail"])
         self.assertFalse(self.config_path.exists())
 
+    def test_save_configures_linear_and_github_polling_without_persisting_tokens(self):
+        payload = {
+            "backend": "codex_cli",
+            "cli_authenticated": True,
+            "repository_verified": True,
+            "repository_name": "service",
+            "repository_local_path": "./service",
+            "repository_url": "https://github.com/acme/service.git",
+            "base_branch": "main",
+            "workspace_root": "./workspaces",
+            "linear_enabled": True,
+            "linear_verified": True,
+            "linear_endpoint": "https://api.linear.app/graphql",
+            "linear_token": "linear-secret",
+            "linear_team_id": "team-uuid",
+            "linear_project_id": "project-uuid",
+            "linear_ready_label": "agent-ready",
+            "linear_poll_interval_seconds": 30,
+            "github_enabled": True,
+            "github_verified": True,
+            "github_api_url": "https://api.github.com",
+            "github_token": "github-secret",
+            "github_owner": "acme",
+            "github_repository": "service",
+            "github_poll_interval_seconds": 60,
+        }
+        with patch("app.web.setup.shutil.which", return_value="codex.exe"):
+            response = self.client.post("/api/setup/save", json=payload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+        secret_file = (self.config_path.parent / ".env").read_text(encoding="utf-8")
+        self.assertEqual(saved["linear"]["team_id"], "team-uuid")
+        self.assertEqual(saved["linear"]["repositories"][0]["repository"], "service")
+        self.assertEqual(saved["github"]["clone_url"], payload["repository_url"])
+        self.assertNotIn("secret", self.config_path.read_text(encoding="utf-8"))
+        self.assertIn("LINEAR_API_KEY=linear-secret", secret_file)
+        self.assertIn("GITHUB_TOKEN=github-secret", secret_file)
+
     def test_check_cli_confirms_installation_and_authentication(self):
         class ProcessResult:
             returncode = 0
@@ -146,6 +190,80 @@ class SetupApiTest(unittest.TestCase):
         self.assertTrue(response.json()["installed"])
         self.assertTrue(response.json()["authenticated"])
         self.assertEqual(run.call_count, 2)
+
+    def test_azure_codex_check_calls_deployment_without_exposing_key(self):
+        class AzureResponse:
+            status_code = 200
+
+            @staticmethod
+            def raise_for_status():
+                return None
+
+        key = "azure-key-do-not-return"
+        payload = {
+            "backend": "codex_cli",
+            "codex_provider": "azure",
+            "codex_base_url": "https://resource.openai.azure.com/",
+            "codex_model": "deployment-name",
+            "azure_openai_api_key": key,
+        }
+        with (
+            patch("app.web.setup.shutil.which", return_value="codex.exe"),
+            patch("app.web.setup._run_cli", return_value=(0, "Codex CLI 1.2.3", "")),
+            patch("app.web.setup.httpx.post", return_value=AzureResponse()) as post,
+        ):
+            response = self.client.post("/api/setup/check-cli", json=payload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["authenticated"])
+        self.assertNotIn(key, response.text)
+        self.assertEqual(
+            post.call_args.args[0],
+            "https://resource.openai.azure.com/openai/v1/responses",
+        )
+        self.assertEqual(post.call_args.kwargs["headers"], {"api-key": key})
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "deployment-name")
+        self.assertEqual(post.call_args.kwargs["json"]["max_output_tokens"], 16)
+
+    def test_save_configures_azure_codex_without_storing_key_in_json(self):
+        payload = {
+            "backend": "codex_cli",
+            "codex_provider": "azure",
+            "codex_base_url": "https://resource.openai.azure.com/",
+            "codex_model": "deployment-name",
+            "azure_openai_api_key": "azure-key-secret",
+            "cli_authenticated": True,
+            "linear_enabled": True,
+            "linear_verified": True,
+            "linear_endpoint": "https://api.linear.app/graphql",
+            "linear_token": "linear-secret",
+            "linear_team_id": "team-uuid",
+            "linear_project_id": "",
+            "linear_ready_label": "agent-ready",
+            "linear_poll_interval_seconds": 30,
+            "repository_verified": True,
+            "repository_name": "service",
+            "repository_local_path": "./service",
+            "repository_url": "https://github.com/acme/service.git",
+            "base_branch": "main",
+            "workspace_root": "./workspaces",
+        }
+        with patch("app.web.setup.shutil.which", return_value="codex.exe"):
+            response = self.client.post("/api/setup/save", json=payload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+        secret_file = (self.config_path.parent / ".env").read_text(encoding="utf-8")
+        self.assertEqual(
+            saved["codex_cli"],
+            {
+                "provider": "azure",
+                "base_url": "https://resource.openai.azure.com/openai/v1",
+                "model": "deployment-name",
+            },
+        )
+        self.assertNotIn("azure-key-secret", self.config_path.read_text(encoding="utf-8"))
+        self.assertIn("AZURE_OPENAI_API_KEY=azure-key-secret", secret_file)
 
     def test_check_integration_uses_custom_instance_url(self):
         class SuccessfulResponse:

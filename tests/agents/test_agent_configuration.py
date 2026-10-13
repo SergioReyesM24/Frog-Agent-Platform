@@ -2,10 +2,16 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from app.agents.configuration import command_backends, configured_agent_planner
+from app.agents.configuration import (
+    command_backends,
+    create_configured_agents,
+    configured_agent_planner,
+    configured_execution_backend,
+)
 from app.agents.policy import (
     AgentPolicy,
     SessionPersistence,
@@ -15,9 +21,25 @@ from app.agents.policy import (
 from app.agents.submission import validate_submission_payload
 from app.domain import AgentRequest, WorkItem, WorkKind
 from app.integrations.trackers.jira.agent_planning import jira_agent_planner
+from app.runtime.execution import LocalExecutionBackend
 from app.runtime.process_runner import ProcessRunner
 from app.workflows.engine import AgentExecutionContext
 from app.workflows.models import AgentStep
+
+
+def local_execution_backend():
+    return LocalExecutionBackend(ProcessRunner())
+
+
+def test_agent_composition_passes_external_sandbox_to_codex_cli():
+    with patch(
+        "app.agents.configuration.available_backends", return_value={}
+    ) as build_backends:
+        create_configured_agents(
+            ProcessRunner(), {}, {}, externally_sandboxed=True
+        )
+
+    assert build_backends.call_args.kwargs["codex_cli_externally_sandboxed"] is True
 
 
 def test_configured_cli_receives_prompt_on_stdin_and_worktree():
@@ -25,8 +47,7 @@ def test_configured_cli_receives_prompt_on_stdin_and_worktree():
     import sys
     with tempfile.TemporaryDirectory() as directory:
         workspace = Path(directory)
-        runner = ProcessRunner()
-        backends = command_backends(runner, {"custom": {"argv": [sys.executable, "-c", "import sys; print(sys.stdin.read())"]}})
+        backends = command_backends(local_execution_backend(), {"custom": {"argv": [sys.executable, "-c", "import sys; print(sys.stdin.read())"]}})
         item = WorkItem("custom", "task-1", "change", "ready", "Title", "", "repo", "branch", workspace)
         result = asyncio.run(backends["custom"].execute(AgentRequest(item, "implementer", "expected prompt", workspace, AgentPolicy())))
         assert result.success
@@ -51,7 +72,7 @@ def test_configured_cli_returns_schema_validated_json_submission(mode, payload):
     with tempfile.TemporaryDirectory() as directory:
         workspace = Path(directory)
         backend = command_backends(
-            ProcessRunner(),
+            local_execution_backend(),
             {
                 "custom": {
                     "argv": [sys.executable, "-c", script],
@@ -92,7 +113,7 @@ def test_configured_cli_rejects_mixed_mismatched_or_schema_invalid_submission(st
         workspace = Path(directory)
         script = f"print({stdout!r})"
         backend = command_backends(
-            ProcessRunner(),
+            local_execution_backend(),
             {
                 "custom": {
                     "argv": [sys.executable, "-c", script],
@@ -128,7 +149,7 @@ def test_configured_cli_handles_absent_optional_submission(required, expected_su
     with tempfile.TemporaryDirectory() as directory:
         workspace = Path(directory)
         backend = command_backends(
-            ProcessRunner(),
+            local_execution_backend(),
             {
                 "custom": {
                     "argv": [sys.executable, "-c", "pass"],
@@ -159,7 +180,32 @@ def test_configured_cli_handles_absent_optional_submission(required, expected_su
 @pytest.mark.parametrize("settings", [{"custom": {"argv": "echo"}}, {"custom": {"argv": ["echo"], "read_only": "true"}}, {"custom": {"argv": ["echo"], "json_submissions": ["unknown"]}}, {"custom": {"argv": ["echo"], "typo": True}}])
 def test_invalid_cli_configuration_is_rejected(settings):
     with pytest.raises((TypeError, ValueError)):
-        command_backends(ProcessRunner(), settings)
+        command_backends(local_execution_backend(), settings)
+
+
+def test_execution_backend_defaults_to_local_and_accepts_local_explicitly():
+    assert isinstance(
+        configured_execution_backend(ProcessRunner(), {}), LocalExecutionBackend
+    )
+    assert isinstance(
+        configured_execution_backend(
+            ProcessRunner(), {"execution": {"backend": "local"}}
+        ),
+        LocalExecutionBackend,
+    )
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [
+        {"execution": "local"},
+        {"execution": {"backend": "docker"}},
+        {"execution": {"backend": "local", "namespace": "agents"}},
+    ],
+)
+def test_unsupported_execution_backend_configuration_is_rejected(configuration):
+    with pytest.raises((TypeError, ValueError)):
+        configured_execution_backend(ProcessRunner(), configuration)
 
 
 def test_jira_planner_can_explicitly_use_transient_configured_cli():
@@ -168,7 +214,7 @@ def test_jira_planner_can_explicitly_use_transient_configured_cli():
     with tempfile.TemporaryDirectory() as directory:
         workspace = Path(directory)
         backend = command_backends(
-            ProcessRunner(),
+            local_execution_backend(),
             {
                 "custom": {
                     "argv": [sys.executable, "-c", "import sys; sys.stdin.read()"],

@@ -104,6 +104,46 @@ class RunStoreTest(unittest.TestCase):
             ).fetchone()
             self.assertEqual(step, ("PASS", ""))
 
+    def test_task_execution_is_durable_and_workflow_runs_link_to_it(self):
+        identity = RunIdentity("jira", "jira-connection", "ABC-1")
+        execution_id = "execution-abc-1"
+        attempt = self.store.next_task_execution_attempt(identity)
+        self.assertEqual(attempt, 1)
+        self.store.create_task_execution(
+            execution_id,
+            identity,
+            attempt,
+            "a" * 40,
+            {"execution_id": execution_id, "base_commit_sha": "a" * 40},
+        )
+        self.assertEqual(self.store.next_task_execution_attempt(identity), 2)
+        self.store.update_task_execution(execution_id, "RUNNING")
+        self.store.update_task_execution_runtime(
+            execution_id, "docker", "a" * 64
+        )
+        work_item_id = self.store.save_work_item(self.work_item())
+        run_id = self.store.start_workflow(
+            work_item_id, "ticket-workflow", execution_id=execution_id
+        )
+
+        self.assertEqual(self.store.get_run(run_id)["execution_id"], execution_id)
+        self.assertEqual(
+            self.store.get_task_execution(execution_id)["status"], "RUNNING"
+        )
+        self.store.update_task_execution(execution_id, "SUCCESS")
+        self.store.close()
+        reopened = RunStore(self.db_path)
+        self.assertEqual(
+            reopened.get_task_execution(execution_id)["spec"]["base_commit_sha"],
+            "a" * 40,
+        )
+        self.assertEqual(
+            reopened.get_task_execution(execution_id)["status"], "SUCCESS"
+        )
+        persisted_execution = reopened.get_task_execution(execution_id)
+        self.assertEqual(persisted_execution["runtime_backend"], "docker")
+        self.assertEqual(persisted_execution["runtime_id"], "a" * 64)
+
     def test_workspace_retention_and_resumable_agent_session_survive_reopening(self):
         workspace = self.db_path.parent / "workspace"
         repository = self.db_path.parent / "repository"
@@ -401,9 +441,52 @@ class RunStoreTest(unittest.TestCase):
             {"database_url": f"sqlite:///{database.as_posix()}"},
             self.db_path.parent,
         )
+        self.addCleanup(store.close)
 
         self.assertTrue(database.exists())
         self.assertEqual(store.list_runs(), [])
+
+    def test_run_store_can_read_database_url_from_named_environment_variable(self):
+        database = self.db_path.parent / "environment-configured.db"
+        with patch.dict(
+            os.environ,
+            {"TEST_RUN_STORE_DATABASE_URL": f"sqlite:///{database.as_posix()}"},
+        ):
+            store = open_run_store(
+                {"database_url_env": "TEST_RUN_STORE_DATABASE_URL"},
+                self.db_path.parent,
+            )
+        self.addCleanup(store.close)
+
+        self.assertTrue(database.exists())
+        self.assertEqual(store.list_runs(), [])
+
+    def test_run_store_rejects_database_url_and_environment_reference_together(self):
+        with self.assertRaisesRegex(ValueError, "either database_url or database_url_env"):
+            open_run_store(
+                {
+                    "database_url": "sqlite:///:memory:",
+                    "database_url_env": "TEST_RUN_STORE_DATABASE_URL",
+                },
+                self.db_path.parent,
+            )
+
+    def test_worker_store_open_does_not_recover_live_workflows(self):
+        database = self.db_path.parent / "worker-open.db"
+        server_store = RunStore(database)
+        work_item_id = server_store.save_work_item(self.work_item())
+        run_id = server_store.start_workflow(work_item_id, "ticket-workflow")
+        server_store.close()
+
+        worker_store = open_run_store(
+            {"database_path": str(database)},
+            self.db_path.parent,
+            recover=False,
+            initialize_schema=False,
+        )
+        self.addCleanup(worker_store.close)
+
+        self.assertEqual(worker_store.get_run(run_id)["status"], "RUNNING")
 
     def test_fix_requests_are_source_connection_scoped_and_retry_on_new_occurrence(
         self,

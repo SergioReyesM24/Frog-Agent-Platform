@@ -1,6 +1,7 @@
 """Run configured work sources and publish successful changes."""
 
 import argparse
+import asyncio
 import logging
 import os
 import re
@@ -11,7 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from app.agents.backend import available_backends
-from app.agents.configuration import command_backends, create_resume_configuration
+from app.agents.codex_cli import CodexCliSettings
+from app.agents.configuration import (
+    command_backends,
+    configured_execution_backend,
+    create_resume_configuration,
+)
 from app.configuration import load_configuration
 from app.integrations.forges.bitbucket.client import (
     BitbucketClient,
@@ -22,6 +28,10 @@ from app.integrations.forges.bitbucket.composition import create_bitbucket_works
 from app.integrations.forges.bitbucket.fix import BitbucketFixProcessor
 from app.integrations.forges.bitbucket.poller import BitbucketPoller
 from app.integrations.forges.bitbucket.review import BitbucketReviewProcessor
+from app.integrations.forges.github.poller import GitHubPoller
+from app.integrations.forges.github.processor import GitHubReviewProcessor
+from app.integrations.forges.github.review import GitHubReviewProvider
+from app.integrations.forges.github.workspace import GitHubWorkspace
 from app.integrations.trackers.jira.client import JiraClient, validate_poll_config
 from app.integrations.trackers.jira.followup_worker import BugFollowUpWorker
 from app.integrations.trackers.jira.orchestrator import (
@@ -36,10 +46,17 @@ from app.integrations.trackers.jira.repository_routing import (
 from app.integrations.trackers.jira.retention import (
     JiraWorkspaceRetention as WorkspaceRetention,
 )
+from app.integrations.trackers.linear.client import LinearClient
+from app.integrations.trackers.linear.poller import LinearIssueLabels, LinearPoller
+from app.integrations.trackers.linear.poller import (
+    validate_poll_config as validate_linear_poll_config,
+)
 from app.repositories.catalog import RepositoryCatalog, default_python_test_command
+from app.repositories.git.auth import GitCredentials
 from app.repositories.git.workspace import GitWorkspace
 from app.repositories.retention import WorkspaceRetentionPolicy
 from app.run_registry import RunRegistry
+from app.runtime.agent_runner import create_agent_runner
 from app.runtime.process_runner import ProcessRunner
 from app.runtime.redaction import redact_output
 from app.storage.persistence import open_run_store
@@ -120,6 +137,37 @@ def load_jira_repository_resolver(
     )
 
 
+def _require_agent_cli_availability(config: dict[str, Any]) -> None:
+    roles = []
+    agent_runner_settings = config.get("agent_runner", {})
+    full_workflow_backend = (
+        agent_runner_settings.get("backend", "local")
+        if isinstance(agent_runner_settings, dict)
+        else "local"
+    )
+    if full_workflow_backend != "docker" and ("jira" in config or "linear" in config):
+        roles.append("implementer")
+    if "bitbucket" in config or "github" in config:
+        roles.append("reviewer")
+    agent_settings = config.get("agents", {})
+    for role in roles:
+        settings = (
+            agent_settings.get(role, {"backend": "codex_cli"})
+            if isinstance(agent_settings, dict)
+            else {"backend": "codex_cli"}
+        )
+        backend = settings.get("backend") if isinstance(settings, dict) else None
+        executable = (
+            {"codex_cli": "codex", "claude_code": "claude"}.get(backend)
+            if isinstance(backend, str)
+            else None
+        )
+        if executable is not None and not shutil.which(executable):
+            raise RuntimeError(
+                f"{executable.capitalize()} CLI not found in PATH for {role}"
+            )
+
+
 def run_server(config_path: Path, repository_name: str | None) -> None:
     import uvicorn
 
@@ -144,8 +192,144 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     )
     registry = RunRegistry()
     cancellation = _ServerCancellation()
+    agent_runner = create_agent_runner(
+        config, config_path, shutdown_event=cancellation.event
+    )
+    _require_agent_cli_availability(config)
+
     jira_poller = None
+    linear_poller = None
+    github_poller = None
     bug_followup_worker = None
+
+    if "linear" in config:
+        settings = config["linear"]
+        if not isinstance(settings, dict):
+            raise TypeError("linear must be an object")
+        token_env = settings.get("token_env", "LINEAR_API_KEY")
+        token = os.environ.get(token_env) if isinstance(token_env, str) else None
+        if not token:
+            raise ValueError("Configured Linear API credentials are missing")
+        connection_id = settings.get("connection_id", "linear-workspace")
+        endpoint = settings.get("endpoint", "https://api.linear.app/graphql")
+        auth_scheme = settings.get("auth_scheme", "api_key")
+        if not isinstance(connection_id, str) or not connection_id.strip():
+            raise ValueError("linear.connection_id must be nonempty")
+        if auth_scheme not in {"api_key", "bearer"}:
+            raise ValueError("linear.auth_scheme must be api_key or bearer")
+        team_id, _, project_id, interval = validate_linear_poll_config(settings)
+        labels = LinearIssueLabels.from_settings(settings)
+        linear_client = LinearClient(
+            token,
+            connection_id=connection_id,
+            endpoint=endpoint,
+            auth_scheme=auth_scheme,
+        )
+
+        async def process_linear_issue(issue_id: str) -> bool:
+            from app.integrations.trackers.linear.composition import run_linear_issue
+
+            return await asyncio.to_thread(
+                run_linear_issue,
+                issue_id,
+                config,
+                config_path.resolve().parent,
+                registry=registry,
+                store=store,
+                config_path=config_path,
+                agent_runner=agent_runner,
+            )
+
+        linear_poller = LinearPoller(
+            interval,
+            linear_client,
+            team_id,
+            labels,
+            project_id,
+            store,
+            process_linear_issue,
+            on_stop=cancellation.stop,
+        )
+
+    if "github" in config:
+        settings = config["github"]
+        if not isinstance(settings, dict):
+            raise TypeError("github must be an object")
+        token_env = settings.get("token_env", "GITHUB_TOKEN")
+        token = os.environ.get(token_env) if isinstance(token_env, str) else None
+        if not token:
+            raise ValueError("Configured GitHub API credentials are missing")
+        owner = settings.get("owner")
+        github_repository_name = settings.get("repository")
+        api_url = settings.get("api_url", "https://api.github.com")
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError("github.owner must be nonempty")
+        if (
+            not isinstance(github_repository_name, str)
+            or not github_repository_name.strip()
+        ):
+            raise ValueError("github.repository must be nonempty")
+        if not isinstance(api_url, str) or not api_url.strip():
+            raise ValueError("github.api_url must be nonempty")
+        connection_id = settings.get(
+            "connection_id", f"{api_url.rstrip('/')}/{owner}/{github_repository_name}"
+        )
+        if not isinstance(connection_id, str) or not connection_id.strip():
+            raise ValueError("github.connection_id must be nonempty")
+        interval = settings.get("poll_interval_seconds", 60)
+        if isinstance(interval, bool) or not isinstance(interval, int) or interval < 5:
+            raise ValueError("github.poll_interval_seconds must be at least 5")
+        clone_url = settings.get("clone_url")
+        if not isinstance(clone_url, str) or not clone_url:
+            repositories = config.get("repositories", {})
+            selected: dict[str, Any] = (
+                next(iter(repositories.values()), {})
+                if isinstance(repositories, dict)
+                else {}
+            )
+            clone_url = selected.get("url") if isinstance(selected, dict) else None
+        if not isinstance(clone_url, str) or not clone_url:
+            raise ValueError("GitHub requires a configured repository clone URL")
+        cache_root = Path(settings.get("cache_root", "workspaces/github-pr-review"))
+        if not cache_root.is_absolute():
+            cache_root = config_path.resolve().parent / cache_root
+        provider = GitHubReviewProvider(
+            owner,
+            github_repository_name,
+            token,
+            base_url=api_url,
+            connection_id=connection_id,
+        )
+        github_workspace = GitHubWorkspace(
+            cache_root,
+            clone_url,
+            owner,
+            github_repository_name,
+            connection_id,
+            GitCredentials("x-access-token", token),
+        )
+        backend_runner = ProcessRunner(cancel_event=cancellation.event)
+        execution_backend = configured_execution_backend(backend_runner, config)
+        backends = available_backends(
+            execution_backend,
+            command_backends(execution_backend, config.get("cli_backends", {})),
+            codex_cli_settings=CodexCliSettings.from_configuration(
+                config.get("codex_cli")
+            ),
+        )
+        processor = GitHubReviewProcessor(
+            provider,
+            github_workspace,
+            config_path,
+            store,
+            registry,
+            backends,
+            cancellation.event,
+        )
+        github_poller = GitHubPoller(
+            interval, provider, store, processor, on_stop=cancellation.stop
+        )
+
     if "jira" in config:
         assert jira_client is not None
         git: GitWorkspace | ConfiguredJiraRepositoryResolver | JiraRepositoryResolver
@@ -154,20 +338,6 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         else:
             git, test_command = load_config(config_path, repository_name)
         interval, jql, ready_label = validate_poll_config(config)
-        jira_agent_settings = config.get("agents", {})
-        implementer = (
-            jira_agent_settings.get("implementer", {"backend": "codex_cli"})
-            if isinstance(jira_agent_settings, dict)
-            else {}
-        )
-        backend = implementer.get("backend") if isinstance(implementer, dict) else None
-        executable = (
-            {"codex_cli": "codex", "claude_code": "claude"}.get(backend)
-            if isinstance(backend, str)
-            else None
-        )
-        if executable is not None and not shutil.which(executable):
-            raise RuntimeError(f"{executable.capitalize()} CLI not found in PATH")
         jira_poller = JiraPoller(
             interval,
             lambda: jira_client.ready_issues_async(jql, ready_label),
@@ -182,6 +352,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 config_path=config_path,
                 store=store,
                 workspace_retention=workspace_retention,
+                agent_runner=agent_runner,
             ),
             on_stop=cancellation.stop,
         )
@@ -197,6 +368,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 config_path=config_path,
                 store=store,
                 workspace_retention=workspace_retention,
+                agent_runner=agent_runner,
                 followup_finding=job["finding"],
                 followup_id=job["id"],
                 followup_parent=job,
@@ -220,9 +392,13 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         store.adopt_legacy_connection("bitbucket_pr", client.base_url)
         store.adopt_legacy_fix_connection("bitbucket_pr", client.base_url)
         backend_runner = ProcessRunner(cancel_event=cancellation.event)
+        execution_backend = configured_execution_backend(backend_runner, config)
         backends = available_backends(
-            backend_runner,
-            command_backends(backend_runner, config.get("cli_backends", {})),
+            execution_backend,
+            command_backends(execution_backend, config.get("cli_backends", {})),
+            codex_cli_settings=CodexCliSettings.from_configuration(
+                config.get("codex_cli")
+            ),
         )
         processor = BitbucketReviewProcessor(
             client,
@@ -261,14 +437,19 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 cancellation.event,
             ),
         )
-    if jira_poller is None and bitbucket_poller is None:
-        raise ValueError("Configure at least one polling source: jira or bitbucket")
+    if all(
+        worker is None
+        for worker in (jira_poller, linear_poller, bitbucket_poller, github_poller)
+    ):
+        raise ValueError("Configure at least one polling source")
     uvicorn.run(
         create_app(
             jira_poller,
             registry,
             store=store,
             bitbucket_poller=bitbucket_poller,
+            linear_poller=linear_poller,
+            github_poller=github_poller,
             bug_followup_worker=bug_followup_worker,
             workspace_retention=workspace_retention,
         ),
@@ -348,10 +529,6 @@ def main() -> int:
             run_setup(args.config)
             return 0
         if args.issue_key == "run":
-            if args.source != "jira":
-                raise ValueError(
-                    "Linear supports manual tasks; polling is not configured"
-                )
             run_server(args.config, args.repository)
             return 0
         config = load_configuration(args.config)
@@ -365,6 +542,8 @@ def main() -> int:
                 args.config.resolve().parent,
                 repository_name=args.repository,
                 store=store,
+                config_path=args.config,
+                agent_runner=create_agent_runner(config, args.config),
             )
             return 0 if success else 1
         jira_client = JiraClient.from_environment()
@@ -375,6 +554,7 @@ def main() -> int:
                 config_path=args.config,
                 store=store,
                 jira_client=jira_client,
+                agent_runner=create_agent_runner(config, args.config),
             )
         else:
             success = run(
@@ -383,6 +563,7 @@ def main() -> int:
                 config_path=args.config,
                 store=store,
                 jira_client=jira_client,
+                agent_runner=create_agent_runner(config, args.config),
             )
     except (
         ValueError,

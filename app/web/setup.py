@@ -16,9 +16,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.agents.codex_cli import CodexCliSettings
 from app.configuration import load_configuration
 from app.repositories.git.auth import GitCredentials, git_auth_environment
-from app.runtime.redaction import redact_output
+from app.runtime.redaction import redact_output, redactions
 
 _CLI_COMMANDS = {
     "codex_cli": ("codex", ("login", "status")),
@@ -27,6 +28,8 @@ _CLI_COMMANDS = {
 _ROLES = ("implementer", "investigator", "test_writer", "reviewer")
 _DEFAULT_JIRA_URL = "https://your-domain.atlassian.net"
 _DEFAULT_BITBUCKET_URL = "https://bitbucket.example.com"
+_DEFAULT_LINEAR_URL = "https://api.linear.app/graphql"
+_DEFAULT_GITHUB_API_URL = "https://api.github.com"
 
 
 def create_setup_router(config_path: Path) -> APIRouter:
@@ -49,6 +52,8 @@ def create_setup_router(config_path: Path) -> APIRouter:
         configuration = _existing_configuration(config_path)
         jira = configuration.get("jira", {})
         bitbucket = configuration.get("bitbucket", {})
+        linear = configuration.get("linear", {})
+        github = configuration.get("github", {})
         repositories = configuration.get("repositories", {})
         repository_name = (
             next(iter(repositories), "my-repository")
@@ -66,6 +71,9 @@ def create_setup_router(config_path: Path) -> APIRouter:
             selected = agents.get("implementer", {})
             if isinstance(selected, dict) and selected.get("backend") in _CLI_COMMANDS:
                 selected_cli = selected["backend"]
+        codex_settings = configuration.get("codex_cli", {})
+        if not isinstance(codex_settings, dict):
+            codex_settings = {}
         return {
             "config_exists": config_path.is_file(),
             "config_path": str(config_path),
@@ -97,6 +105,14 @@ def create_setup_router(config_path: Path) -> APIRouter:
                 for name, (executable, _) in _CLI_COMMANDS.items()
             },
             "selected_cli": selected_cli,
+            "codex_cli": {
+                "provider": codex_settings.get("provider", "openai"),
+                "base_url": codex_settings.get("base_url", ""),
+                "model": codex_settings.get("model", ""),
+                "azure_credentials_configured": bool(
+                    _existing_env(config_path, "AZURE_OPENAI_API_KEY")
+                ),
+            },
             "jira": {
                 "enabled": isinstance(jira, dict) and "jira" in configuration,
                 "base_url": _clean_url(
@@ -139,11 +155,53 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     or _existing_env(config_path, "BITBUCKET_EMAIL")
                 ),
             },
+            "linear": {
+                "enabled": "linear" in configuration,
+                "endpoint": _clean_url(
+                    linear.get("endpoint", _DEFAULT_LINEAR_URL), _DEFAULT_LINEAR_URL
+                )
+                if isinstance(linear, dict)
+                else _DEFAULT_LINEAR_URL,
+                "team_id": linear.get("team_id", "")
+                if isinstance(linear, dict)
+                else "",
+                "project_id": linear.get("project_id", "")
+                if isinstance(linear, dict)
+                else "",
+                "ready_label": linear.get("ready_label", "agent-ready")
+                if isinstance(linear, dict)
+                else "agent-ready",
+                "poll_interval_seconds": linear.get("poll_interval_seconds", 30)
+                if isinstance(linear, dict)
+                else 30,
+                "credentials_configured": bool(
+                    _existing_env(config_path, "LINEAR_API_KEY")
+                ),
+            },
+            "github": {
+                "enabled": "github" in configuration,
+                "api_url": _clean_url(
+                    github.get("api_url", _DEFAULT_GITHUB_API_URL),
+                    _DEFAULT_GITHUB_API_URL,
+                )
+                if isinstance(github, dict)
+                else _DEFAULT_GITHUB_API_URL,
+                "owner": github.get("owner", "") if isinstance(github, dict) else "",
+                "repository": github.get("repository", "")
+                if isinstance(github, dict)
+                else "",
+                "poll_interval_seconds": github.get("poll_interval_seconds", 60)
+                if isinstance(github, dict)
+                else 60,
+                "credentials_configured": bool(
+                    _existing_env(config_path, "GITHUB_TOKEN")
+                ),
+            },
             "capabilities": {
                 "jira_board": "available",
-                "linear_board": "manual_only",
+                "linear_board": "available",
                 "bitbucket_reviews": "available",
-                "github_reviews": "adapter_only",
+                "github_reviews": "available",
             },
         }
 
@@ -167,6 +225,59 @@ def create_setup_router(config_path: Path) -> APIRouter:
                 "authenticated": False,
                 "message": "El CLI está instalado, pero no responde a --version.",
             }
+        if name == "codex_cli" and body.get("codex_provider") == "azure":
+            try:
+                codex_settings = CodexCliSettings.from_configuration(
+                    {
+                        "provider": "azure",
+                        "base_url": body.get("codex_base_url"),
+                        "model": body.get("codex_model"),
+                    }
+                )
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+            api_key = _required_secret(
+                body.get("azure_openai_api_key")
+                or _existing_env(config_path, "AZURE_OPENAI_API_KEY"),
+                "azure_openai_api_key",
+            )
+            redactions.register_secret(api_key, purpose="Azure OpenAI authentication")
+            try:
+                response = httpx.post(
+                    f"{codex_settings.base_url}/responses",
+                    headers={"api-key": api_key},
+                    json={
+                        "model": codex_settings.model,
+                        "input": "Reply with OK.",
+                        "max_output_tokens": 16,
+                        "store": False,
+                    },
+                    timeout=45,
+                )
+                response.raise_for_status()
+            except httpx.HTTPStatusError as error:
+                return {
+                    "installed": True,
+                    "authenticated": False,
+                    "version": version[1][:120],
+                    "message": (
+                        "Azure OpenAI rechazó la clave, el deployment o la solicitud "
+                        f"(HTTP {error.response.status_code})."
+                    ),
+                }
+            except httpx.RequestError:
+                return {
+                    "installed": True,
+                    "authenticated": False,
+                    "version": version[1][:120],
+                    "message": "No se pudo conectar con el endpoint de Azure OpenAI.",
+                }
+            return {
+                "installed": True,
+                "authenticated": True,
+                "version": version[1][:120],
+                "message": "Codex CLI y conexión Azure OpenAI verificados.",
+            }
         auth = _run_cli((path, *auth_args))
         return {
             "installed": True,
@@ -178,15 +289,15 @@ def create_setup_router(config_path: Path) -> APIRouter:
     @router.post("/api/setup/check-integration")
     def check_integration(body: dict[str, Any]) -> dict[str, str]:
         provider = body.get("provider")
-        if provider not in {"jira", "bitbucket"}:
+        if provider not in {"jira", "bitbucket", "linear", "github"}:
             raise HTTPException(status_code=400, detail="Proveedor no reconocido")
-        base_url = _validate_base_url(body.get("base_url"))
-        token_env_name = "JIRA_TOKEN" if provider == "jira" else "BITBUCKET_API_TOKEN"
-        token = _required_secret(
-            body.get("token") or _existing_env(config_path, token_env_name), "token"
-        )
         try:
             if provider == "jira":
+                base_url = _validate_base_url(body.get("base_url"))
+                token = _required_secret(
+                    body.get("token") or _existing_env(config_path, "JIRA_TOKEN"),
+                    "token",
+                )
                 response = httpx.get(
                     f"{base_url}/rest/api/2/myself",
                     headers={
@@ -196,6 +307,12 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     timeout=12,
                 )
             elif provider == "bitbucket":
+                base_url = _validate_base_url(body.get("base_url"))
+                token = _required_secret(
+                    body.get("token")
+                    or _existing_env(config_path, "BITBUCKET_API_TOKEN"),
+                    "token",
+                )
                 username = _required_secret(
                     body.get("username")
                     or _existing_env(config_path, "BITBUCKET_USERNAME"),
@@ -205,6 +322,65 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     f"{base_url}/rest/api/1.0/dashboard/pull-requests?role=REVIEWER&state=OPEN",
                     auth=(username, token),
                     headers={"Accept": "application/json"},
+                    timeout=12,
+                )
+            elif provider == "linear":
+                endpoint = _validate_http_endpoint(
+                    body.get("endpoint"), _DEFAULT_LINEAR_URL
+                )
+                token = _required_secret(
+                    body.get("token") or _existing_env(config_path, "LINEAR_API_KEY"),
+                    "token",
+                )
+                auth_scheme = body.get("auth_scheme", "api_key")
+                if auth_scheme not in {"api_key", "bearer"}:
+                    raise HTTPException(
+                        status_code=400, detail="Auth Linear no válido."
+                    )
+                response = httpx.post(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {token}"
+                        if auth_scheme == "bearer"
+                        else token,
+                        "Content-Type": "application/json",
+                    },
+                    json={"query": "query { viewer { id } }"},
+                    timeout=12,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("errors")
+                    or not (
+                        isinstance(payload.get("data"), dict)
+                        and isinstance(payload["data"].get("viewer"), dict)
+                    )
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Linear rechazó el token o no devolvió el usuario actual.",
+                    )
+            elif provider == "github":
+                base_url = _validate_base_url(body.get("api_url"))
+                owner = _required_identifier(body.get("owner"), "owner")
+                repository = _required_identifier(body.get("repository"), "repository")
+                token = _required_secret(
+                    body.get("token") or _existing_env(config_path, "GITHUB_TOKEN"),
+                    "token",
+                )
+                headers = {
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                }
+                httpx.get(
+                    f"{base_url}/user", headers=headers, timeout=12
+                ).raise_for_status()
+                response = httpx.get(
+                    f"{base_url}/repos/{owner}/{repository}/pulls?state=open&per_page=1",
+                    headers=headers,
                     timeout=12,
                 )
             else:
@@ -294,6 +470,7 @@ def create_setup_router(config_path: Path) -> APIRouter:
             )
 
         configuration = _existing_configuration(config_path)
+        env_values: dict[str, str] = {}
         agents = configuration.get("agents")
         if not isinstance(agents, dict):
             agents = {}
@@ -305,23 +482,57 @@ def create_setup_router(config_path: Path) -> APIRouter:
             }
         configuration["agents"] = agents
 
-        env_values: dict[str, str] = {}
-        if body.get("jira_enabled"):
-            if not body.get("jira_verified"):
-                raise HTTPException(
-                    status_code=400, detail="Prueba la conexión Jira antes de guardar."
+        if cli == "codex_cli":
+            codex_provider = body.get("codex_provider", "openai")
+            if codex_provider == "azure":
+                try:
+                    codex_settings = CodexCliSettings.from_configuration(
+                        {
+                            "provider": "azure",
+                            "base_url": body.get("codex_base_url"),
+                            "model": body.get("codex_model"),
+                        }
+                    )
+                except ValueError as error:
+                    raise HTTPException(status_code=400, detail=str(error)) from error
+                api_key = _required_secret(
+                    body.get("azure_openai_api_key")
+                    or _existing_env(config_path, "AZURE_OPENAI_API_KEY"),
+                    "azure_openai_api_key",
                 )
-            jira_url = _validate_base_url(body.get("jira_base_url"))
-            jira_token = _required_secret(
-                body.get("jira_token") or _existing_env(config_path, "JIRA_TOKEN"),
-                "jira_token",
-            )
-            project_key = _required_identifier(
-                body.get("jira_project_key"), "jira_project_key"
-            )
-            jql = body.get("jira_jql")
-            ready_label = body.get("jira_ready_label", "agent-ready")
-            interval = body.get("jira_poll_interval_seconds", 30)
+                configuration["codex_cli"] = {
+                    "provider": "azure",
+                    "base_url": codex_settings.base_url,
+                    "model": codex_settings.model,
+                }
+                env_values["AZURE_OPENAI_API_KEY"] = api_key
+            elif codex_provider == "openai":
+                configuration.pop("codex_cli", None)
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="El proveedor de Codex debe ser OpenAI o Azure OpenAI.",
+                )
+        else:
+            configuration.pop("codex_cli", None)
+
+        for enabled_key, verified_key, provider_name in (
+            ("jira_enabled", "jira_verified", "Jira"),
+            ("bitbucket_enabled", "bitbucket_verified", "Bitbucket"),
+            ("linear_enabled", "linear_verified", "Linear"),
+            ("github_enabled", "github_verified", "GitHub"),
+        ):
+            if body.get(enabled_key) and not body.get(verified_key):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Prueba la conexión {provider_name} antes de guardar.",
+                )
+        repository_name = None
+        if (
+            body.get("jira_enabled")
+            or body.get("linear_enabled")
+            or body.get("github_enabled")
+        ):
             repository_url = _validate_git_url(body.get("repository_url"))
             if not body.get("repository_verified"):
                 raise HTTPException(
@@ -338,6 +549,43 @@ def create_setup_router(config_path: Path) -> APIRouter:
             workspace_root = _required_text(
                 body.get("workspace_root"), "workspace_root"
             )
+            repositories = configuration.get("repositories")
+            current = (
+                repositories.get(repository_name, {})
+                if isinstance(repositories, dict)
+                else {}
+            )
+            configuration.update(
+                {
+                    "workspace_root": workspace_root,
+                    "repositories": {
+                        **(repositories if isinstance(repositories, dict) else {}),
+                        repository_name: {
+                            **(current if isinstance(current, dict) else {}),
+                            "local_path": repository_local_path,
+                            "url": repository_url,
+                            "base_branch": base_branch,
+                        },
+                    },
+                }
+            )
+
+        if body.get("jira_enabled"):
+            if not body.get("jira_verified"):
+                raise HTTPException(
+                    status_code=400, detail="Prueba la conexión Jira antes de guardar."
+                )
+            jira_url = _validate_base_url(body.get("jira_base_url"))
+            jira_token = _required_secret(
+                body.get("jira_token") or _existing_env(config_path, "JIRA_TOKEN"),
+                "jira_token",
+            )
+            project_key = _required_identifier(
+                body.get("jira_project_key"), "jira_project_key"
+            )
+            jql = body.get("jira_jql")
+            ready_label = body.get("jira_ready_label", "agent-ready")
+            interval = body.get("jira_poll_interval_seconds", 30)
             if (
                 not isinstance(jql, str)
                 or not jql.strip()
@@ -357,32 +605,8 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     status_code=400,
                     detail="El intervalo de consulta debe ser de al menos 5 segundos.",
                 )
-            repositories = configuration.get("repositories")
-            existing_repository = (
-                repositories.get(repository_name, {})
-                if isinstance(repositories, dict)
-                else {}
-            )
             configuration.update(
                 {
-                    "workspace_root": workspace_root,
-                    "repositories": {
-                        **(
-                            configuration.get("repositories", {})
-                            if isinstance(configuration.get("repositories"), dict)
-                            else {}
-                        ),
-                        repository_name: {
-                            **(
-                                existing_repository
-                                if isinstance(existing_repository, dict)
-                                else {}
-                            ),
-                            "local_path": repository_local_path,
-                            "url": repository_url,
-                            "base_branch": base_branch,
-                        },
-                    },
                     "jira_projects": {
                         **(
                             configuration.get("jira_projects", {})
@@ -454,10 +678,131 @@ def create_setup_router(config_path: Path) -> APIRouter:
         else:
             configuration.pop("bitbucket", None)
 
-        if "jira" not in configuration and "bitbucket" not in configuration:
+        if body.get("linear_enabled"):
+            if not body.get("linear_verified"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Prueba la conexión Linear antes de guardar.",
+                )
+            endpoint = _validate_http_endpoint(
+                body.get("linear_endpoint"), _DEFAULT_LINEAR_URL
+            )
+            token = _required_secret(
+                body.get("linear_token")
+                or _existing_env(config_path, "LINEAR_API_KEY"),
+                "linear_token",
+            )
+            auth_scheme = body.get("linear_auth_scheme", "api_key")
+            if auth_scheme not in {"api_key", "bearer"}:
+                raise HTTPException(status_code=400, detail="Auth Linear no válido.")
+            team_id = _required_identifier(body.get("linear_team_id"), "linear_team_id")
+            project_id = body.get("linear_project_id") or None
+            if project_id is not None:
+                project_id = _required_identifier(project_id, "linear_project_id")
+            ready_label = _required_text(
+                body.get("linear_ready_label"), "linear_ready_label"
+            )
+            interval = body.get("linear_poll_interval_seconds", 30)
+            if (
+                isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or interval < 5
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El intervalo Linear debe ser de al menos 5 segundos.",
+                )
+            bindings = (
+                configuration.get("linear", {}).get("repositories", [])
+                if isinstance(configuration.get("linear"), dict)
+                else []
+            )
+            if not isinstance(bindings, list):
+                bindings = []
+            bindings = [
+                binding
+                for binding in bindings
+                if not isinstance(binding, dict)
+                or (binding.get("team_id"), binding.get("project_id"))
+                != (team_id, project_id)
+            ]
+            bindings.append(
+                {
+                    "team_id": team_id,
+                    "project_id": project_id,
+                    "repository": repository_name,
+                }
+            )
+            configuration["linear"] = {
+                **(
+                    configuration.get("linear", {})
+                    if isinstance(configuration.get("linear"), dict)
+                    else {}
+                ),
+                "connection_id": body.get("linear_connection_id") or "linear-workspace",
+                "token_env": "LINEAR_API_KEY",
+                "endpoint": endpoint,
+                "auth_scheme": auth_scheme,
+                "team_id": team_id,
+                "project_id": project_id,
+                "ready_label": ready_label,
+                "poll_interval_seconds": interval,
+                "repositories": bindings,
+            }
+            env_values["LINEAR_API_KEY"] = token
+        else:
+            configuration.pop("linear", None)
+
+        if body.get("github_enabled"):
+            if not body.get("github_verified"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Prueba la conexión GitHub antes de guardar.",
+                )
+            api_url = _validate_base_url(body.get("github_api_url"))
+            owner = _required_identifier(body.get("github_owner"), "github_owner")
+            repository = _required_identifier(
+                body.get("github_repository"), "github_repository"
+            )
+            token = _required_secret(
+                body.get("github_token") or _existing_env(config_path, "GITHUB_TOKEN"),
+                "github_token",
+            )
+            interval = body.get("github_poll_interval_seconds", 60)
+            if (
+                isinstance(interval, bool)
+                or not isinstance(interval, int)
+                or interval < 5
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El intervalo GitHub debe ser de al menos 5 segundos.",
+                )
+            configuration["github"] = {
+                **(
+                    configuration.get("github", {})
+                    if isinstance(configuration.get("github"), dict)
+                    else {}
+                ),
+                "owner": owner,
+                "repository": repository,
+                "api_url": api_url,
+                "clone_url": repository_url,
+                "connection_id": f"{api_url.rstrip('/')}/{owner}/{repository}",
+                "token_env": "GITHUB_TOKEN",
+                "poll_interval_seconds": interval,
+                "cache_root": "workspaces/github-pr-review",
+            }
+            env_values["GITHUB_TOKEN"] = token
+        else:
+            configuration.pop("github", None)
+
+        if not any(
+            name in configuration for name in ("jira", "linear", "bitbucket", "github")
+        ):
             raise HTTPException(
                 status_code=400,
-                detail="Activa al menos un tablero o una integración de revisión disponible.",
+                detail="Activa al menos un tablero o una integración de revisión.",
             )
         if "workspace_root" not in configuration:
             configuration["workspace_root"] = _required_text(
@@ -478,7 +823,7 @@ def create_setup_router(config_path: Path) -> APIRouter:
                 git_token, "git_token"
             )
             repositories = configuration.get("repositories")
-            configured_repository_name = body.get("repository_name")
+            configured_repository_name = repository_name or body.get("repository_name")
             if (
                 isinstance(repositories, dict)
                 and isinstance(configured_repository_name, str)
@@ -578,6 +923,23 @@ def _validate_base_url(value: Any) -> str:
             detail="La URL debe ser HTTP(S), sin credenciales, query ni fragmento.",
         )
     return value.rstrip("/")
+
+
+def _validate_http_endpoint(value: Any, default: str) -> str:
+    endpoint = value if isinstance(value, str) and value.strip() else default
+    parsed = urlsplit(endpoint)
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise HTTPException(
+            status_code=400, detail="El endpoint debe ser una URL HTTP(S) válida."
+        )
+    return endpoint.rstrip("/") if endpoint.endswith("/") else endpoint
 
 
 def _validate_git_url(value: Any) -> str:

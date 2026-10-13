@@ -1,12 +1,11 @@
-"""Neutral credentials and askpass support for authenticated Git commands."""
+"""Neutral credentials and helpers for authenticated Git commands."""
 
 import os
 import re
 import shutil
-import stat
 import tempfile
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -60,14 +59,6 @@ def git_auth_environment(credentials: GitCredentialSource) -> Iterator[dict[str,
     if windows:
         helper_directory = Path(tempfile.mkdtemp(prefix="orchestrator-git-askpass-"))
         credential_helper = helper_directory / "credential_helper.vbs"
-        descriptor = None
-    else:
-        descriptor, filename = tempfile.mkstemp(
-            prefix="orchestrator-git-askpass-", suffix=".sh", text=True
-        )
-        askpass = Path(filename)
-        helper_directory = None
-        credential_helper = None
     try:
         if windows:
             # Git's credential protocol carries the request over stdin. This avoids
@@ -81,15 +72,6 @@ def git_auth_environment(credentials: GitCredentialSource) -> Iterator[dict[str,
                 encoding="utf-8",
                 newline="",
             )
-        else:
-            assert descriptor is not None
-            with os.fdopen(descriptor, "w", newline="\n") as handle:
-                handle.write("#!/bin/sh\n")
-                handle.write(
-                    'case "$1" in *Username*) printf "%s\\n" "$GIT_USERNAME" ;; '
-                    '*) printf "%s\\n" "$GIT_PASSWORD" ;; esac\n'
-                )
-            askpass.chmod(askpass.stat().st_mode | stat.S_IXUSR)
         environment = repository_command_environment()
         redactions.register_secret(credentials.username, purpose="Git authentication")
         redactions.register_secret(credentials.password, purpose="Git authentication")
@@ -100,33 +82,34 @@ def git_auth_environment(credentials: GitCredentialSource) -> Iterator[dict[str,
                 "GIT_PASSWORD": credentials.password,
             }
         )
+        # Git invokes credential helpers through its shell, so POSIX workers do
+        # not need an executable temporary file in a potentially noexec /tmp.
+        for name in tuple(environment):
+            if (
+                name == "GIT_ASKPASS"
+                or name in {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
+                or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_\d+", name)
+            ):
+                environment.pop(name)
         if windows:
-            # Environment config has higher priority than global/system Git config.
-            # An empty first helper resets configured helpers before ours is added.
             assert credential_helper is not None
-            for name in tuple(environment):
-                if (
-                    name == "GIT_ASKPASS"
-                    or name in {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
-                    or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_\d+", name)
-                ):
-                    environment.pop(name)
             command = f'!cscript.exe //nologo "{credential_helper.as_posix()}"'
-            environment.update(
-                {
-                    "GIT_CONFIG_COUNT": "2",
-                    "GIT_CONFIG_KEY_0": "credential.helper",
-                    "GIT_CONFIG_VALUE_0": "",
-                    "GIT_CONFIG_KEY_1": "credential.helper",
-                    "GIT_CONFIG_VALUE_1": command,
-                }
-            )
         else:
-            environment["GIT_ASKPASS"] = str(askpass)
+            command = (
+                "!f() { printf 'username=%s\\npassword=%s\\n\\n' "
+                '"$GIT_USERNAME" "$GIT_PASSWORD"; }; f'
+            )
+        # An empty helper resets configured helpers before ours is added.
+        environment.update(
+            {
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "credential.helper",
+                "GIT_CONFIG_VALUE_0": "",
+                "GIT_CONFIG_KEY_1": "credential.helper",
+                "GIT_CONFIG_VALUE_1": command,
+            }
+        )
         yield environment
     finally:
-        if helper_directory is not None:
+        if windows:
             shutil.rmtree(helper_directory, ignore_errors=True)
-        else:
-            with suppress(FileNotFoundError):
-                askpass.unlink()

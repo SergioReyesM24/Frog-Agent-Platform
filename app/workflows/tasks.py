@@ -74,7 +74,7 @@ class TaskReporter(Protocol):
 
 @dataclass(frozen=True)
 class TaskExecutionPlan:
-    workflow_route: WorkflowRoute
+    workflow_route: WorkflowRoute | None
     workflow: Workflow
     test_command: tuple[str, ...]
     branch_name: str | None = None
@@ -98,6 +98,8 @@ class TaskExecutionContext:
     reporting_failure_code: str = "REPORTING_FAILED"
     registry: RunRegistry | None = None
     cancellation: Any | None = None
+    execution_id: str | None = None
+    base_commit_sha: str | None = None
     runtime_factory: Callable[..., Any] = create_repository_runtime
     runner_factory: Callable[..., ProcessRunner] = ProcessRunner
 
@@ -185,10 +187,13 @@ def execute_task(
     if cancellation is not None:
         cancellation.check()
     _advance(registry, identity, "FETCHING_REPOSITORY")
+    prepare_options = {"branch_name": branch_name}
+    if context.base_commit_sha is not None:
+        prepare_options["base_commit_sha"] = context.base_commit_sha
     workspace, branch = git.prepare(
         key,
         progress if registry is not None else None,
-        branch_name=branch_name,
+        **prepare_options,
     )
     item.workspace = workspace
     item.branch = branch
@@ -424,6 +429,7 @@ def execute_task(
         ),
         repository_test_profile=test_profile,
         agent_planner=context.agent_planner,
+        execution_id=context.execution_id,
     )
 
     def before_bug_step(

@@ -42,6 +42,37 @@ query AgentReadyIssues($filter: IssueFilter!, $after: String) {
   }
 }
 """
+_ISSUE_LABELS_QUERY = """
+query AgentIssueLabels($id: String!) {
+  issue(id: $id) {
+    id
+    labels { nodes { id name } }
+  }
+}
+"""
+_FIND_LABEL_QUERY = """
+query AgentFindLabel($name: String!) {
+  issueLabels(filter: { name: { eq: $name } }) {
+    nodes { id name team { id } }
+  }
+}
+"""
+_CREATE_LABEL = """
+mutation AgentCreateLabel($input: IssueLabelCreateInput!) {
+  issueLabelCreate(input: $input) {
+    success
+    issueLabel { id name }
+  }
+}
+"""
+_UPDATE_ISSUE_LABELS = """
+mutation AgentUpdateIssueLabels($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) {
+    success
+    issue { id }
+  }
+}
+"""
 
 
 class LinearApiError(RuntimeError):
@@ -204,10 +235,94 @@ class LinearClient:
             if page.get("hasNextPage") is not True:
                 return issue_ids
             next_cursor = page.get("endCursor")
-            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
+            if (
+                not isinstance(next_cursor, str)
+                or not next_cursor
+                or next_cursor in seen
+            ):
                 raise LinearApiError("Linear returned invalid issue pagination")
             seen.add(next_cursor)
             cursor = next_cursor
+
+    def change_issue_label(
+        self, issue_id: str, team_id: str, expected: str, replacement: str
+    ) -> bool:
+        """Atomically replace an issue label, preserving every other label."""
+        if not issue_id or not team_id or not expected or not replacement:
+            raise ValueError("Linear label transitions require issue, team and labels")
+        if expected == replacement:
+            raise ValueError("Linear label transition labels must be different")
+
+        issue_data = self._graphql(_ISSUE_LABELS_QUERY, {"id": issue_id})
+        issue = issue_data.get("issue")
+        if not isinstance(issue, dict):
+            raise LinearApiError("Linear issue was not found for label transition")
+        labels = (issue.get("labels") or {}).get("nodes") or []
+        current = next(
+            (
+                row
+                for row in labels
+                if isinstance(row, dict) and row.get("name") == expected
+            ),
+            None,
+        )
+        if current is None:
+            return False
+        current_id = current.get("id")
+        if not isinstance(current_id, str) or not current_id:
+            raise LinearApiError("Linear issue returned a label without an ID")
+
+        replacement_id = self._label_id(team_id, replacement)
+        result = self._graphql(
+            _UPDATE_ISSUE_LABELS,
+            {
+                "id": issue_id,
+                "input": {
+                    "addedLabelIds": [replacement_id],
+                    "removedLabelIds": [current_id],
+                },
+            },
+        ).get("issueUpdate")
+        if not isinstance(result, dict) or result.get("success") is not True:
+            raise LinearApiError("Linear did not update the issue labels")
+        return True
+
+    def _label_id(self, team_id: str, name: str) -> str:
+        data = self._graphql(_FIND_LABEL_QUERY, {"name": name})
+        connection = data.get("issueLabels") or {}
+        rows = connection.get("nodes") or []
+        matching = [
+            row
+            for row in rows
+            if isinstance(row, dict) and row.get("name") == name
+        ]
+        label = next(
+            (
+                row
+                for row in matching
+                if isinstance(row.get("team"), dict)
+                and row["team"].get("id") == team_id
+            ),
+            None,
+        ) or next((row for row in matching if row.get("team") is None), None)
+        if label is not None:
+            label_id = label.get("id")
+            if isinstance(label_id, str) and label_id:
+                return label_id
+
+        created = self._graphql(
+            _CREATE_LABEL,
+            {"input": {"name": name, "teamId": team_id}},
+        ).get("issueLabelCreate")
+        if not isinstance(created, dict) or created.get("success") is not True:
+            raise LinearApiError(f"Linear did not create the '{name}' issue label")
+        issue_label = created.get("issueLabel")
+        label_id = issue_label.get("id") if isinstance(issue_label, dict) else None
+        if not isinstance(label_id, str) or not label_id:
+            raise LinearApiError(
+                "Linear created an issue label without returning its ID"
+            )
+        return label_id
 
     def create_comment(self, issue_id: str, body: str) -> LinearComment:
         if not issue_id or not isinstance(issue_id, str):

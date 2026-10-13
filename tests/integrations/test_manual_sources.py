@@ -1,8 +1,9 @@
 import os
 import sys
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from app.__main__ import load_env, main
+from app.runtime.agent_runner import LocalAgentRunner
 
 
 def test_environment_loader_accepts_adapter_names_and_keeps_existing_values(tmp_path):
@@ -31,7 +32,10 @@ def test_linear_dispatch_does_not_construct_jira_client(tmp_path):
         ),
         patch("app.__main__.load_env"),
         patch("app.__main__.open_run_store") as store,
-        patch("app.integrations.trackers.linear.composition.run_linear_issue", return_value=True) as execute,
+        patch(
+            "app.integrations.trackers.linear.composition.run_linear_issue",
+            return_value=True,
+        ) as execute,
         patch("app.__main__.JiraClient.from_environment") as jira,
     ):
         assert main() == 0
@@ -41,15 +45,18 @@ def test_linear_dispatch_does_not_construct_jira_client(tmp_path):
             config.resolve().parent,
             repository_name=None,
             store=store.return_value,
+            config_path=config,
+            agent_runner=ANY,
         )
+        assert isinstance(execute.call_args.kwargs["agent_runner"], LocalAgentRunner)
         jira.assert_not_called()
 
 
-def test_linear_polling_is_rejected_before_starting_server():
+def test_linear_source_can_start_the_configured_polling_server():
     with (
         patch.object(sys, "argv", ["app", "run", "--source", "linear"]),
         patch("app.__main__.load_env"),
         patch("app.__main__.run_server") as serve,
     ):
-        assert main() == 1
-        serve.assert_not_called()
+        assert main() == 0
+        serve.assert_called_once()

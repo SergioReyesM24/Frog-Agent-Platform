@@ -21,10 +21,7 @@ from app.runtime.redaction import RedactionRegistry
 
 class GitBoundaryTest(unittest.TestCase):
     def test_auth_helper_reads_credentials_from_environment_on_each_platform(self):
-        for platform, suffix, expected_prompt in (
-            ("nt", ".vbs", 'WScript.StdOut.WriteLine "username="'),
-            ("posix", ".sh", 'case "$1" in *Username*'),
-        ):
+        for platform in ("nt", "posix"):
             with (
                 self.subTest(platform=platform),
                 patch(
@@ -36,43 +33,49 @@ class GitBoundaryTest(unittest.TestCase):
                     if platform == "nt":
                         helper_command = environment["GIT_CONFIG_VALUE_1"]
                         helper = Path(helper_command.split('"')[1])
+                        source = helper.read_text(encoding="utf-8")
                         self.assertTrue(
                             helper_command.startswith("!cscript.exe //nologo")
                         )
-                        self.assertNotIn("GIT_ASKPASS", environment)
-                    else:
-                        helper = Path(environment["GIT_ASKPASS"])
-                    source = helper.read_text(encoding="utf-8")
-                    self.assertTrue(str(helper).endswith(suffix))
-                    self.assertIn(expected_prompt, source)
-                    self.assertNotIn(credentials.username, source)
-                    self.assertNotIn(credentials.password, source)
-                    if platform == "nt":
+                        self.assertIn('WScript.StdOut.WriteLine "username="', source)
                         self.assertIn('Environment("PROCESS")', source)
                         self.assertIn('"password="', source)
+                        self.assertNotIn(credentials.username, source)
+                        self.assertNotIn(credentials.password, source)
                         self.assertNotIn("cmd.exe", helper_command)
                         self.assertEqual(environment["GIT_CONFIG_COUNT"], "2")
+                        self.assertNotIn("GIT_ASKPASS", environment)
+                    else:
+                        self.assertNotIn("GIT_ASKPASS", environment)
+                        self.assertEqual(environment["GIT_CONFIG_COUNT"], "2")
+                        helper_command = environment["GIT_CONFIG_VALUE_1"]
+                        self.assertIn("$GIT_USERNAME", helper_command)
+                        self.assertIn("$GIT_PASSWORD", helper_command)
+                        self.assertNotIn(credentials.username, helper_command)
+                        self.assertNotIn(credentials.password, helper_command)
                     self.assertEqual(environment["GIT_USERNAME"], credentials.username)
                     self.assertEqual(environment["GIT_PASSWORD"], credentials.password)
-                self.assertFalse(helper.exists())
                 if platform == "nt":
+                    self.assertFalse(helper.exists())
                     self.assertFalse(helper.parent.exists())
 
     @unittest.skipUnless(os.name == "posix", "requires a POSIX shell")
-    def test_posix_askpass_prints_metacharacter_credentials_as_data(self):
+    def test_posix_credential_helper_returns_metacharacters_as_data(self):
         credentials = GitCredentials("git-user", "dummy& echo PWNED > marker |<>$()")
         with git_auth_environment(credentials) as environment:
-            helper = Path(environment["GIT_ASKPASS"])
-            result = subprocess.run(
-                ["/bin/sh", str(helper), "Password for repository"],
-                env=environment,
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(result.stdout, credentials.password + "\n")
-            self.assertFalse(helper.with_name("marker").exists())
-        self.assertFalse(helper.exists())
+            with tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    ["git", "credential", "fill"],
+                    cwd=directory,
+                    env=environment,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    input="protocol=https\nhost=example.test\n\n",
+                )
+                self.assertIn("username=git-user\n", result.stdout)
+                self.assertIn(f"password={credentials.password}\n", result.stdout)
+                self.assertFalse(Path(directory, "marker").exists())
 
     @unittest.skipUnless(os.name == "nt", "requires Windows Git and cscript.exe")
     def test_windows_credential_helper_treats_url_and_secrets_as_data(self):

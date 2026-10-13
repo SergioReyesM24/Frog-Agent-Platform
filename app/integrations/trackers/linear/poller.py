@@ -4,13 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from app.domain import RunIdentity
 from app.integrations.trackers.linear.client import LinearClient
+from app.integrations.trackers.linear.lifecycle import (
+    LinearIssueLabels,
+    LinearTrackerLifecycle,
+)
+from app.integrations.trackers.lifecycle import (
+    DEFAULT_READY_LABEL,
+    TrackerLifecycleService,
+)
 from app.storage.persistence import RunStore
 
 LOGGER = logging.getLogger(__name__)
+ProcessIssue = Callable[[str], Awaitable[bool | None]]
 
 
 class LinearPoller:
@@ -19,21 +30,24 @@ class LinearPoller:
         interval: int,
         client: LinearClient,
         team_id: str,
-        label: str,
+        labels: LinearIssueLabels,
         project_id: str | None,
         store: RunStore,
-        process,
-        on_stop=None,
+        process: ProcessIssue,
+        on_stop: Callable[[], None] | None = None,
     ) -> None:
         self.interval = interval
         self.client = client
         self.team_id = team_id
-        self.label = label
+        self.labels = labels
         self.project_id = project_id
         self.store = store
         self.process = process
         self.on_stop = on_stop
         self.connection_id = client.connection_id
+        self.lifecycle = TrackerLifecycleService(
+            LinearTrackerLifecycle(client, team_id, labels)
+        )
         self.running = False
         self.last_poll: str | None = None
         self.last_ready_issues: list[str] = []
@@ -46,38 +60,7 @@ class LinearPoller:
             while not self._stop.is_set():
                 self.last_poll = datetime.now(timezone.utc).isoformat()
                 try:
-                    issues = await asyncio.to_thread(
-                        self.client.ready_issue_ids,
-                        self.team_id,
-                        self.label,
-                        self.project_id,
-                    )
-                    self.last_ready_issues = issues
-                    processed = {
-                        row["external_id"]
-                        for row in self.store.list_poll_cursors(
-                            "linear_issue", connection_id=self.connection_id
-                        )
-                    }
-                    for issue_id in issues:
-                        if self._stop.is_set():
-                            break
-                        if issue_id in processed:
-                            continue
-                        self.current_issue = issue_id
-                        try:
-                            await self.process(issue_id)
-                        except Exception:
-                            LOGGER.exception("Could not process Linear issue %s", issue_id)
-                        finally:
-                            self.store.set_poll_cursor(
-                                "linear_issue",
-                                issue_id,
-                                True,
-                                "attempted",
-                                connection_id=self.connection_id,
-                            )
-                            self.current_issue = None
+                    await self._poll_once()
                 except Exception:
                     LOGGER.exception("Linear issue polling failed")
                 if not self._stop.is_set():
@@ -89,6 +72,54 @@ class LinearPoller:
             self.running = False
             self.client.close()
 
+    async def _poll_once(self) -> None:
+        issues = await asyncio.to_thread(
+            self.client.ready_issue_ids,
+            self.team_id,
+            self.labels.ready,
+            self.project_id,
+        )
+        self.last_ready_issues = issues
+        processed = {
+            row["external_id"]
+            for row in self.store.list_poll_cursors(
+                "linear_issue", connection_id=self.connection_id
+            )
+        }
+        for issue_id in issues:
+            if self._stop.is_set():
+                break
+            if issue_id in processed:
+                continue
+            self.current_issue = issue_id
+            try:
+                async def process_issue() -> bool | None:
+                    try:
+                        return await self.process(issue_id)
+                    except Exception:
+                        LOGGER.exception("Could not process Linear issue %s", issue_id)
+                        return False
+
+                execution = await self.lifecycle.run(
+                    RunIdentity("linear", self.connection_id, issue_id),
+                    process_issue,
+                    is_cancelled=self._stop.is_set,
+                )
+            except Exception:
+                LOGGER.exception("Could not claim Linear issue %s", issue_id)
+            else:
+                if execution.claimed:
+                    # Failed attempts stay visible for manual recovery, not replay.
+                    self.store.set_poll_cursor(
+                        "linear_issue",
+                        issue_id,
+                        True,
+                        "attempted",
+                        connection_id=self.connection_id,
+                    )
+            finally:
+                self.current_issue = None
+
     def stop(self) -> None:
         self._stop.set()
         if self.on_stop is not None:
@@ -99,7 +130,7 @@ def validate_poll_config(settings: Any) -> tuple[str, str, str | None, int]:
     if not isinstance(settings, dict):
         raise TypeError("linear must be an object")
     team_id = settings.get("team_id")
-    label = settings.get("ready_label", "agent-ready")
+    label = settings.get("ready_label", DEFAULT_READY_LABEL)
     project_id = settings.get("project_id")
     interval = settings.get("poll_interval_seconds", 30)
     if not isinstance(team_id, str) or not team_id.strip():

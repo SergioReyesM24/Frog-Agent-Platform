@@ -1,0 +1,50 @@
+# Keep the Node toolchain isolated from the pinned Python application base.
+ARG NODE_BASE_IMAGE=node:20-bookworm-slim
+FROM ${NODE_BASE_IMAGE} AS node
+
+FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1 AS runner
+
+ARG CODEX_CLI_VERSION=0.162.1
+# 2.1.198 raised Claude Code's Node requirement to >=22; 2.1.197 is the
+# latest published version verified to support Node 20.
+ARG CLAUDE_CODE_VERSION=2.1.197
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/runner \
+    CODEX_HOME=/home/runner/.codex \
+    DISABLE_AUTOUPDATER=1 \
+    PATH="/opt/runner-venv/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin"
+
+COPY --from=node /usr/local/ /usr/local/
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 runner \
+    && useradd --uid 10001 --gid runner --create-home --home-dir /home/runner \
+        --shell /usr/sbin/nologin runner \
+    && mkdir -p /opt/frog-agent /workspace /home/runner/.codex /home/runner/.claude \
+    && chown runner:runner /home/runner /home/runner/.codex \
+        /home/runner/.claude /workspace
+
+COPY requirements.txt /opt/runner-requirements.txt
+COPY requirements-docker.lock /opt/runner-constraints.txt
+RUN python -m venv /opt/runner-venv \
+    && /opt/runner-venv/bin/python -m pip --disable-pip-version-check \
+        install --no-cache-dir -c /opt/runner-constraints.txt -r /opt/runner-requirements.txt \
+    && npm install --global --no-audit --no-fund \
+        "@openai/codex@${CODEX_CLI_VERSION}" \
+        "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && codex --version \
+    && claude --version
+
+WORKDIR /opt/frog-agent
+COPY app ./app
+COPY workflows ./workflows
+COPY prompts ./prompts
+COPY config.example.json ./config.example.json
+
+USER runner:runner
+
+ENTRYPOINT ["python", "-m", "app.runner"]

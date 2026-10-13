@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
-import threading
 from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,14 +24,15 @@ class GitHubWorkspace:
         repository: str,
         connection_id: str,
         credentials: GitCredentialSource | None = None,
-        cancel_event: threading.Event | None = None,
     ) -> None:
         parsed = urlsplit(clone_url)
-        if parsed.scheme not in {"https", "http", "ssh"} or not parsed.netloc:
-            raise ValueError("GitHub clone_url must be an HTTP(S) or SSH URL")
-        if parsed.username or parsed.password or not all(
-            value and value not in {".", "..", "/", "\\"}
-            for value in (owner, repository)
+        if parsed.scheme not in {"https", "ssh"} or not parsed.netloc:
+            raise ValueError("GitHub clone_url must be an HTTPS or SSH URL")
+        if (
+            parsed.username
+            or parsed.password
+            or not _valid_path_segment(owner)
+            or not _valid_path_segment(repository)
         ):
             raise ValueError("Invalid GitHub repository configuration")
         self.cache_root = connection_root(cache_root, "github_pr", connection_id)
@@ -39,7 +40,6 @@ class GitHubWorkspace:
         self.owner = owner
         self.repository = repository
         self.credentials = credentials
-        self.cancel_event = cancel_event
         self.mirror = self.cache_root / "mirrors" / owner / f"{repository}.git"
         self.worktree_root = self.cache_root / "worktrees" / owner / repository
 
@@ -47,7 +47,9 @@ class GitHubWorkspace:
         if not number.isdecimal() or int(number) < 1:
             raise ValueError("GitHub pull request number must be positive")
         for value in (base_sha, head_sha):
-            if len(value) != 40 or any(char not in "0123456789abcdef" for char in value):
+            if len(value) != 40 or any(
+                char not in "0123456789abcdef" for char in value
+            ):
                 raise ValueError("GitHub pull request revisions must be SHA-1 hashes")
         self.cache_root.mkdir(parents=True, exist_ok=True)
         if not self.mirror.exists():
@@ -70,7 +72,6 @@ class GitHubWorkspace:
             "origin",
             f"+refs/pull/{number}/head:refs/codex/pull-requests/{number}/head",
         )
-        self._git(self.mirror, "fetch", "origin", base_sha)
         workspace = self.worktree_root / number
         self.remove(number)
         workspace.parent.mkdir(parents=True, exist_ok=True)
@@ -79,11 +80,18 @@ class GitHubWorkspace:
 
     def remove(self, number: str) -> None:
         workspace = self.worktree_root / number
-        resolved = workspace.resolve() if workspace.exists() else workspace.resolve()
+        resolved = workspace.resolve()
         if resolved != self.cache_root and self.cache_root not in resolved.parents:
             raise RuntimeError("Refusing to remove a GitHub worktree outside its cache")
         if self.mirror.exists() and workspace.exists():
-            self._git(self.mirror, "worktree", "remove", "--force", str(workspace), check=False)
+            self._git(
+                self.mirror,
+                "worktree",
+                "remove",
+                "--force",
+                str(workspace),
+                check=False,
+            )
             self._git(self.mirror, "worktree", "prune", check=False)
         if workspace.exists():
             if workspace.is_symlink():
@@ -121,3 +129,9 @@ class GitHubWorkspace:
                 )
             )
         return result.stdout
+
+
+def _valid_path_segment(value: str) -> bool:
+    return (
+        value not in {".", ".."} and re.fullmatch(r"[A-Za-z0-9_.-]+", value) is not None
+    )

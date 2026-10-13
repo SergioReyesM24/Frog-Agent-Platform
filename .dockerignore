@@ -1,5 +1,6 @@
 **
 !Dockerfile
+!Dockerfile.runner
 !.dockerignore
 !requirements.txt
 !requirements-docker.lock

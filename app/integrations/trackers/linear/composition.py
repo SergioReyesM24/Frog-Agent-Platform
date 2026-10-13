@@ -29,6 +29,11 @@ from app.repositories.namespace import scope_git_workspace
 from app.repositories.retention import WorkspaceRetention, WorkspaceRetentionPolicy
 from app.run_registry import RunRegistry
 from app.runtime.async_bridge import run_coroutine_sync
+from app.runtime.agent_runner import (
+    AgentRunner,
+    prepare_agent_execution,
+    run_persisted_execution,
+)
 from app.runtime.redaction import redactions
 from app.storage.persistence import RunStore, open_run_store
 from app.testing.configuration import create_repository_test_profile
@@ -52,6 +57,8 @@ def run_linear_issue(
     repository_name: str | None = None,
     registry: RunRegistry | None = None,
     store: RunStore | None = None,
+    config_path: Path | None = None,
+    agent_runner: AgentRunner | None = None,
 ) -> bool:
     """Fetch, map, execute, and report one Linear issue.
 
@@ -141,9 +148,11 @@ def run_linear_issue(
             resume_backends=resume_backends,
             resume_environment_factory=resume_environment_factory,
         )
-        git, retained_branch = retention.bind_registered_workspace(
-            git, item.external_id, None
-        )
+        retained_branch = None
+        if agent_runner is None:
+            git, retained_branch = retention.bind_registered_workspace(
+                git, item.external_id, None
+            )
         item.branch = retained_branch or generated_branch
         item.workspace = git.workspace_root / item.external_id
         plan = TaskExecutionPlan(
@@ -160,39 +169,69 @@ def run_linear_issue(
         _collect_linear_evidence(
             item, binding, config, registry, project_id=resolved_issue.project_id
         )
-        default_agents = {
-            step.agent: {"backend": "codex_cli"}
-            for step in workflow.steps
-            if isinstance(step, AgentStep)
-        }
-        if item.kind is WorkKind.BUG:
-            default_agents["reviewer"] = {"backend": "codex_cli"}
-        context = TaskExecutionContext(
-            configuration=config,
+        if agent_runner is None:
+            default_agents = {
+                step.agent: {"backend": "codex_cli"}
+                for step in workflow.steps
+                if isinstance(step, AgentStep)
+            }
+            if item.kind is WorkKind.BUG:
+                default_agents["reviewer"] = {"backend": "codex_cli"}
+            context = TaskExecutionContext(
+                configuration=config,
+                config_root=config_root,
+                store=run_store,
+                retention=retention,
+                reporter=LinearTaskReporter(client),
+                # Linear BUG workflows use the same provider-neutral role policy
+                # as Jira; ordinary work uses WorkflowEngine's generic planner.
+                agent_planner=configured_agent_planner(
+                    _linear_bug_agent_plan
+                    if item.kind is WorkKind.BUG
+                    else generic_agent_plan,
+                    config,
+                ),
+                agents_factory=lambda runner, configuration: create_configured_agents(
+                    runner,
+                    configuration,
+                    default_agents,
+                ),
+                agent_failure_classifier=_agent_failure,
+                test_profile_factory=create_repository_test_profile,
+                runtime_environment=runtime_environment,
+                reporting_failure_code="LINEAR_FAILED",
+                registry=registry,
+            )
+            return execute_task(item, plan, git, context)
+        if config_path is None:
+            raise ValueError("AgentRunner requires the application's config path")
+        execution, local = prepare_agent_execution(
+            item,
+            plan,
+            git,
+            config,
+            config_path=config_path,
             config_root=config_root,
             store=run_store,
-            retention=retention,
-            reporter=LinearTaskReporter(client),
-            # Linear BUG workflows use the same provider-neutral role policy
-            # as Jira; ordinary work uses WorkflowEngine's generic planner.
-            agent_planner=configured_agent_planner(
-                _linear_bug_agent_plan
-                if item.kind is WorkKind.BUG
-                else generic_agent_plan,
-                config,
-            ),
-            agents_factory=lambda runner, configuration: create_configured_agents(
-                runner,
-                configuration,
-                default_agents,
-            ),
-            agent_failure_classifier=_agent_failure,
-            test_profile_factory=create_repository_test_profile,
-            runtime_environment=runtime_environment,
-            reporting_failure_code="LINEAR_FAILED",
-            registry=registry,
         )
-        return execute_task(item, plan, git, context)
+        try:
+            return run_persisted_execution(
+                agent_runner, execution, local, run_store, registry=registry
+            )
+        except Exception:
+            if registry is not None:
+                identity = RunIdentity(item.source, item.connection_id, item.external_id)
+                snapshot = registry.get(identity)
+                if snapshot is not None and snapshot["status"] == "RUNNING":
+                    if snapshot["current_agent"] is not None:
+                        registry.update(
+                            identity,
+                            snapshot["phase"],
+                            current_agent=None,
+                        )
+                    registry.event(identity, "Failed: LINEAR_FAILED")
+                    registry.finish(identity, "FAILED", "LINEAR_FAILED")
+            raise
 
 
 def _agent_failure(backend: str | None) -> tuple[str, str]:

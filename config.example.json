@@ -14,6 +14,13 @@
       "backend": "codex_cli"
     }
   },
+  // Para Azure OpenAI, selecciona Azure OpenAI en el asistente. La clave se
+  // guarda como AZURE_OPENAI_API_KEY en .env, nunca en este archivo.
+  // "codex_cli": {
+  //   "provider": "azure",
+  //   "base_url": "https://recurso.openai.azure.com/openai/v1",
+  //   "model": "nombre-del-deployment"
+  // },
   // Workflow predeterminado y workflow para revisiones de PR.
   // Las rutas Jira pueden sobrescribir su rama base; las demás usan jira.base_branch.
   "routing": {
@@ -35,6 +42,15 @@
     }
   },
   "database_path": "data/orchestrator.db",
+  // Backend que lanza los procesos de agentes. Actualmente solo existe local.
+  "execution": {
+    "backend": "local"
+  },
+  // Backend del workflow completo; docker ejecuta app.runner en Linux.
+  // Construye la imagen con: docker build -f Dockerfile.runner -t frog-agent-runner:latest .
+  "agent_runner": {
+    "backend": "local"
+  },
   // Listener port; ORCHESTRATOR_PORT overrides this value.
   "server": {
     "port": 8000
@@ -61,6 +77,30 @@
     "poll_interval_seconds": 60,
     "cache_root": "workspaces/bitbucket-pr-review"
   },
+  // Descomenta para consultar issues Linear con esta etiqueta. El team ID y
+  // el binding de repositorio se configuran desde el asistente.
+  // "linear": {
+  //   "connection_id": "mi-workspace",
+  //   "token_env": "LINEAR_API_KEY",
+  //   "endpoint": "https://api.linear.app/graphql",
+  //   "auth_scheme": "api_key",
+  //   "team_id": "TEAM_UUID",
+  //   "ready_label": "agent-ready",
+  //   "processing_label": "agent-processing",
+  //   "done_label": "agent-done",
+  //   "failed_label": "agent-failed",
+  //   "cancelled_label": "agent-cancelled",
+  //   "poll_interval_seconds": 30
+  // },
+  // Descomenta para revisar PRs con solicitud de revisión en un repo GitHub.
+  // El asistente guarda owner, repository, clone_url y token_env.
+  // "github": {
+  //   "owner": "organizacion",
+  //   "repository": "repositorio",
+  //   "api_url": "https://api.github.com",
+  //   "token_env": "GITHUB_TOKEN",
+  //   "poll_interval_seconds": 60
+  // },
   // Comando de pruebas dentro del worktree. Separa el ejecutable y sus argumentos.
   "test_command": ["python", "-m", "pytest"],
   // Mantiene el setup Python local actual. Consulta docs/docker-repositories.md

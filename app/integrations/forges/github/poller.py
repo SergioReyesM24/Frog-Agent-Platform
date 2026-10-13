@@ -5,18 +5,32 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 from app.integrations.forges.github.review import GitHubReviewProvider
-from app.reviews.contracts import ReviewIntent, generated_marker
+from app.reviews.contracts import (
+    PullRequestIdentity,
+    ReviewIntent,
+    ReviewSnapshot,
+    generated_marker,
+)
 from app.storage.persistence import RunStore
 
 LOGGER = logging.getLogger(__name__)
 _CURSOR_SOURCE = "github_pr_poll"
+ProcessReview = Callable[[ReviewSnapshot], Awaitable[None]]
 
 
 class GitHubPoller:
-    def __init__(self, interval, provider, store, process, on_stop=None) -> None:
+    def __init__(
+        self,
+        interval: int,
+        provider: GitHubReviewProvider,
+        store: RunStore,
+        process: ProcessReview,
+        on_stop: Callable[[], None] | None = None,
+    ) -> None:
         self.interval = interval
         self.provider: GitHubReviewProvider = provider
         self.store: RunStore = store
@@ -72,9 +86,7 @@ class GitHubPoller:
             _CURSOR_SOURCE, identity, connection_id=self.connection_id
         )
         try:
-            base_sha, head_sha = await asyncio.to_thread(
-                self.provider.pull_request_revisions, number
-            )
+            await asyncio.to_thread(self.provider.pull_request_revisions, number)
         except RuntimeError as error:
             if "not open" in str(error).lower():
                 self.store.delete_poll_cursor(
@@ -88,6 +100,12 @@ class GitHubPoller:
             _identity(self.provider, number),
             intent=ReviewIntent.INITIAL,
         )
+        if snapshot.state.casefold() != "open":
+            self.store.delete_poll_cursor(
+                _CURSOR_SOURCE, identity, connection_id=self.connection_id
+            )
+            return
+        base_sha, head_sha = snapshot.base_sha, snapshot.head_sha
         comments = [
             comment
             for comment in snapshot.comments
@@ -96,7 +114,12 @@ class GitHubPoller:
             and int(comment.id) > int(previous["comment_id"])
         ]
         initial = cursor is None or not bool(cursor["initialized"])
-        changed = initial or previous["head_sha"] != head_sha or bool(comments)
+        changed = (
+            initial
+            or previous["base_sha"] != base_sha
+            or previous["head_sha"] != head_sha
+            or bool(comments)
+        )
         if changed:
             intent = (
                 ReviewIntent.INITIAL
@@ -111,10 +134,13 @@ class GitHubPoller:
                 intent=intent,
                 new_comment_ids=tuple(comment.id for comment in comments),
             )
-            await self.process(snapshot, initial, comments)
+            await self.process(snapshot)
         latest_comment = max(
-            (int(comment.id) for comment in snapshot.comments
-             if comment.id.isdecimal() and generated_marker(comment.body) is None),
+            (
+                int(comment.id)
+                for comment in snapshot.comments
+                if comment.id.isdecimal() and generated_marker(comment.body) is None
+            ),
             default=int(previous["comment_id"]),
         )
         self.store.set_poll_cursor(
@@ -122,7 +148,11 @@ class GitHubPoller:
             identity,
             True,
             json.dumps(
-                {"base_sha": base_sha, "head_sha": head_sha, "comment_id": str(latest_comment)},
+                {
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "comment_id": str(latest_comment),
+                },
                 separators=(",", ":"),
             ),
             connection_id=self.connection_id,
@@ -135,8 +165,6 @@ class GitHubPoller:
 
 
 def _identity(provider: GitHubReviewProvider, number: str):
-    from app.reviews.contracts import PullRequestIdentity
-
     return PullRequestIdentity(
         source="github_pr",
         connection_id=provider.connection_id,
@@ -156,7 +184,13 @@ def _read_cursor(value: str | None) -> dict[str, str]:
         return {"base_sha": "", "head_sha": "", "comment_id": "0"}
     comment_id = decoded.get("comment_id", "0")
     return {
-        "base_sha": decoded.get("base_sha", "") if isinstance(decoded.get("base_sha"), str) else "",
-        "head_sha": decoded.get("head_sha", "") if isinstance(decoded.get("head_sha"), str) else "",
-        "comment_id": comment_id if isinstance(comment_id, str) and comment_id.isdecimal() else "0",
+        "base_sha": decoded.get("base_sha", "")
+        if isinstance(decoded.get("base_sha"), str)
+        else "",
+        "head_sha": decoded.get("head_sha", "")
+        if isinstance(decoded.get("head_sha"), str)
+        else "",
+        "comment_id": comment_id
+        if isinstance(comment_id, str) and comment_id.isdecimal()
+        else "0",
     }

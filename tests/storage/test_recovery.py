@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from app.domain import WorkItem
+from app.domain import RunIdentity, WorkItem
 from app.storage.persistence import RunStore
 from app.storage.recovery import detect_interrupted_runs
 
@@ -94,3 +94,25 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(all(run["status"] == "INTERRUPTED" for run in snapshots))
         self.assertEqual(reopened.get_run(completed_id)["status"], "SUCCESS")
         self.assertEqual(reopened.incomplete_runs(), [])
+
+    def test_queued_and_running_task_executions_are_interrupted_on_restart(self):
+        store = RunStore(self.db_path)
+        identity = RunIdentity("jira", "default", "ABC-1")
+        store.create_task_execution(
+            "queued-execution", identity, 1, "a" * 40, {"attempt": 1}
+        )
+        store.create_task_execution(
+            "running-execution", identity, 2, "a" * 40, {"attempt": 2}
+        )
+        store.update_task_execution("running-execution", "RUNNING")
+        del store
+
+        reopened = RunStore(self.db_path)
+        self.assertEqual(detect_interrupted_runs(reopened), [])
+
+        queued = reopened.get_task_execution("queued-execution")
+        running = reopened.get_task_execution("running-execution")
+        self.assertEqual(queued["status"], "INTERRUPTED")
+        self.assertEqual(running["status"], "INTERRUPTED")
+        self.assertIsNotNone(queued["finished_at"])
+        self.assertIsNotNone(running["finished_at"])

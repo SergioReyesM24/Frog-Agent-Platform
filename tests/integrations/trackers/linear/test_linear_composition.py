@@ -146,7 +146,8 @@ class LinearGithubRepositoryFlowTest(unittest.TestCase):
 
             with (
                 patch(
-                    "app.integrations.trackers.linear.composition.LinearClient", side_effect=client_factory
+                    "app.integrations.trackers.linear.composition.LinearClient",
+                    side_effect=client_factory,
                 ),
                 patch(
                     "app.integrations.trackers.linear.composition.create_configured_agents",

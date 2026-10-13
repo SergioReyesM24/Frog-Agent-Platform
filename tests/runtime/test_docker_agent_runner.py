@@ -1,0 +1,356 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.domain import WorkItem, WorkKind
+from app.repositories.git.workspace import GitWorkspace
+from app.run_registry import RunIdentity, RunRegistry
+from app.runtime.agent_runner import (
+    AgentExecutionSpec,
+    DockerAgentRunnerRequest,
+    LocalRunnerContext,
+    WorkItemInput,
+    _workflow_version,
+)
+from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
+from app.runtime.process_runner import ProcessResult, RunCancelled
+from app.storage.persistence import RunStore
+from app.workflows.models import AgentStep, Workflow
+
+
+class _RecordingDockerRunner:
+    def __init__(self, *, result=None, error=None):
+        self.requests = []
+        self.result = result or ProcessResult(0, "", "", 0.01)
+        self.error = error
+
+    async def run(self, request):
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        if "--cidfile" in request.args:
+            cidfile = Path(request.args[request.args.index("--cidfile") + 1])
+            cidfile.write_text("a" * 64, encoding="ascii")
+        if request.stdin is not None:
+            request_data = DockerAgentRunnerRequest.model_validate_json(request.stdin)
+            token = next(
+                argument.removeprefix("--event-token=")
+                for argument in request.args
+                if argument.startswith("--event-token=")
+            )
+            update = {
+                "operation": "update",
+                "identity": {
+                    "source": request_data.execution.work_item.source,
+                    "connection_id": request_data.execution.work_item.connection_id,
+                    "external_id": request_data.execution.work_item.external_id,
+                },
+                "phase": "RUNNING_AGENT",
+                "fields": {
+                    "current_agent": "synthetic",
+                    "workspace": "/workspace/worktrees/TASK-1",
+                },
+            }
+            request.on_output(
+                "stdout",
+                "\x1eFROG_AGENT_RUNNER:" + token + ":" + json.dumps(update) + "\n",
+            )
+        return self.result
+
+
+class DockerAgentRunnerTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.data = self.root / "data"
+        self.data.mkdir()
+        self.database = self.data / "orchestrator.db"
+        store = RunStore(self.database)
+        store.close()
+        self.secret = "linear-test-secret-should-not-cross-input"
+        self.environment = {"LINEAR_TEST_TOKEN": self.secret}
+        self.repository_url = "https://example.invalid/group/repository.git"
+        self.configuration = {
+            "database_path": str(self.database),
+            "workspace_root": str(self.root / "private-host-workspaces"),
+            "routing": {"default": str(self.root / "private-host-workflow.yaml")},
+            "repositories": {
+                "backend": {
+                    "url": self.repository_url,
+                    "path": str(self.root / "private-host-repository"),
+                    "credentials": None,
+                    "test_command": ["python", "-m", "pytest"],
+                }
+            },
+            "agents": {"implementer": {"backend": "synthetic"}},
+            "cli_backends": {
+                "synthetic": {
+                    "argv": ["python", "-c", "print('Commit summary: tested')"],
+                    "credential_environment": [],
+                }
+            },
+            "linear": {
+                "connection_id": "linear-test",
+                "token_env": "LINEAR_TEST_TOKEN",
+                "endpoint": "https://linear.invalid/graphql",
+                "auth_scheme": "api_key",
+                "repositories": [{"local_path": str(self.root)}],
+            },
+            "repository_runtime": {"mode": "docker", "image": "user-test-image"},
+        }
+        workflow = Workflow(
+            name="docker-portability",
+            steps=[AgentStep(id="implement", type="agent", agent="implementer")],
+        )
+        item = WorkItem(
+            source="linear",
+            connection_id="linear-test",
+            external_id="TASK-1",
+            type="Task",
+            state="started",
+            title="Write a marker",
+            description="Create a portable workspace",
+            repository="backend",
+            branch="agent/TASK-1",
+            workspace=self.root / "private-host-workspaces" / "TASK-1",
+            kind=WorkKind.CHANGE,
+            source_metadata={"linear": {"issue_id": "linear-uuid"}},
+        )
+        self.execution = AgentExecutionSpec(
+            execution_id="execution-docker-test",
+            attempt=1,
+            repository="backend",
+            repository_url=self.repository_url,
+            base_branch="main",
+            base_commit_sha="a" * 40,
+            work_item=WorkItemInput.from_work_item(item),
+            workflow_id=workflow.name,
+            workflow_version=_workflow_version(workflow),
+            workflow=workflow,
+            test_command=["python", "-c", "pass"],
+            agent_provider={"implementer": "synthetic"},
+        )
+        git = GitWorkspace(
+            self.root / "private-host-repository",
+            "main",
+            self.root / "private-host-workspaces",
+            self.repository_url,
+        )
+        self.local = LocalRunnerContext.from_task(
+            git,
+            "backend",
+            self.configuration,
+            "linear",
+            self.root / "private-host-config.json",
+            self.root,
+        )
+
+    def _runner(self, process_runner):
+        return DockerAgentRunner(
+            self.configuration,
+            self.root,
+            settings=DockerRunnerSettings(
+                image="frog-agent-runner:test",
+                environment=[],
+                ticket_environment=[],
+            ),
+            process_runner=process_runner,
+            environment=self.environment,
+        )
+
+    def test_sends_filtered_context_and_imports_only_credential_references(self):
+        process_runner = _RecordingDockerRunner()
+        cleanup_runner = _RecordingDockerRunner(
+            result=ProcessResult(1, "", "not found", 0.01)
+        )
+        registry = RunRegistry()
+        identity = RunIdentity("linear", "linear-test", "TASK-1")
+        registry.start(identity)
+        runner = self._runner(process_runner)
+
+        with (
+            patch("app.runtime.docker_runner.ProcessRunner", return_value=cleanup_runner),
+            patch(
+                "app.runtime.docker_runner.secrets.token_urlsafe",
+                return_value="-event-token",
+            ),
+        ):
+            self.assertTrue(runner.run(self.execution, self.local, registry=registry))
+
+        request = process_runner.requests[0]
+        self.assertEqual(runner.runtime_backend, "docker")
+        self.assertEqual(runner.runtime_id, "a" * 64)
+        docker_request = DockerAgentRunnerRequest.model_validate_json(request.stdin)
+        encoded_input = request.stdin
+        self.assertNotIn(str(self.root), encoded_input)
+        self.assertNotIn(self.secret, encoded_input)
+        self.assertNotIn(self.secret, " ".join(request.args))
+        self.assertIn("--event-token=-event-token", request.args)
+        self.assertEqual(request.env["LINEAR_TEST_TOKEN"], self.secret)
+        self.assertEqual(docker_request.docker.credential_environment, ["LINEAR_TEST_TOKEN"])
+        self.assertEqual(
+            docker_request.docker.configuration["database_path"],
+            "/frog-data/orchestrator.db",
+        )
+        self.assertEqual(
+            docker_request.docker.configuration["repository_runtime"], {"mode": "local"}
+        )
+        self.assertEqual(
+            set(docker_request.docker.configuration["repositories"]["backend"]),
+            {"credentials", "test_command"},
+        )
+        self.assertIsNone(registry.get(identity)["workspace"])
+        self.assertEqual(cleanup_runner.requests[0].args[:2], ["rm", "--force"])
+        mount_index = request.args.index("--mount")
+        self.assertIn(str(self.data), request.args[mount_index + 1])
+        self.assertEqual(request.args[request.args.index("--env") + 1], "PYTHONDONTWRITEBYTECODE=1")
+        self.assertIn("LINEAR_TEST_TOKEN", request.args)
+        self.assertIn("--read-only", request.args)
+        self.assertEqual(request.args.count("--tmpfs"), 3)
+        self.assertIn(
+            "/workspace:rw,nosuid,nodev,exec,size=8g,uid=10001,gid=10001",
+            request.args,
+        )
+        self.assertIn("host.docker.internal:host-gateway", request.args)
+        self.assertNotIn("--volume", request.args)
+
+    def test_persists_docker_backend_and_container_id_on_execution(self):
+        process_runner = _RecordingDockerRunner()
+        cleanup_runner = _RecordingDockerRunner(
+            result=ProcessResult(1, "", "not found", 0.01)
+        )
+        store = RunStore(self.root / "persisted-execution.db")
+        self.addCleanup(store.close)
+        runner = self._runner(process_runner)
+
+        with patch("app.runtime.docker_runner.ProcessRunner", return_value=cleanup_runner):
+            from app.runtime.agent_runner import run_persisted_execution
+
+            self.assertTrue(
+                run_persisted_execution(runner, self.execution, self.local, store)
+            )
+
+        persisted = store.get_task_execution(self.execution.execution_id)
+        self.assertEqual(persisted["status"], "SUCCESS")
+        self.assertEqual(persisted["runtime_backend"], "docker")
+        self.assertEqual(persisted["runtime_id"], "a" * 64)
+
+    def test_local_repository_is_rejected_before_any_container_or_database_record(self):
+        local_execution = self.execution.model_copy(update={"repository_url": None})
+        store = RunStore(self.root / "validation.db")
+        self.addCleanup(store.close)
+        runner = self._runner(_RecordingDockerRunner())
+
+        with self.assertRaisesRegex(ValueError, "Repository is local-only.*remote clone URL"):
+            from app.runtime.agent_runner import run_persisted_execution
+
+            run_persisted_execution(runner, local_execution, self.local, store)
+
+        self.assertIsNone(store.get_task_execution(local_execution.execution_id))
+
+    def test_retained_workspace_followup_is_rejected_by_preflight(self):
+        followup = self.execution.model_copy(
+            update={
+                "followup_workspace": {
+                    "base_branch": "main",
+                    "branch": "agent/TASK-1",
+                    "repository": "backend",
+                }
+            }
+        )
+        runner = self._runner(_RecordingDockerRunner())
+
+        with self.assertRaisesRegex(ValueError, "cannot use a workspace retained"):
+            runner.validate(followup, self.local)
+
+    def test_ssh_repository_requires_explicitly_supported_git_authentication(self):
+        runner = self._runner(_RecordingDockerRunner())
+
+        for repository_url in (
+            "ssh://git@example.invalid/group/repository.git",
+            "git@example.invalid:group/repository.git",
+        ):
+            with self.subTest(repository_url=repository_url):
+                ssh_execution = self.execution.model_copy(
+                    update={"repository_url": repository_url}
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "does not forward SSH agents or keys"
+                ):
+                    runner.validate(ssh_execution, self.local)
+
+    def test_database_url_query_credentials_must_use_environment_reference(self):
+        configuration = {
+            **self.configuration,
+            "database_url": "postgresql://database.invalid/frog?access_token=secret",
+        }
+
+        with self.assertRaisesRegex(ValueError, "credentials must use database_url_env"):
+            DockerAgentRunner(
+                configuration,
+                self.root,
+                environment=self.environment,
+            )
+
+    def test_cancellation_force_removes_container_and_finishes_registry(self):
+        process_runner = _RecordingDockerRunner(error=RunCancelled("cancelled"))
+        cleanup_runner = _RecordingDockerRunner(
+            result=ProcessResult(0, "", "", 0.01)
+        )
+        registry = RunRegistry()
+        identity = RunIdentity("linear", "linear-test", "TASK-1")
+        registry.start(identity)
+        runner = self._runner(process_runner)
+
+        with patch("app.runtime.docker_runner.ProcessRunner", return_value=cleanup_runner):
+            self.assertFalse(runner.run(self.execution, self.local, registry=registry))
+
+        self.assertEqual(cleanup_runner.requests[0].args[:2], ["rm", "--force"])
+        self.assertEqual(registry.get(identity)["status"], "CANCELLED")
+
+    def test_azure_codex_key_is_injected_by_name_and_config_is_serializable(self):
+        secret = "azure-key-not-in-runner-input"
+        configuration = {
+            **self.configuration,
+            "codex_cli": {
+                "provider": "azure",
+                "base_url": "https://resource.openai.azure.com/openai/v1",
+                "model": "deployment-name",
+            },
+        }
+        execution = self.execution.model_copy(
+            update={"agent_provider": {"implementer": "codex_cli"}}
+        )
+        process_runner = _RecordingDockerRunner()
+        cleanup_runner = _RecordingDockerRunner(
+            result=ProcessResult(1, "", "not found", 0.01)
+        )
+        runner = DockerAgentRunner(
+            configuration,
+            self.root,
+            settings=DockerRunnerSettings(image="frog-agent-runner:test"),
+            process_runner=process_runner,
+            environment={**self.environment, "AZURE_OPENAI_API_KEY": secret},
+        )
+
+        with patch("app.runtime.docker_runner.ProcessRunner", return_value=cleanup_runner):
+            self.assertTrue(runner.run(execution, self.local))
+
+        request = process_runner.requests[0]
+        docker_request = DockerAgentRunnerRequest.model_validate_json(request.stdin)
+        self.assertNotIn(secret, request.stdin)
+        self.assertIn("AZURE_OPENAI_API_KEY", request.args)
+        self.assertIn(
+            "AZURE_OPENAI_API_KEY", docker_request.docker.credential_environment
+        )
+        self.assertEqual(
+            docker_request.docker.configuration["codex_cli"]["model"],
+            "deployment-name",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

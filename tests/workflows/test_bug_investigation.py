@@ -338,7 +338,7 @@ class BugInvestigationTest(unittest.IsolatedAsyncioTestCase):
             await CodexCliBackend(runner, "codex.cmd").execute(request)
             codex_args = runner.run.await_args.args[0].args
             self.assertEqual(
-                codex_args[:4], ["exec", "--sandbox", "workspace-write", "--json"]
+                codex_args[:4], ("exec", "--sandbox", "workspace-write", "--json")
             )
             self.assertNotIn("--ephemeral", codex_args)
 

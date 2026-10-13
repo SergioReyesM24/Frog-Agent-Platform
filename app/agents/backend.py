@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.agents.codex_cli import CodexCliSettings
 from app.agents.mcp.session import submission_session_for
 from app.agents.policy import (
     AgentAccess,
@@ -16,7 +17,7 @@ from app.agents.policy import (
 from app.agents.submission import validate_submission_payload
 from app.domain import AgentRequest, AgentResult
 from app.runtime.environment import agent_environment
-from app.runtime.process_runner import ProcessRequest, ProcessRunner
+from app.runtime.execution import ExecutionBackend, ExecutionSpec
 from app.runtime.redaction import redact_output, redactions
 
 
@@ -59,7 +60,7 @@ class CommandCliBackend:
 
     def __init__(
         self,
-        runner: ProcessRunner,
+        execution_backend: ExecutionBackend,
         argv: Sequence[str],
         *,
         capabilities: CommandCliCapabilities | None = None,
@@ -67,7 +68,7 @@ class CommandCliBackend:
     ) -> None:
         if not argv or not argv[0].strip():
             raise ValueError("A command CLI needs an executable in argv")
-        self._runner = runner
+        self._execution_backend = execution_backend
         self._argv = tuple(argv)
         self._capabilities = capabilities or CommandCliCapabilities()
         self._credential_names = credential_names
@@ -89,10 +90,10 @@ class CommandCliBackend:
             )
         if policy.allow_repository_checks and not self._capabilities.repository_checks:
             raise ValueError("Command CLI does not support repository checks")
-        result = await self._runner.run(
-            ProcessRequest(
+        result = await self._execution_backend.run(
+            ExecutionSpec(
                 executable=self._argv[0],
-                args=[*self._argv[1:]],
+                args=self._argv[1:],
                 cwd=request.cwd,
                 stdin=request.prompt,
                 env=agent_environment(credential_names=self._credential_names),
@@ -162,26 +163,48 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 class CodexCliBackend:
     name = "codex_cli"
 
-    def __init__(self, runner: ProcessRunner, executable: str | None = None):
-        self._runner = runner
+    def __init__(
+        self,
+        execution_backend: ExecutionBackend,
+        executable: str | None = None,
+        settings: CodexCliSettings | None = None,
+        externally_sandboxed: bool = False,
+    ):
+        self._execution_backend = execution_backend
+        self._settings = settings or CodexCliSettings()
+        self._externally_sandboxed = externally_sandboxed
         self._executable = (
             executable if executable is not None else shutil.which("codex") or "codex"
         )
 
     async def execute(self, request: AgentRequest) -> AgentResult:
-        environment = agent_environment(credential_names=("OPENAI_API_KEY",))
-        sandbox = "read-only" if request.policy.access is AgentAccess.READ_ONLY else "workspace-write"
+        environment = agent_environment(
+            credential_names=(self._settings.credential_environment,)
+        )
+        sandbox = (
+            "read-only"
+            if request.policy.access is AgentAccess.READ_ONLY
+            else "workspace-write"
+        )
+        if (
+            self._externally_sandboxed
+            and request.policy.access is AgentAccess.WORKSPACE_WRITE
+        ):
+            # The Docker runner is the execution boundary; nested Linux
+            # namespaces are unavailable inside its unprivileged container.
+            sandbox = "danger-full-access"
         args = ["exec", "--sandbox", sandbox, "--json"]
+        args.extend(self._settings.config_overrides())
         if request.policy.session is SessionPersistence.TRANSIENT:
             args.append("--ephemeral")
         stream_output = _CodexStreamOutput(request.on_output)
         with submission_session_for(request.policy) as session:
             if session is not None:
                 args.extend(["-c", session.codex_config_override()])
-            result = await self._runner.run(
-                ProcessRequest(
+            result = await self._execution_backend.run(
+                ExecutionSpec(
                     executable=self._executable,
-                    args=args,
+                    args=tuple(args),
                     cwd=request.cwd,
                     stdin=request.prompt,
                     env=environment,
@@ -219,8 +242,10 @@ class ClaudeCodeBackend:
 
     name = "claude_code"
 
-    def __init__(self, runner: ProcessRunner, executable: str | None = None):
-        self._runner = runner
+    def __init__(
+        self, execution_backend: ExecutionBackend, executable: str | None = None
+    ):
+        self._execution_backend = execution_backend
         self._executable = (
             executable if executable is not None else shutil.which("claude") or "claude"
         )
@@ -256,10 +281,10 @@ class ClaudeCodeBackend:
                 )
             if allowed_tools:
                 args.extend(["--allowedTools", *allowed_tools])
-            result = await self._runner.run(
-                ProcessRequest(
+            result = await self._execution_backend.run(
+                ExecutionSpec(
                     executable=self._executable,
-                    args=args,
+                    args=tuple(args),
                     cwd=request.cwd,
                     stdin=request.prompt,
                     env=environment,
@@ -522,13 +547,21 @@ def configured_agents(
 
 
 def available_backends(
-    runner: ProcessRunner,
+    runner: ExecutionBackend,
     additional: Mapping[str, AgentBackend] | None = None,
+    *,
+    codex_cli_settings: CodexCliSettings | None = None,
+    codex_cli_externally_sandboxed: bool = False,
 ) -> dict[str, AgentBackend]:
     available: dict[str, AgentBackend] = {}
     codex = shutil.which("codex")
     if codex:
-        available["codex_cli"] = CodexCliBackend(runner, codex)
+        available["codex_cli"] = CodexCliBackend(
+            runner,
+            codex,
+            settings=codex_cli_settings,
+            externally_sandboxed=codex_cli_externally_sandboxed,
+        )
     claude = shutil.which("claude")
     if claude:
         available["claude_code"] = ClaudeCodeBackend(runner, claude)

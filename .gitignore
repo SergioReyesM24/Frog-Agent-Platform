@@ -14,3 +14,4 @@ node_modules/
 /data/
 *.log
 /.pytest-*-results.txt
+/docs_local

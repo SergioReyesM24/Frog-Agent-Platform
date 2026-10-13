@@ -323,6 +323,26 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
             output = connection.execute("SELECT stdout FROM step_runs").fetchone()[0]
         self.assertEqual(output.strip(), "missing")
 
+    async def test_repository_tests_map_portable_python_names_to_worktree_venv(self):
+        profile = PythonPytestProfile(
+            ProcessRunner(), {}, {}, None,
+            configured_command=default_python_test_command(),
+        )
+        expected = str(
+            (self.workspace / default_python_test_command()[0]).resolve()
+        )
+
+        self.assertEqual(
+            profile.resolve_command(self.workspace, ["python", "-m", "pytest"]),
+            [expected, "-m", "pytest"],
+        )
+        self.assertEqual(
+            profile.resolve_command(
+                self.workspace, [".venv/Scripts/python.exe", "-m", "pytest"]
+            ),
+            [expected, "-m", "pytest"],
+        )
+
     async def test_repository_tests_reject_host_python_and_path_lookup(self):
         external_python = self.root / "python.exe"
         external_python.touch()
@@ -332,7 +352,6 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
         )
         for command in (
             [sys.executable, "-m", "pytest"],
-            ["python", "-m", "pytest"],
             ["pytest"],
             ["..\\outside\\python.exe", "-m", "pytest"],
             [str(external_python), "-m", "pytest"],

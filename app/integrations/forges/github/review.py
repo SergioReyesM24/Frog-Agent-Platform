@@ -182,17 +182,21 @@ class GitHubReviewProvider:
     def assigned_open_pull_requests(self) -> list[str]:
         login = self.current_user_login().casefold()
         pulls = self._list(self._repo_path + "/pulls?state=open")
-        return sorted(
-            str(row["number"])
-            for row in pulls
-            if isinstance(row.get("number"), int)
-            and any(
-                isinstance(reviewer, dict)
-                and isinstance(reviewer.get("login"), str)
-                and reviewer["login"].casefold() == login
-                for reviewer in row.get("requested_reviewers", [])
-            )
-        )
+        assigned = []
+        for row in pulls:
+            reviewers = row.get("requested_reviewers")
+            if (
+                isinstance(row.get("number"), int)
+                and isinstance(reviewers, list)
+                and any(
+                    isinstance(reviewer, dict)
+                    and isinstance(reviewer.get("login"), str)
+                    and reviewer["login"].casefold() == login
+                    for reviewer in reviewers
+                )
+            ):
+                assigned.append(str(row["number"]))
+        return sorted(assigned, key=int)
 
     def publish_snapshot(self, snapshot: ReviewSnapshot, review: dict) -> None:
         CodeReviewPublisher().publish(snapshot, review, self)
@@ -352,7 +356,10 @@ class GitHubReviewProvider:
             ) or not requested.path.startswith(configured.path.rstrip("/") + "/"):
                 raise RuntimeError("GitHub pagination left the configured API origin")
         headers = {"Accept": accept} if accept else None
-        response = self._client.request(method, path, headers=headers, **kwargs)
+        request_path = path
+        if not path.startswith(("https://", "http://")):
+            request_path = path.lstrip("/")
+        response = self._client.request(method, request_path, headers=headers, **kwargs)
         if response.is_error:
             raise GitHubApiError(response.status_code, method, path)
         return response

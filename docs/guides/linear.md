@@ -2,7 +2,7 @@
 
 El adaptador Linear permite ejecutar manualmente una issue con el mismo motor que Jira. El cliente GraphQL obtiene la descripción, comentarios, etiquetas y equipo/proyecto; el adaptador los convierte en un `WorkItem`. Las etiquetas configuradas identifican bugs. El motor recibe un planner y un reporter y no necesita conocer GraphQL ni Linear.
 
-Este hito no incluye un poller Linear ni su composición en el dashboard. `python -m app run` mantiene el polling actual; `--source linear` se utiliza con una issue concreta.
+`python -m app run` consulta periódicamente las issues con `ready_label`. `TrackerLifecycleService` reclama la issue, ejecuta el workflow y publica su estado terminal; el adaptador Linear traduce esos estados a `processing_label`, `done_label`, `failed_label` o `cancelled_label`. Las etiquetas de estado se crean en el equipo si todavía no existen. `--source linear` sigue disponible para ejecutar una issue manualmente.
 
 ## Configuración
 
@@ -27,6 +27,12 @@ Añade estos bloques a una configuración propia, conservando las definiciones d
     "token_env": "LINEAR_API_KEY",
     "connection_id": "my-linear-workspace",
     "auth_scheme": "api_key",
+    "team_id": "TEAM_UUID",
+    "ready_label": "agent-ready",
+    "processing_label": "agent-processing",
+    "done_label": "agent-done",
+    "failed_label": "agent-failed",
+    "cancelled_label": "agent-cancelled",
     "bug_labels": ["bug"],
     "repositories": [
       {"team_id": "TEAM_UUID", "repository": "frontend", "base_branch": "main", "evidence_source": "service_logs"}
@@ -43,6 +49,8 @@ El ejemplo muestra selección y autenticación, no una configuración completa d
 `evidence_source` es opcional y nombra una entrada de `evidence.sources`. La selección queda unida al binding exacto de equipo/proyecto y solo se consulta para tareas etiquetadas como bug. Si se omite, el contexto de evidencia informa que no hay una fuente configurada. Los identificadores y el entorno se extraen con el mismo collector neutral usado por otros adaptadores.
 
 `connection_id` identifica establemente el workspace Linear y separa sus ejecuciones de otras conexiones. No reutilices el mismo identificador para workspaces distintos. `auth_scheme` puede ser `api_key` o `bearer` para un token OAuth. El endpoint predeterminado es `https://api.linear.app/graphql`.
+
+Las cinco etiquetas del ciclo de vida deben tener nombres distintos. Las de estado se crean para el equipo al hacer la transición; la etiqueta de entrada debe existir y aplicarse a las issues que quieras ejecutar.
 
 Los bindings usan IDs explícitos. Un binding con `project_id` tiene prioridad sobre el binding general de su equipo. Un equipo/proyecto sin binding falla antes de clonar; el identificador visible de la issue no se analiza para deducir el repositorio.
 

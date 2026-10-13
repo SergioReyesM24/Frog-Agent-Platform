@@ -5,6 +5,7 @@ La aplicación separa los contratos y servicios compartidos de los adaptadores e
 ```text
 app/
   __main__.py                 CLI y composición para ejecución manual o polling
+  runner.py                   proceso hijo para workflows Jira/Linear completos
   paths.py                    raíz de recursos empaquetados (PROJECT_ROOT)
   domain.py                   identidad de ejecución y modelos de trabajo
   configuration.py            carga de configuración de la plataforma
@@ -15,9 +16,10 @@ app/
     runtime.py                 preparación y ejecución local o Docker del repo
     git/                       workspace, autenticación y ejecución Git
   testing/                     perfiles de tests, setup y verificación RED
-  runtime/                     procesos, entornos, redacción y puente async
+  runtime/                     AgentRunner, procesos, entornos y puente async
   integrations/
-    trackers/{jira,linear}/    clientes, fuentes, composición y reporting de tareas
+    trackers/lifecycle.py      estados y coordinación común del ciclo de ejecución
+    trackers/{jira,linear}/    clientes, adaptadores, fuentes y reporting de tareas
     forges/{bitbucket,github}/ clientes, workspaces, review y publicación PR
   storage/                     persistencia y recuperación
   evidence/                    configuración, extracción y coleccionistas
@@ -47,11 +49,14 @@ Se organiza primero por familia de integración (`trackers` y `forges`) y despu�
 
 Como guía de dependencias, el dominio y los servicios compartidos no necesitan conocer clientes HTTP, SDKs ni convenciones de un proveedor. Los adaptadores traducen sus datos y aplican sus reglas; la composición selecciona e inyecta adaptadores y servicios. Esto describe la estructura actual del código, no una restricción automatizada por lint.
 
+El ciclo de issues usa `TrackerLifecycleService` para reclamar una issue lista, ejecutar su operación y publicar el estado terminal. `TrackerLifecycle` define la transición semántica; cada adaptador la traduce a su mecanismo remoto, como etiquetas en Jira y Linear. La selección del resultado puede aportar estados de dominio adicionales, como evidencia pendiente, sin duplicar la secuencia común.
+
 Las pruebas reflejan estas áreas en `tests/`: por ejemplo, `tests/workflows/`, `tests/repositories/`, `tests/agents/` y `tests/integrations/{trackers,forges}/`. Las pruebas de composición pueden cruzar límites cuando comprueban un recorrido completo con Git real y transportes externos simulados.
 
 ## Entrypoints y recursos
 
-- `python -m app <issue-id>` ejecuta una tarea manual; `--source linear` selecciona Linear y `--repository` selecciona el repositorio. `python -m app run` inicia el modo de polling disponible para Jira. La configuración predeterminada es `config.json` en el directorio de trabajo; `--config` permite indicar otra ruta.
+- `python -m app <issue-id>` ejecuta una tarea manual; `--source linear` selecciona Linear y `--repository` selecciona el repositorio. `python -m app run` inicia los workers configurados para Jira, Linear, Bitbucket y GitHub. La configuración predeterminada es `config.json` en el directorio de trabajo; `--config` permite indicar otra ruta.
+- `python -m app.runner` recibe por stdin un `AgentExecutionSpec` portable junto a un contexto local y ejecuta `execute_task` en un proceso hijo. El servidor añade los argumentos privados de estado y cancelación; el worker no abre una segunda recuperación global del store.
 - `python -m app.agents.mcp.launcher --mode <modo> --result-file <ruta>` inicia el servidor MCP de submissions usado por backends de agentes. El launcher limpia el entorno antes de cargar el servidor.
 - `python -m app.integrations.trackers.jira.comment_server --issue-key <id> --endpoint <url> --capability <token>` inicia el servidor MCP de comentarios y acciones de sesión Jira.
 

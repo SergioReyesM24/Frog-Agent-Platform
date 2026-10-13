@@ -68,7 +68,9 @@ class LinearEvidenceCompositionTest(unittest.TestCase):
         self.assertEqual(item.evidence.identifiers, {"session_id": ["session-42"]})
         self.assertEqual(item.evidence.records[0].message, "matching log")
         run = registry.get(identity)
-        self.assertIn("Evidence: evidence_found (1 records)", run["events"][-1]["message"])
+        self.assertIn(
+            "Evidence: evidence_found (1 records)", run["events"][-1]["message"]
+        )
 
     def test_bug_without_binding_source_gets_neutral_missing_source_bundle(self):
         item = self._item()
@@ -132,7 +134,7 @@ class LinearEvidenceCompositionTest(unittest.TestCase):
                                 "path": "unused",
                                 "identifier_mapping": {"session_id": "session"},
                             }
-                        }
+                        },
                     }
                 },
                 None,
@@ -149,5 +151,3 @@ class LinearEvidenceCompositionTest(unittest.TestCase):
                 }
             ],
         )
-
-

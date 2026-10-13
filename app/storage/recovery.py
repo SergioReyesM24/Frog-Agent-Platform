@@ -11,6 +11,8 @@ class RecoveryStore(Protocol):
 
     def get_run(self, run_id: int) -> dict | None: ...
 
+    def interrupt_incomplete_task_executions(self) -> int: ...
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -33,4 +35,10 @@ def detect_interrupted_runs(
         snapshot = store.get_run(run["id"])
         assert snapshot is not None
         interrupted.append(snapshot)
+    interrupted_executions = store.interrupt_incomplete_task_executions()
+    if interrupted_executions:
+        active_logger.info(
+            "Interrupted incomplete task executions count=%s",
+            interrupted_executions,
+        )
     return interrupted

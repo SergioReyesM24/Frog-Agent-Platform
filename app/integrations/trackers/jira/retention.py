@@ -69,6 +69,11 @@ class JiraWorkspaceRetention(WorkspaceRetention):
         options.setdefault("connection_id", selected_connection)
         super().__init__(store, policy, source="jira", **options)
 
+    @property
+    def orchestrator_url(self) -> str:
+        """Return the callback base URL used by resumable agent sessions."""
+        return self._orchestrator_url
+
     def list_snapshots(self) -> list[dict[str, Any]]:
         """Keep the Jira API's historical field while core uses neutral identity."""
         snapshots = super().list_snapshots()

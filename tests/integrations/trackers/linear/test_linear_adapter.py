@@ -47,7 +47,10 @@ class FakeLinear:
                     "data": {
                         "commentCreate": {
                             "success": True,
-                            "comment": {"id": "comment-new", "body": payload["variables"]["input"]["body"]},
+                            "comment": {
+                                "id": "comment-new",
+                                "body": payload["variables"]["input"]["body"],
+                            },
                         }
                     }
                 },
@@ -68,9 +71,21 @@ class FakeLinear:
             "labels": {"nodes": [{"id": "label-uuid", "name": "Bug"}]},
             "comments": {
                 "nodes": (
-                    [{"id": "comment-1", "body": "Please add a boundary test.", "user": {"name": "Lee"}}]
+                    [
+                        {
+                            "id": "comment-1",
+                            "body": "Please add a boundary test.",
+                            "user": {"name": "Lee"},
+                        }
+                    ]
                     if cursor is None
-                    else [{"id": "comment-2", "body": "No floating point values.", "user": {"name": "Sam"}}]
+                    else [
+                        {
+                            "id": "comment-2",
+                            "body": "No floating point values.",
+                            "user": {"name": "Sam"},
+                        }
+                    ]
                 ),
                 "pageInfo": {
                     "hasNextPage": cursor is None,
@@ -97,8 +112,12 @@ class LinearAdapterTest(unittest.TestCase):
 
         self.assertEqual(issue.id, "issue-uuid")
         self.assertEqual(issue.identifier, "ENG-42")
-        self.assertEqual(issue.description, "Reject values outside the supported range.")
-        self.assertEqual([comment.id for comment in issue.comments], ["comment-1", "comment-2"])
+        self.assertEqual(
+            issue.description, "Reject values outside the supported range."
+        )
+        self.assertEqual(
+            [comment.id for comment in issue.comments], ["comment-1", "comment-2"]
+        )
         self.assertEqual(self.server.comment_pages, 2)
         self.assertEqual(
             self.server.requests[0][0].headers["authorization"], "mock-linear-key"
@@ -125,7 +144,9 @@ class LinearAdapterTest(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as temporary:
-            item = source.fetch_work_item("ENG-42", workspace=Path(temporary) / "ENG-42")
+            item = source.fetch_work_item(
+                "ENG-42", workspace=Path(temporary) / "ENG-42"
+            )
 
         self.assertEqual(item.source, "linear")
         self.assertEqual(item.connection_id, "acme-prod")
@@ -133,13 +154,17 @@ class LinearAdapterTest(unittest.TestCase):
         self.assertEqual(item.repository, "payments")
         self.assertEqual(item.base_branch, "main")
         self.assertEqual(item.kind, WorkKind.BUG)
-        self.assertEqual(item.comments, ("Please add a boundary test.", "No floating point values."))
+        self.assertEqual(
+            item.comments, ("Please add a boundary test.", "No floating point values.")
+        )
         self.assertEqual(item.source_metadata["linear"]["issue_id"], "issue-uuid")
         self.assertEqual(
             item.source_metadata["linear"]["evidence_source"], "payments-logs"
         )
 
-    def test_same_global_endpoint_can_scope_equal_identifiers_to_distinct_workspaces(self):
+    def test_same_global_endpoint_can_scope_equal_identifiers_to_distinct_workspaces(
+        self,
+    ):
         other = LinearClient(
             "other-key",
             connection_id="acme-staging",
@@ -173,10 +198,14 @@ class LinearAdapterTest(unittest.TestCase):
             ),
         )
         with tempfile.TemporaryDirectory() as temporary:
-            item = source.fetch_work_item("ENG-42", workspace=Path(temporary) / "ENG-42")
-        LinearTaskReporter(self.client).completed(item, "Implemented the guard.", "abc123")
+            item = source.fetch_work_item(
+                "ENG-42", workspace=Path(temporary) / "ENG-42"
+            )
+        LinearTaskReporter(self.client).completed(
+            item, "Implemented the guard.", "abc123"
+        )
 
-        request, payload = self.server.requests[-1]
+        _request, payload = self.server.requests[-1]
         self.assertEqual(payload["variables"]["input"]["issueId"], "issue-uuid")
         self.assertIn("Execution: SUCCESS", payload["variables"]["input"]["body"])
         self.assertIn("Commit: abc123", payload["variables"]["input"]["body"])
