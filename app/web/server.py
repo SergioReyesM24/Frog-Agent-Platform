@@ -365,6 +365,10 @@ def create_app(
             else "stopped"
         }
 
+    @app.get("/api/sum")
+    def sum_numbers(a: int, b: int) -> dict[str, int]:
+        return {"sum": a + b}
+
     @app.get("/api/runs")
     def list_runs() -> dict[str, list[dict[str, Any]]]:
         runs = (
@@ -658,3 +662,4 @@ def _workflow_summary(run: Mapping[str, Any]) -> dict[str, Any]:
         "finished_at": run["finished_at"],
         "steps": run.get("steps", []),
     }
+

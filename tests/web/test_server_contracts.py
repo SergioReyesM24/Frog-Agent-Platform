@@ -67,3 +67,14 @@ def test_core_server_composes_arbitrary_sources_without_source_rules():
     assert action.calls[0][0].source == "linear"
     assert action.calls[0][0].connection_id == "team-a"
     assert action.calls[0][1] == {"reason": "reviewed"}
+
+def test_sum_endpoint_adds_query_parameters():
+    app = create_app()
+
+    with TestClient(app) as client:
+        response = client.get("/api/sum?a=5&b=3")
+        result = response.json()
+
+    assert response.status_code == 200
+    assert result == {"sum": 8}
+
