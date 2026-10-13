@@ -12,12 +12,9 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError
-
 from app.agents.codex_cli import CodexCliSettings
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
@@ -79,9 +76,9 @@ class DockerRunnerSettings(BaseModel):
 class DockerAgentRunner:
     """Run a full task in a named, disposable Linux container.
 
-    The only host bind mount is the configured SQLite state directory. A remote
-    database needs no host filesystem mount. Repository clones and worktrees live
-    in tmpfs and disappear with the container.
+    The worker keeps a disposable SQLite journal in its tmpfs. Workflow history
+    is returned over the runner event channel and committed by the control plane.
+    Repository clones and worktrees disappear with the container.
     """
 
     runtime_backend = "docker"
@@ -108,9 +105,8 @@ class DockerAgentRunner:
         )
         self._shutdown_event = shutdown_event
         self.runtime_id: str | None = None
-        self._database_mount, self._database_configuration, self._database_environment = (
-            _database_runtime(configuration, self._config_root, self._environment)
-        )
+        self._database_configuration = {"database_path": "/tmp/orchestrator.db"}
+        self._database_environment: list[str] = []
 
     def validate(
         self, execution: AgentExecutionSpec, local: LocalRunnerContext
@@ -167,6 +163,7 @@ class DockerAgentRunner:
         local: LocalRunnerContext,
         *,
         registry: RunRegistry | None = None,
+        event_handler=None,
     ) -> bool:
         self.runtime_id = None
         credential_names = self.validate(execution, local)
@@ -174,7 +171,12 @@ class DockerAgentRunner:
         identity = RunIdentity(item.source, item.connection_id, item.external_id)
         token = secrets.token_urlsafe(24)
         channel = _RegistryEventChannel(
-            token, registry, identity, expose_workspace=False
+            token,
+            registry,
+            identity,
+            execution.execution_id,
+            expose_workspace=False,
+            event_handler=event_handler,
         )
         cancel_event = (
             registry.cancellation_event(identity) if registry is not None else None
@@ -246,8 +248,16 @@ class DockerAgentRunner:
             runtime_directory.cleanup()
 
         if result.exit_code == 0:
+            if channel.persistence_error is not None:
+                from app.repositories.git.workspace import GitError
+
+                raise GitError("persistence", channel.persistence_error)
             return True
         if result.exit_code == 1:
+            if channel.persistence_error is not None:
+                from app.repositories.git.workspace import GitError
+
+                raise GitError("persistence", channel.persistence_error)
             return False
         if channel.error is not None:
             phase = channel.error.get("phase")
@@ -292,8 +302,6 @@ class DockerAgentRunner:
             "--env",
             "PYTHONDONTWRITEBYTECODE=1",
         ]
-        if self._database_mount is not None:
-            args.extend(["--mount", self._database_mount])
         for name in dict.fromkeys(
             context.credential_environment
             + context.runtime_environment
@@ -336,87 +344,6 @@ def create_docker_agent_runner(
         settings=settings,
         shutdown_event=shutdown_event,
     )
-
-
-def _database_runtime(
-    configuration: Mapping[str, Any],
-    config_root: Path,
-    environment: Mapping[str, str],
-) -> tuple[str | None, dict[str, Any], list[str]]:
-    """Map SQLite state into one intentional mount or retain a network URL."""
-    reference = configuration.get("database_url_env")
-    url_value = configuration.get("database_url")
-    if reference is not None:
-        if not isinstance(reference, str) or not _ENVIRONMENT_NAME.fullmatch(reference):
-            raise ValueError("database_url_env must name an environment variable")
-        if url_value is not None:
-            raise ValueError("Configure either database_url or database_url_env, not both")
-        url_value = environment.get(reference)
-        if not url_value:
-            raise ValueError(f"Database environment variable {reference!r} is empty")
-
-    if url_value is not None:
-        if not isinstance(url_value, str) or not url_value.strip():
-            raise ValueError("database_url must be a nonempty SQLAlchemy URL")
-        try:
-            parsed = make_url(url_value)
-        except ArgumentError:
-            raise ValueError("database_url is not a valid SQLAlchemy URL") from None
-        if parsed.get_backend_name() != "sqlite":
-            sensitive_query = any(
-                any(
-                    marker in name.casefold()
-                    for marker in (
-                        "password",
-                        "token",
-                        "secret",
-                        "credential",
-                        "private_key",
-                    )
-                )
-                for name in parsed.query
-            )
-            if reference is None and (
-                parsed.username or parsed.password or sensitive_query
-            ):
-                raise ValueError(
-                    "Docker runner database credentials must use database_url_env"
-                )
-            runtime_database = (
-                {"database_url_env": reference}
-                if reference is not None
-                else {"database_url": url_value}
-            )
-            return None, runtime_database, [reference] if reference else []
-        database = parsed.database
-        if not database or database.casefold() == ":memory:":
-            raise ValueError("Docker AgentRunner does not support SQLite in-memory databases")
-        if parsed.query.get("mode") == "memory":
-            raise ValueError("Docker AgentRunner does not support SQLite memory mode")
-        path = Path(unquote(database)).expanduser()
-        if not path.is_absolute():
-            path = config_root / path
-        path = path.resolve()
-        return _sqlite_mount(path)
-
-    raw_path = configuration.get("database_path", "data/orchestrator.db")
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        raise ValueError("database_path must be a nonempty path")
-    path = Path(raw_path).expanduser()
-    if not path.is_absolute():
-        path = config_root / path
-    return _sqlite_mount(path.resolve())
-
-
-def _sqlite_mount(database_path: Path) -> tuple[str, dict[str, Any], list[str]]:
-    if not database_path.parent.is_dir():
-        raise ValueError("SQLite database directory does not exist for the Docker mount")
-    mount_source = str(database_path.parent)
-    if "," in mount_source:
-        raise ValueError("SQLite database directory path cannot contain a comma for Docker")
-    mount = f"type=bind,source={mount_source},target=/frog-data"
-    configuration = {"database_path": f"/frog-data/{database_path.name}"}
-    return mount, configuration, []
 
 
 def _worker_configuration(

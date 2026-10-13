@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.runner import _prepare_cli_home_directories
+from app.runner import _prepare_cli_home_directories, _structured_error, execute_input
 from app.domain import RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle, EvidenceStatus, LogRecord
 from app.repositories.git.auth import GitCredentials
@@ -23,6 +23,7 @@ from app.runtime.agent_runner import (
     require_shared_database,
 )
 from app.runtime.process_runner import ProcessResult
+from app.runtime.events import RunnerEvent
 from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
 from app.workflows.router import WorkflowRoute
@@ -36,16 +37,21 @@ class FakeProcessRunner:
         self.execution = (execution, request_data.local)
         token_index = request.args.index("--event-token") + 1
         token = request.args[token_index]
-        event = {
-            "operation": "update",
-            "identity": {
-                "source": execution.work_item.source,
-                "connection_id": execution.work_item.connection_id,
-                "external_id": execution.work_item.external_id,
+        event = RunnerEvent(
+            execution_id=execution.execution_id,
+            sequence=1,
+            type="registry",
+            payload={
+                "operation": "update",
+                "identity": {
+                    "source": execution.work_item.source,
+                    "connection_id": execution.work_item.connection_id,
+                    "external_id": execution.work_item.external_id,
+                },
+                "phase": "RUNNING_AGENT",
+                "fields": {"current_agent": "codex_cli"},
             },
-            "phase": "RUNNING_AGENT",
-            "fields": {"current_agent": "codex_cli"},
-        }
+        ).model_dump(mode="json")
         request.on_output(
             "stdout",
             "\x1eFROG_AGENT_RUNNER:" + token + ":" + json.dumps(event) + "\n",
@@ -73,6 +79,52 @@ class SuccessfulAgentRunner:
         return True
 
 
+class FailingAgentRunner:
+    def __init__(self, *, report_failure=False):
+        self.report_failure = report_failure
+
+    def run(self, execution, local, *, registry=None, event_handler=None):
+        if self.report_failure:
+            event_handler(
+                RunnerEvent(
+                    execution_id=execution.execution_id,
+                    sequence=1,
+                    type="registry",
+                    payload={
+                        "operation": "event",
+                        "identity": {
+                            "source": execution.work_item.source,
+                            "connection_id": execution.work_item.connection_id,
+                            "external_id": execution.work_item.external_id,
+                        },
+                        "message": "Failed: CODEX_FAILED",
+                    },
+                ).model_dump(mode="json")
+            )
+        raise RuntimeError("runner exited before returning a result")
+
+
+class _CapturingRunnerEvents:
+    def __init__(self, execution_id):
+        self.execution_id = execution_id
+        self.sequence = 0
+        self.events = []
+
+    def emit(self, event_type, payload):
+        self.sequence += 1
+        event = RunnerEvent(
+            execution_id=self.execution_id,
+            sequence=self.sequence,
+            type=event_type,
+            payload=dict(payload),
+        )
+        self.events.append(event)
+        return event
+
+    def emit_history(self, payload):
+        self.emit("execution_history", payload)
+
+
 class AgentRunnerHomeTest(unittest.TestCase):
     def test_prepare_cli_homes_after_ephemeral_home_mount(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -86,6 +138,29 @@ class AgentRunnerHomeTest(unittest.TestCase):
 
             self.assertTrue(codex_home.is_dir())
             self.assertTrue((home / ".claude").is_dir())
+
+
+class RunnerErrorTest(unittest.TestCase):
+    def test_structured_provider_error_keeps_sanitized_cause_details(self):
+        cause = ValueError("Azure rejected credential secret-marker")
+        cause.provider = "azure"
+        cause.operation = "responses.create"
+        cause.status_code = 429
+        error = RuntimeError("Codex provider request failed")
+        error.__cause__ = cause
+
+        with patch(
+            "app.runner.redact_output",
+            side_effect=lambda value: value.replace("secret-marker", "[redacted]"),
+        ):
+            details = _structured_error(error)
+
+        self.assertEqual(details["provider"], "azure")
+        self.assertEqual(details["operation"], "responses.create")
+        self.assertEqual(details["error_type"], "ValueError")
+        self.assertEqual(details["http_status"], 429)
+        self.assertIn("[redacted]", details["message"])
+        self.assertNotIn("secret-marker", details["message"])
 
 
 class AgentExecutionSpecTest(unittest.TestCase):
@@ -250,6 +325,7 @@ class AgentExecutionSpecTest(unittest.TestCase):
         self.assertEqual(persisted["spec"]["base_commit_sha"], "a" * 40)
         self.assertNotIn(str(self.root), json.dumps(persisted["spec"]))
         self.assertEqual(runner.received, (execution, local))
+        self.assertNotIn("work_item_db_id", persisted["spec"])
 
     def test_attempt_collision_is_retried_with_next_durable_attempt(self):
         execution, local = self.input()
@@ -271,6 +347,105 @@ class AgentExecutionSpecTest(unittest.TestCase):
         persisted = store.get_task_execution(execution.execution_id)
         self.assertEqual(persisted["attempt"], 2)
         self.assertEqual(persisted["spec"]["attempt"], 2)
+
+    def test_runner_exception_publishes_control_plane_fallback_failure(self):
+        execution, local = self.input()
+        store = RunStore(self.root / "runs.db")
+        self.addCleanup(store.close)
+        reports = []
+
+        with self.assertRaisesRegex(RuntimeError, "runner exited"):
+            run_persisted_execution(
+                FailingAgentRunner(),
+                execution,
+                local,
+                store,
+                failure_reporter=reports.append,
+            )
+
+        self.assertEqual(len(reports), 1)
+        self.assertIn("runner exited", reports[0])
+        self.assertEqual(
+            store.get_task_execution(execution.execution_id)["status"], "FAILED"
+        )
+
+    def test_control_plane_fallback_does_not_duplicate_reported_worker_failure(self):
+        execution, local = self.input()
+        store = RunStore(self.root / "runs.db")
+        self.addCleanup(store.close)
+        reports = []
+
+        with self.assertRaisesRegex(RuntimeError, "runner exited"):
+            run_persisted_execution(
+                FailingAgentRunner(report_failure=True),
+                execution,
+                local,
+                store,
+                failure_reporter=reports.append,
+            )
+
+        self.assertEqual(reports, [])
+
+    def test_local_worker_keeps_workflow_writes_private_until_history_import(self):
+        execution, local = self.input()
+        config_path = self.root / "config.json"
+        host_database = self.root / "control-plane.db"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "database_path": str(host_database),
+                    "repositories": {"backend": {"url": self.git.url}},
+                    "agents": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        local = local.model_copy(
+            update={"config_path": config_path, "credential_source": "none"}
+        )
+        control = RunStore(host_database)
+        self.addCleanup(control.close)
+        host_item_id = control.save_work_item(self.item)
+        identity = RunIdentity("jira", "jira-example", "ABC-1")
+        control.create_task_execution(
+            execution.execution_id,
+            identity,
+            execution.attempt,
+            execution.base_commit_sha,
+            execution.model_dump(mode="json"),
+            work_item_db_id=host_item_id,
+        )
+        control.update_task_execution(execution.execution_id, "RUNNING")
+        control.update_task_execution_runtime(execution.execution_id, "local")
+        emitter = _CapturingRunnerEvents(execution.execution_id)
+        worker_database = {}
+
+        def fake_run(_execution, _local, _registry, store, _control_store, _git, item, _plan, _config):
+            worker_database["path"] = str(store._engine.url.database)
+            item_id = store.save_work_item(item)
+            run_id = store.start_workflow(
+                item_id, "portable-workflow", execution_id=execution.execution_id
+            )
+            step_id = store.start_step(run_id, "implement", "agent")
+            store.finish_step(step_id, "SUCCESS", 0, "done")
+            store.finish_workflow(run_id, "SUCCESS")
+            return True
+
+        with patch("app.runner._run_jira", side_effect=fake_run):
+            self.assertTrue(
+                execute_input(
+                    execution,
+                    local,
+                    emitter,
+                    self.root / "cancel",
+                )
+            )
+
+        self.assertNotEqual(worker_database["path"], str(host_database))
+        self.assertEqual(control.list_runs(), [])
+        history = next(event for event in emitter.events if event.type == "execution_history")
+        self.assertTrue(control.apply_runner_event(history.model_dump(mode="json")))
+        self.assertEqual(control.list_runs()[0]["status"], "SUCCESS")
 
     def test_local_runner_relays_child_status_to_server_registry(self):
         execution, local = self.input()

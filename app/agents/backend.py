@@ -193,7 +193,17 @@ class CodexCliBackend:
             # The Docker runner is the execution boundary; nested Linux
             # namespaces are unavailable inside its unprivileged container.
             sandbox = "danger-full-access"
-        args = ["exec", "--sandbox", sandbox, "--json"]
+        if self._externally_sandboxed and request.policy.access is AgentAccess.WORKSPACE_WRITE:
+            # This pinned CLI has no --ask-for-approval option. Its explicit
+            # unattended mode is safe here because the Docker container is the
+            # outer execution boundary.
+            args = [
+                "exec",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--json",
+            ]
+        else:
+            args = ["exec", "--sandbox", sandbox, "--json"]
         args.extend(self._settings.config_overrides())
         if request.policy.session is SessionPersistence.TRANSIENT:
             args.append("--ephemeral")

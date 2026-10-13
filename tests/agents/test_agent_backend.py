@@ -217,7 +217,11 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
         await backend.execute(self.request)
         self.assertEqual(
             runner.run.await_args.args[0].args[:3],
-            ("exec", "--sandbox", "danger-full-access"),
+            (
+                "exec",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--json",
+            ),
         )
 
         self.request.policy = AgentPolicy(access=AgentAccess.READ_ONLY)

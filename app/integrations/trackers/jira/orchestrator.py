@@ -569,8 +569,16 @@ def execute_issue(
             control_plane_url=retention.orchestrator_url,
             followup_workspace=followup_workspace,
         )
+        fallback_reporter = JiraTaskReporter(jira_client)
         return run_persisted_execution(
-            agent_runner, execution, local, run_store, registry=registry
+            agent_runner,
+            execution,
+            local,
+            run_store,
+            registry=registry,
+            failure_reporter=lambda details: fallback_reporter.failed(
+                item, "runner", "RUNNER_FAILED", details
+            ),
         )
     except GitError as error:
         if error.phase == "reporting":

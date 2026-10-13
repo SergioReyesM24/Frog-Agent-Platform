@@ -214,9 +214,17 @@ def run_linear_issue(
             config_root=config_root,
             store=run_store,
         )
+        fallback_reporter = LinearTaskReporter(client)
         try:
             return run_persisted_execution(
-                agent_runner, execution, local, run_store, registry=registry
+                agent_runner,
+                execution,
+                local,
+                run_store,
+                registry=registry,
+                failure_reporter=lambda details: fallback_reporter.failed(
+                    item, "runner", "RUNNER_FAILED", details
+                ),
             )
         except Exception:
             if registry is not None:

@@ -19,6 +19,16 @@ from app.repositories.git.execution import (
 from app.runtime.environment import repository_command_environment
 from app.runtime.redaction import redact_output
 
+_GENERATED_RUNTIME_DIRS = {
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+}
+
 
 class GitError(RuntimeError):
     def __init__(self, phase: str, detail: str):
@@ -627,6 +637,7 @@ class GitWorkspace:
     ) -> str:
         self._branch_for_task(workspace, task_id, "commit", branch_name)
         self._git(workspace, "commit", "add", "-A")
+        self._unstage_new_runtime_artifacts(workspace)
         staged = self._git(
             workspace, "commit", "diff", "--cached", "--quiet", check=False
         )
@@ -643,6 +654,32 @@ class GitWorkspace:
                 "commit", f"Cannot inspect staged changes (exit {staged.returncode})"
             )
         return self._git(workspace, "commit", "rev-parse", "HEAD").stdout.strip()
+
+    def _unstage_new_runtime_artifacts(self, workspace: Path) -> None:
+        """Keep generated runtime directories out without hiding tracked files."""
+        staged = self._git(
+            workspace,
+            "commit",
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+        ).stdout
+        for path in filter(None, staged.split("\0")):
+            components = set(path.replace("\\", "/").split("/"))
+            if not (_GENERATED_RUNTIME_DIRS & components):
+                continue
+            tracked = self._git(
+                workspace,
+                "commit",
+                "cat-file",
+                "-e",
+                f"HEAD:{path}",
+                check=False,
+            )
+            if tracked.returncode == 0:
+                continue
+            self._git(workspace, "commit", "reset", "--quiet", "--", path)
 
     def push(
         self, workspace: Path, task_id: str, branch_name: str | None = None

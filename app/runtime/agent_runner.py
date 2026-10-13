@@ -11,7 +11,7 @@ import secrets
 import sys
 import tempfile
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, Protocol
@@ -27,6 +27,7 @@ from app.repositories.git.workspace import GitWorkspace
 from app.repositories.retention import WorkspaceRetention, WorkspaceRetentionError
 from app.run_registry import RunRegistry
 from app.runtime.async_bridge import run_coroutine_sync
+from app.runtime.events import EVENT_MARKER, RunnerEvent, RunnerEventEmitter
 from app.runtime.process_runner import ProcessRequest, ProcessRunner
 from app.runtime.redaction import redact_output
 from app.storage.persistence import RunStore, TaskExecutionAttemptConflict
@@ -34,7 +35,6 @@ from app.workflows.models import Workflow
 from app.workflows.tasks import TaskExecutionPlan
 
 LOGGER = logging.getLogger(__name__)
-_EVENT_MARKER = "\x1eFROG_AGENT_RUNNER:"
 
 
 class EvidenceRecordInput(BaseModel):
@@ -255,6 +255,7 @@ class AgentExecutionSpec(BaseModel):
     followup_finding: dict[str, Any] | None = None
     followup_id: int | None = None
     followup_workspace: FollowupWorkspaceIdentity | None = None
+    protected_regression_tests: list[dict[str, str]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_snapshot_identity(self) -> AgentExecutionSpec:
@@ -280,6 +281,7 @@ class AgentExecutionSpec(BaseModel):
         base_commit_sha: str,
         execution_id: str,
         attempt: int,
+        protected_regression_tests: list[dict[str, str]] | None = None,
         followup_workspace: FollowupWorkspaceIdentity | None = None,
     ) -> AgentExecutionSpec:
         repository_url = _portable_repository_url(git.url)
@@ -306,6 +308,7 @@ class AgentExecutionSpec(BaseModel):
             ),
             followup_id=plan.followup_id,
             followup_workspace=followup_workspace,
+            protected_regression_tests=protected_regression_tests or [],
         )
 
     def to_task_plan(self) -> TaskExecutionPlan:
@@ -372,6 +375,7 @@ class AgentRunner(Protocol):
         local: LocalRunnerContext,
         *,
         registry: RunRegistry | None = None,
+        event_handler: Any | None = None,
     ) -> bool: ...
 
 
@@ -417,15 +421,24 @@ class _RegistryEventChannel:
         token: str,
         registry: RunRegistry | None,
         identity: RunIdentity,
+        execution_id: str,
         *,
         expose_workspace: bool = True,
+        event_handler: Any | None = None,
     ) -> None:
-        self._prefix = f"{_EVENT_MARKER}{token}:"
+        self._prefix = f"{EVENT_MARKER}{token}:"
         self._registry = registry
         self._identity = identity
+        self._execution_id = execution_id
         self._expose_workspace = expose_workspace
+        self._event_handler = event_handler
         self._buffer = ""
         self.error: dict[str, Any] | None = None
+        self.last_sequence = 0
+        self.failure_reported = False
+        self.persistence_error: str | None = None
+        self._history_chunks: list[str] = []
+        self._history_sha256: str | None = None
 
     def on_output(self, stream: str, text: str) -> None:
         if stream != "stdout":
@@ -453,13 +466,103 @@ class _RegistryEventChannel:
             LOGGER.info("AgentRunner: %s", redact_output(line[:marker]))
         payload = line[marker + len(self._prefix) :]
         try:
-            event = json.loads(payload)
-        except (TypeError, json.JSONDecodeError):
+            event = RunnerEvent.model_validate_json(payload)
+        except (TypeError, ValueError):
             LOGGER.warning("Ignoring invalid AgentRunner event")
             return
-        if not isinstance(event, dict):
+        if event.execution_id != self._execution_id:
+            LOGGER.warning("Ignoring AgentRunner event for another execution")
             return
-        payload_identity = event.get("identity")
+        if event.sequence <= self.last_sequence:
+            LOGGER.debug("Ignoring duplicate AgentRunner event %s", event.sequence)
+            return
+        if event.sequence != self.last_sequence + 1:
+            LOGGER.warning(
+                "AgentRunner event sequence jumped from %s to %s",
+                self.last_sequence,
+                event.sequence,
+            )
+        self.last_sequence = event.sequence
+        data = event.payload
+        if event.type == "registry" and data.get("identity") != {
+            "source": self._identity.source,
+            "connection_id": self._identity.connection_id,
+            "external_id": self._identity.external_id,
+        }:
+            LOGGER.warning("Ignoring AgentRunner event for a different work item")
+            return
+        if event.type == "execution_history_start":
+            count = data.get("chunks")
+            digest = data.get("sha256")
+            if (
+                isinstance(count, bool)
+                or not isinstance(count, int)
+                or count < 0
+                or count > 100_000
+                or not isinstance(digest, str)
+            ):
+                LOGGER.warning("Ignoring invalid AgentRunner history header")
+                self._history_chunks = []
+                self._history_sha256 = None
+                return
+            self._history_chunks = [""] * count
+            self._history_sha256 = digest
+            return
+        if event.type == "execution_history_chunk":
+            index, chunk = data.get("index"), data.get("data")
+            if (
+                isinstance(index, bool)
+                or not isinstance(index, int)
+                or not 0 <= index < len(self._history_chunks)
+                or not isinstance(chunk, str)
+            ):
+                LOGGER.warning("Ignoring invalid AgentRunner history chunk")
+                return
+            self._history_chunks[index] = chunk
+            return
+        if event.type == "execution_history_end":
+            encoded = "".join(self._history_chunks)
+            expected = data.get("chunks")
+            if (
+                isinstance(expected, bool)
+                or expected != len(self._history_chunks)
+                or self._history_sha256 is None
+                or hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+                != self._history_sha256
+            ):
+                LOGGER.warning("AgentRunner history was incomplete or corrupted")
+                return
+            try:
+                history = json.loads(encoded)
+            except json.JSONDecodeError:
+                LOGGER.warning("AgentRunner history JSON was invalid")
+                return
+            if not isinstance(history, dict):
+                LOGGER.warning("AgentRunner history must be an object")
+                return
+            self._persist_event(
+                RunnerEvent(
+                    execution_id=event.execution_id,
+                    sequence=event.sequence,
+                    type="execution_history",
+                    payload=history,
+                )
+            )
+            self._history_chunks = []
+            self._history_sha256 = None
+            return
+        self._persist_event(event)
+        if event.type == "runner_error":
+            self.error = {
+                "operation": "error",
+                "phase": data.get("phase"),
+                "message": data.get("message"),
+                **data,
+            }
+            return
+        if event.type != "registry":
+            return
+        payload_identity = data.get("identity")
         if payload_identity is not None and payload_identity != {
             "source": self._identity.source,
             "connection_id": self._identity.connection_id,
@@ -467,30 +570,40 @@ class _RegistryEventChannel:
         }:
             LOGGER.warning("Ignoring AgentRunner event for a different work item")
             return
-        if event.get("operation") == "error":
-            self.error = event
-            return
+        if (
+            data.get("operation") == "event"
+            and isinstance(data.get("message"), str)
+            and data["message"].startswith("Failed:")
+        ):
+            self.failure_reported = True
         if self._registry is None:
             return
         try:
-            operation = event.get("operation")
+            operation = data.get("operation")
             if operation == "update":
-                fields = dict(event.get("fields", {}))
+                fields = dict(data.get("fields", {}))
                 if not self._expose_workspace:
                     fields.pop("workspace", None)
-                self._registry.update(
-                    self._identity, event["phase"], **fields
-                )
+                self._registry.update(self._identity, data["phase"], **fields)
             elif operation == "event":
-                self._registry.event(self._identity, event["message"])
+                self._registry.event(self._identity, data["message"])
             elif operation == "workflow_event":
-                self._registry.workflow_event(self._identity, event["change"])
+                self._registry.workflow_event(self._identity, data["change"])
             elif operation == "finish":
                 self._registry.finish(
-                    self._identity, event["status"], event.get("error")
+                    self._identity, data["status"], data.get("error")
                 )
         except (KeyError, TypeError, ValueError):
             LOGGER.exception("Could not apply AgentRunner event to server registry")
+
+    def _persist_event(self, event: RunnerEvent) -> None:
+        if self._event_handler is None:
+            return
+        try:
+            self._event_handler(event.model_dump(mode="json"))
+        except Exception as error:
+            self.persistence_error = redact_output(str(error))[-1000:]
+            LOGGER.exception("Could not persist AgentRunner event")
 
 
 class LocalAgentRunner:
@@ -516,11 +629,18 @@ class LocalAgentRunner:
         local: LocalRunnerContext,
         *,
         registry: RunRegistry | None = None,
+        event_handler: Any | None = None,
     ) -> bool:
         item = execution.work_item
         identity = RunIdentity(item.source, item.connection_id, item.external_id)
         token = secrets.token_urlsafe(24)
-        channel = _RegistryEventChannel(token, registry, identity)
+        channel = _RegistryEventChannel(
+            token,
+            registry,
+            identity,
+            execution.execution_id,
+            event_handler=event_handler,
+        )
         cancel_event = (
             registry.cancellation_event(identity) if registry is not None else None
         )
@@ -573,6 +693,10 @@ class LocalAgentRunner:
                 watcher.join(timeout=1)
                 channel.finish()
 
+        if channel.persistence_error is not None:
+            from app.repositories.git.workspace import GitError
+
+            raise GitError("persistence", channel.persistence_error)
         if result.exit_code == 0:
             return True
         if result.exit_code == 1:
@@ -590,20 +714,15 @@ class LocalAgentRunner:
         raise GitError("workflow", details[-4000:])
 
 
-def emit_runner_event(token: str, event: Mapping[str, Any]) -> None:
-    """Write one private control record to stdout for the local supervisor."""
-    print(
-        f"{_EVENT_MARKER}{token}:" + json.dumps(dict(event), separators=(",", ":")),
-        flush=True,
-    )
-
-
 class RunnerRunRegistry(RunRegistry):
     """Child-process registry that mirrors only lifecycle metadata to its parent."""
 
-    def __init__(self, event_token: str) -> None:
+    def __init__(self, emitter: RunnerEventEmitter) -> None:
         super().__init__()
-        self._event_token = event_token
+        self._emitter = emitter
+
+    def _emit(self, payload: Mapping[str, Any]) -> None:
+        self._emitter.emit("registry", payload)
 
     def update(
         self,
@@ -618,14 +737,14 @@ class RunnerRunRegistry(RunRegistry):
             issue_key, phase, source=source, connection_id=connection_id, **fields
         )
         identity = _as_identity(issue_key, source, connection_id)
-        emit_runner_event(
-            self._event_token,
+        safe_fields = {key: value for key, value in fields.items() if key != "workspace"}
+        self._emit(
             {
                 "operation": "update",
                 "identity": _identity_payload(identity),
                 "phase": phase,
-                "fields": fields,
-            },
+                "fields": safe_fields,
+            }
         )
 
     def event(
@@ -637,9 +756,13 @@ class RunnerRunRegistry(RunRegistry):
         connection_id: str = "default",
     ) -> None:
         super().event(issue_key, message, source=source, connection_id=connection_id)
-        emit_runner_event(
-            self._event_token,
-            {"operation": "event", "message": message},
+        identity = _as_identity(issue_key, source, connection_id)
+        self._emit(
+            {
+                "operation": "event",
+                "identity": _identity_payload(identity),
+                "message": message,
+            }
         )
 
     def workflow_event(
@@ -653,9 +776,13 @@ class RunnerRunRegistry(RunRegistry):
         super().workflow_event(
             issue_key, change, source=source, connection_id=connection_id
         )
-        emit_runner_event(
-            self._event_token,
-            {"operation": "workflow_event", "change": change},
+        identity = _as_identity(issue_key, source, connection_id)
+        self._emit(
+            {
+                "operation": "workflow_event",
+                "identity": _identity_payload(identity),
+                "change": change,
+            }
         )
 
     def finish(
@@ -670,9 +797,14 @@ class RunnerRunRegistry(RunRegistry):
         super().finish(
             issue_key, status, error, source=source, connection_id=connection_id
         )
-        emit_runner_event(
-            self._event_token,
-            {"operation": "finish", "status": status, "error": error},
+        identity = _as_identity(issue_key, source, connection_id)
+        self._emit(
+            {
+                "operation": "finish",
+                "identity": _identity_payload(identity),
+                "status": status,
+                "error": error,
+            }
         )
 
 
@@ -802,6 +934,11 @@ def prepare_agent_execution(
         base_commit_sha=base_commit_sha,
         execution_id=str(uuid4()),
         attempt=store.next_task_execution_attempt(identity),
+        protected_regression_tests=store.protected_regression_tests(
+            item.source,
+            item.external_id,
+            connection_id=item.connection_id,
+        ),
         followup_workspace=followup_workspace,
     )
     local = LocalRunnerContext.from_task(
@@ -823,12 +960,21 @@ def run_persisted_execution(
     store: RunStore,
     *,
     registry: RunRegistry | None = None,
+    failure_reporter: Callable[[str], None] | None = None,
 ) -> bool:
     """Persist the portable contract and lifecycle around a backend launch."""
     validate = getattr(runner, "validate", None)
     if callable(validate):
         validate(execution, local)
     item = execution.work_item
+    host_item = item.to_work_item(
+        local.workspace_root / item.external_id,
+        repository=execution.repository,
+        base_branch=execution.base_branch,
+        branch=execution.branch_name
+        or f"{local.default_branch_prefix}/{item.external_id}",
+    )
+    work_item_db_id = store.save_work_item(host_item)
     identity = RunIdentity(item.source, item.connection_id, item.external_id)
     while True:
         try:
@@ -838,6 +984,7 @@ def run_persisted_execution(
                 execution.attempt,
                 execution.base_commit_sha,
                 execution.model_dump(mode="json"),
+                work_item_db_id=work_item_db_id,
             )
             break
         except TaskExecutionAttemptConflict:
@@ -847,9 +994,34 @@ def run_persisted_execution(
     store.update_task_execution(execution.execution_id, "RUNNING")
     backend = getattr(runner, "runtime_backend", "local")
     store.update_task_execution_runtime(execution.execution_id, backend)
+    failure_reported = False
+
+    def persist_event(value: Mapping[str, Any]) -> None:
+        nonlocal failure_reported
+        store.apply_runner_event(value)
+        if (
+            value.get("type") == "registry"
+            and isinstance(value.get("payload"), Mapping)
+            and value["payload"].get("operation") == "event"
+            and isinstance(value["payload"].get("message"), str)
+            and value["payload"]["message"].startswith("Failed:")
+        ):
+            failure_reported = True
+
     try:
         try:
-            succeeded = runner.run(execution, local, registry=registry)
+            import inspect
+
+            parameters = inspect.signature(runner.run).parameters.values()
+            supports_event_handler = any(
+                parameter.name == "event_handler"
+                or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters
+            )
+            runner_options = {"registry": registry}
+            if supports_event_handler:
+                runner_options["event_handler"] = persist_event
+            succeeded = runner.run(execution, local, **runner_options)
         finally:
             store.update_task_execution_runtime(
                 execution.execution_id,
@@ -857,9 +1029,14 @@ def run_persisted_execution(
                 getattr(runner, "runtime_id", None),
             )
     except Exception as error:
-        store.update_task_execution(
+        store.finish_task_execution(
             execution.execution_id, "FAILED", redact_output(str(error))[-4000:]
         )
+        if not failure_reported and failure_reporter is not None:
+            try:
+                failure_reporter(redact_output(str(error))[-1500:])
+            except Exception:
+                LOGGER.exception("Could not publish runner failure to tracker")
         raise
     snapshot = registry.get(identity) if registry is not None else None
     status = (
@@ -869,7 +1046,7 @@ def run_persisted_execution(
         if snapshot is not None and snapshot.get("status") == "CANCELLED"
         else "FAILED"
     )
-    store.update_task_execution(execution.execution_id, status)
+    store.finish_task_execution(execution.execution_id, status)
     return succeeded
 
 

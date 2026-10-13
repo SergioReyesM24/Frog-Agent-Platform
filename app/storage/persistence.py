@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -67,6 +69,7 @@ _task_executions = Table(
     Column("source", String, nullable=False),
     Column("connection_id", String, nullable=False),
     Column("work_item_id", String, nullable=False),
+    Column("work_item_db_id", ForeignKey("work_items.id")),
     Column("attempt", Integer, nullable=False),
     Column("base_commit_sha", String, nullable=False),
     Column("spec", JSON, nullable=False),
@@ -77,6 +80,21 @@ _task_executions = Table(
     Column("created_at", String, nullable=False),
     Column("started_at", String),
     Column("finished_at", String),
+)
+_runner_events = Table(
+    "runner_events",
+    _metadata,
+    Column(
+        "execution_id",
+        ForeignKey("task_executions.execution_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("sequence", Integer, primary_key=True),
+    Column("schema_version", Integer, nullable=False),
+    Column("type", String, nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("payload_hash", String, nullable=False),
+    Column("received_at", String, nullable=False),
 )
 Index(
     "uq_task_executions_work_item_attempt",
@@ -102,6 +120,7 @@ _workflow_runs = Table(
     Column("current_step", String),
     Column("started_at", String, nullable=False),
     Column("finished_at", String),
+    Column("error", String),
 )
 _step_runs = Table(
     "step_runs",
@@ -117,6 +136,7 @@ _step_runs = Table(
     Column("exit_code", Integer),
     Column("stdout", String),
     Column("stderr", String),
+    Column("error", String),
 )
 _agent_runs = Table(
     "agent_runs",
@@ -233,6 +253,42 @@ def _insert_id(connection, table: Table, **values: Any) -> int:
     return int(
         connection.execute(insert(table).values(**values)).inserted_primary_key[0]
     )
+
+
+def _require_mapping(value: Any, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"Runner history {name} must be an object")
+    return value
+
+
+def _required_string(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Runner history {name} must be a nonempty string")
+    return value
+
+
+def _required_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Runner history {name} must be an integer")
+    return value
+
+
+def _remap_runner_ids(
+    value: Any, run_ids: Mapping[int, int], step_ids: Mapping[int, int]
+) -> Any:
+    if isinstance(value, list):
+        return [_remap_runner_ids(item, run_ids, step_ids) for item in value]
+    if not isinstance(value, Mapping):
+        return value
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if key in {"run_id", "parent_run_id"} and isinstance(item, int):
+            result[key] = run_ids.get(item, item)
+        elif key in {"step_run_id", "agent_run_id"} and isinstance(item, int):
+            result[key] = step_ids.get(item, item)
+        else:
+            result[key] = _remap_runner_ids(item, run_ids, step_ids)
+    return result
 
 
 def _upsert(
@@ -467,6 +523,7 @@ _run_columns = (
     _workflow_runs.c.current_step,
     _workflow_runs.c.started_at,
     _workflow_runs.c.finished_at,
+    _workflow_runs.c.error,
 )
 
 
@@ -790,6 +847,21 @@ class RunStore:
                     connection.exec_driver_sql(
                         "ALTER TABLE workflow_runs ADD COLUMN execution_id VARCHAR"
                     )
+                if "error" not in columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE workflow_runs ADD COLUMN error VARCHAR"
+                    )
+            if "step_runs" in tables:
+                step_columns = {
+                    column["name"]
+                    for column in sqlalchemy_inspect(connection).get_columns(
+                        "step_runs"
+                    )
+                }
+                if "error" not in step_columns:
+                    connection.exec_driver_sql(
+                        "ALTER TABLE step_runs ADD COLUMN error VARCHAR"
+                    )
             if "task_executions" in tables:
                 execution_columns = {
                     column["name"]
@@ -797,10 +869,14 @@ class RunStore:
                         "task_executions"
                     )
                 }
-                for name in ("runtime_backend", "runtime_id"):
+                for name, sql_type in (
+                    ("runtime_backend", "VARCHAR"),
+                    ("runtime_id", "VARCHAR"),
+                    ("work_item_db_id", "INTEGER"),
+                ):
                     if name not in execution_columns:
                         connection.exec_driver_sql(
-                            f"ALTER TABLE task_executions ADD COLUMN {name} VARCHAR"
+                            f"ALTER TABLE task_executions ADD COLUMN {name} {sql_type}"
                         )
             if "agent_runs" in tables:
                 agent_columns = {
@@ -910,6 +986,8 @@ class RunStore:
         attempt: int,
         base_commit_sha: str,
         spec: dict[str, Any],
+        *,
+        work_item_db_id: int | None = None,
     ) -> None:
         """Persist the portable execution contract before a runner is launched."""
         if attempt < 1:
@@ -922,6 +1000,7 @@ class RunStore:
                         source=identity.source,
                         connection_id=identity.connection_id,
                         work_item_id=identity.external_id,
+                        work_item_db_id=work_item_db_id,
                         attempt=attempt,
                         base_commit_sha=base_commit_sha,
                         spec=spec,
@@ -966,6 +1045,266 @@ class RunStore:
             )
             if result.rowcount != 1:
                 raise ValueError("Task execution status transition is invalid")
+
+    def finish_task_execution(
+        self, execution_id: str, status: str, error: str | None = None
+    ) -> None:
+        """Close the execution and any child workflow/step left running atomically."""
+        if status not in {"SUCCESS", "FAILED", "CANCELLED"}:
+            raise ValueError("Unsupported terminal task execution status")
+        safe_error = redact_output(error)[-4000:] if error else None
+        timestamp = _now()
+        child_status = "INTERRUPTED" if status == "CANCELLED" else "FAILED"
+        child_error = safe_error or (
+            "Runner terminated before workflow state was finalized"
+        )
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_task_executions)
+                .where(_task_executions.c.execution_id == execution_id)
+                .where(_task_executions.c.status == "RUNNING")
+                .values(status=status, error=safe_error, finished_at=timestamp)
+            )
+            if result.rowcount != 1:
+                raise ValueError("Task execution status transition is invalid")
+            running_workflows = select(_workflow_runs.c.id).where(
+                _workflow_runs.c.execution_id == execution_id,
+                _workflow_runs.c.status == "RUNNING",
+            )
+            connection.execute(
+                update(_step_runs)
+                .where(_step_runs.c.workflow_run_id.in_(running_workflows))
+                .where(_step_runs.c.status == "RUNNING")
+                .values(
+                    status=child_status,
+                    error=child_error,
+                    finished_at=timestamp,
+                )
+            )
+            connection.execute(
+                update(_workflow_runs)
+                .where(_workflow_runs.c.execution_id == execution_id)
+                .where(_workflow_runs.c.status == "RUNNING")
+                .values(
+                    status=child_status,
+                    error=child_error,
+                    finished_at=timestamp,
+                )
+            )
+
+    def apply_runner_event(self, value: Mapping[str, Any]) -> bool:
+        """Persist one ordered runtime event and import its terminal history once."""
+        from app.runtime.events import RunnerEvent
+
+        event = RunnerEvent.model_validate(dict(value))
+        payload = _redact_json(event.payload)
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        stored_payload = (
+            {"run_count": len(payload.get("runs", [])), "event_count": len(payload.get("events", []))}
+            if event.type == "execution_history"
+            else payload
+        )
+        with self._engine.begin() as connection:
+            execution = connection.execute(
+                select(_task_executions.c.execution_id).where(
+                    _task_executions.c.execution_id == event.execution_id
+                )
+            ).scalar_one_or_none()
+            if execution is None:
+                raise ValueError("Runner event does not match a persisted execution")
+            existing = connection.execute(
+                select(_runner_events.c.payload_hash)
+                .where(_runner_events.c.execution_id == event.execution_id)
+                .where(_runner_events.c.sequence == event.sequence)
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing != payload_hash:
+                    raise ValueError("Runner event sequence was reused with new data")
+                return False
+            connection.execute(
+                insert(_runner_events).values(
+                    execution_id=event.execution_id,
+                    sequence=event.sequence,
+                    schema_version=event.schema_version,
+                    type=event.type,
+                    payload=stored_payload,
+                    payload_hash=payload_hash,
+                    received_at=_now(),
+                )
+            )
+            if event.type == "execution_history":
+                self._import_runner_history(
+                    connection, event.execution_id, payload
+                )
+        return True
+
+    def export_execution_history(
+        self, execution_id: str
+    ) -> dict[str, Any]:
+        """Return only workflow rows belonging to one disposable worker execution."""
+        with self._engine.connect() as connection:
+            runs = connection.execute(
+                select(_workflow_runs)
+                .where(_workflow_runs.c.execution_id == execution_id)
+                .order_by(_workflow_runs.c.id)
+            ).mappings()
+            snapshots: list[dict[str, Any]] = []
+            local_work_item_ids: set[int] = set()
+            for row in runs:
+                run = dict(row)
+                local_run_id = run["id"]
+                local_work_item_ids.add(run["work_item_id"])
+                steps = connection.execute(
+                    select(_step_runs)
+                    .where(_step_runs.c.workflow_run_id == local_run_id)
+                    .order_by(_step_runs.c.id)
+                ).mappings()
+                run["steps"] = []
+                run["agent_runs"] = []
+                for step_row in steps:
+                    step = dict(step_row)
+                    run["steps"].append(step)
+                    agent_rows = connection.execute(
+                        select(_agent_runs)
+                        .where(_agent_runs.c.step_run_id == step["id"])
+                        .order_by(_agent_runs.c.id)
+                    ).mappings()
+                    run["agent_runs"].extend(dict(agent) for agent in agent_rows)
+                snapshots.append(run)
+            event_rows: list[dict[str, Any]] = []
+            for work_item_id in sorted(local_work_item_ids):
+                rows = connection.execute(
+                    select(_events)
+                    .where(_events.c.work_item_id == work_item_id)
+                    .order_by(_events.c.id)
+                ).mappings()
+                event_rows.extend(dict(row) for row in rows)
+        return {
+            "runs": snapshots,
+            "events": event_rows,
+        }
+
+    def _import_runner_history(
+        self, connection: Connection, execution_id: str, payload: Mapping[str, Any]
+    ) -> None:
+        runs = payload.get("runs")
+        events = payload.get("events")
+        if not isinstance(runs, list) or not isinstance(events, list):
+            raise ValueError("Runner history payload is invalid")
+        work_item_db_id = connection.execute(
+            select(_task_executions.c.work_item_db_id).where(
+                _task_executions.c.execution_id == execution_id
+            )
+        ).scalar_one_or_none()
+        if isinstance(work_item_db_id, bool) or not isinstance(work_item_db_id, int):
+            raise ValueError("Execution has no durable work item record")
+        if connection.execute(
+            select(_work_items.c.id).where(_work_items.c.id == work_item_db_id)
+        ).scalar_one_or_none() is None:
+            raise ValueError("Runner history refers to an unknown work item")
+        if connection.execute(
+            select(_workflow_runs.c.id)
+            .where(_workflow_runs.c.execution_id == execution_id)
+            .limit(1)
+        ).scalar_one_or_none() is not None:
+            return
+
+        run_ids: dict[int, int] = {}
+        step_ids: dict[int, int] = {}
+        for raw_run in runs:
+            run = _require_mapping(raw_run, "workflow run")
+            old_id = _required_int(run.get("id"), "workflow run id")
+            values = {
+                "work_item_id": work_item_db_id,
+                "workflow_name": _required_string(run.get("workflow_name"), "workflow name"),
+                "status": _required_string(run.get("status"), "workflow status"),
+                "workflow_family": run.get("workflow_family"),
+                "parent_run_id": run.get("parent_run_id"),
+                "group_id": run.get("group_id"),
+                "execution_kind": run.get("execution_kind"),
+                "execution_id": execution_id,
+                "gate_status": run.get("gate_status"),
+                "current_step": run.get("current_step"),
+                "started_at": _required_string(run.get("started_at"), "workflow started_at"),
+                "finished_at": run.get("finished_at"),
+                "error": redact_output(run["error"])[-4000:]
+                if isinstance(run.get("error"), str)
+                else None,
+            }
+            run_ids[old_id] = _insert_id(connection, _workflow_runs, **values)
+
+        for raw_run in runs:
+            run = _require_mapping(raw_run, "workflow run")
+            new_run_id = run_ids[_required_int(run.get("id"), "workflow run id")]
+            raw_steps = run.get("steps")
+            raw_agents = run.get("agent_runs")
+            if not isinstance(raw_steps, list) or not isinstance(raw_agents, list):
+                raise ValueError("Runner history child rows are invalid")
+            for raw_step in raw_steps:
+                step = _require_mapping(raw_step, "step run")
+                old_id = _required_int(step.get("id"), "step run id")
+                step_ids[old_id] = _insert_id(
+                    connection,
+                    _step_runs,
+                    workflow_run_id=new_run_id,
+                    step_id=_required_string(step.get("step_id"), "step id"),
+                    step_type=_required_string(step.get("step_type"), "step type"),
+                    status=_required_string(step.get("status"), "step status"),
+                    started_at=_required_string(step.get("started_at"), "step started_at"),
+                    finished_at=step.get("finished_at"),
+                    attempt=_required_int(step.get("attempt"), "step attempt"),
+                    exit_code=step.get("exit_code"),
+                    stdout=redact_output(step.get("stdout") or ""),
+                    stderr=redact_output(step.get("stderr") or ""),
+                    error=redact_output(step["error"])[-4000:]
+                    if isinstance(step.get("error"), str)
+                    else None,
+                )
+            for raw_agent in raw_agents:
+                agent = _require_mapping(raw_agent, "agent run")
+                local_step_id = _required_int(agent.get("step_run_id"), "agent step id")
+                if local_step_id not in step_ids:
+                    raise ValueError("Agent run refers to an unknown step")
+                _insert_id(
+                    connection,
+                    _agent_runs,
+                    step_run_id=step_ids[local_step_id],
+                    backend=_required_string(agent.get("backend"), "agent backend"),
+                    role=_required_string(agent.get("role"), "agent role"),
+                    prompt=redact_output(agent.get("prompt") or ""),
+                    raw_output=redact_output(agent.get("raw_output") or ""),
+                    parsed_output=_redact_json(agent.get("parsed_output")),
+                    exit_code=agent.get("exit_code"),
+                    session_id=None,
+                    active_pid=None,
+                    started_at=_required_string(agent.get("started_at"), "agent started_at"),
+                    finished_at=_required_string(agent.get("finished_at"), "agent finished_at"),
+                )
+
+        for raw_event in events:
+            event_row = _require_mapping(raw_event, "workflow event")
+            local_work_item_id = _required_int(
+                event_row.get("work_item_id"), "event work item id"
+            )
+            if local_work_item_id not in {
+                _required_int(_require_mapping(run, "workflow run").get("work_item_id"), "run work item id")
+                for run in runs
+            }:
+                raise ValueError("Runner event refers to an unknown work item")
+            event_payload = _remap_runner_ids(
+                event_row.get("payload"), run_ids, step_ids
+            )
+            _insert_id(
+                connection,
+                _events,
+                work_item_id=work_item_db_id,
+                type=_required_string(event_row.get("type"), "event type"),
+                payload=_redact_json(event_payload),
+                created_at=_required_string(event_row.get("created_at"), "event created_at"),
+            )
 
     def update_task_execution_runtime(
         self, execution_id: str, backend: str, runtime_id: str | None = None
@@ -1540,6 +1879,7 @@ class RunStore:
                     _step_runs.c.exit_code,
                     _step_runs.c.started_at,
                     _step_runs.c.finished_at,
+                    _step_runs.c.error,
                 )
                 .where(_step_runs.c.workflow_run_id == run_id)
                 .order_by(_step_runs.c.id)

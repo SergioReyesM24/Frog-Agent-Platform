@@ -100,6 +100,7 @@ class TaskExecutionContext:
     cancellation: Any | None = None
     execution_id: str | None = None
     base_commit_sha: str | None = None
+    protected_regression_tests: tuple[Mapping[str, str], ...] | None = None
     runtime_factory: Callable[..., Any] = create_repository_runtime
     runner_factory: Callable[..., ProcessRunner] = ProcessRunner
 
@@ -331,8 +332,12 @@ def execute_task(
         try:
             protected_regression_tests = tuple(
                 RegressionConfirmed(test["path"], test["sha256"])
-                for test in run_store.protected_regression_tests(
-                    item.source, key, connection_id=item.connection_id
+                for test in (
+                    context.protected_regression_tests
+                    if context.protected_regression_tests is not None
+                    else run_store.protected_regression_tests(
+                        item.source, key, connection_id=item.connection_id
+                    )
                 )
             )
             regression_baseline = regression_verifier.capture_baseline(

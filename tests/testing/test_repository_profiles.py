@@ -1,6 +1,9 @@
 import asyncio
+import subprocess
+import sys
 import tempfile
 import unittest
+import venv
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -12,6 +15,7 @@ from app.testing.profiles import (
     JUnitCommandProfile,
     JUnitOutcome,
     PythonPytestProfile,
+    _resolve_python_interpreter,
 )
 from app.workflows.bug_planning import bug_agent_plan
 from app.workflows.engine import AgentExecutionContext
@@ -139,6 +143,24 @@ class RepositoryProfileTest(unittest.TestCase):
                 "spec/new.test.js",
             ],
         )
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Requires Linux venv symlinks")
+    def test_linux_python_interpreter_keeps_virtual_environment_semantics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            venv_path = workspace / ".venv"
+            venv.EnvBuilder(with_pip=False).create(venv_path)
+            lexical_python = venv_path / "bin" / "python"
+
+            selected = _resolve_python_interpreter(workspace, ".venv/bin/python")
+            output = subprocess.check_output(
+                [selected, "-c", "import sys; print(sys.prefix); print(sys.base_prefix)"],
+                text=True,
+            ).splitlines()
+
+            self.assertEqual(Path(selected), lexical_python)
+            self.assertNotEqual(output[0], output[1])
+            self.assertEqual(Path(output[0]), venv_path)
 
     def test_junit_profile_requires_explicit_report_and_test_path_contract(self):
         with self.assertRaisesRegex(ValueError, "junit_report"):

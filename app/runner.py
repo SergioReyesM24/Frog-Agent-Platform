@@ -6,6 +6,7 @@ import argparse
 import logging
 import os
 import sys
+import tempfile
 import threading
 import json
 from dataclasses import replace
@@ -28,17 +29,60 @@ from app.runtime.agent_runner import (
     LocalRunnerContext,
     LocalWorkspaceProvider,
     RunnerRunRegistry,
-    emit_runner_event,
     pin_agent_providers,
     require_shared_database,
 )
+from app.runtime.events import RunnerEventEmitter
 from app.runtime.process_runner import RunCancelled
-from app.storage.persistence import open_run_store
+from app.runtime.redaction import redact_output
+from app.storage.persistence import RunStore, open_run_store
 from app.testing.configuration import create_repository_test_profile
 from app.workflows.engine import generic_agent_plan
 from app.workflows.tasks import TaskExecutionContext, execute_task
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _sanitize_history_paths(value, paths):
+    replacements = sorted(
+        {str(Path(path)) for path in paths if path is not None},
+        key=len,
+        reverse=True,
+    )
+    if isinstance(value, str):
+        result = value
+        for path in replacements:
+            result = result.replace(path, "<runner-path>")
+            result = result.replace(path.replace("\\", "/"), "<runner-path>")
+        return result
+    if isinstance(value, list):
+        return [_sanitize_history_paths(item, paths) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _sanitize_history_paths(item, paths) for key, item in value.items()
+        }
+    return value
+
+
+def _structured_error(error: Exception) -> dict:
+    cause = error
+    seen = set()
+    while cause.__cause__ is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        cause = cause.__cause__
+    response = getattr(cause, "response", None)
+    status_code = getattr(cause, "status_code", None)
+    if status_code is None and response is not None:
+        status_code = getattr(response, "status_code", None)
+    return {
+        "provider": getattr(error, "provider", None)
+        or getattr(cause, "provider", None),
+        "operation": getattr(error, "operation", None)
+        or getattr(cause, "operation", None),
+        "error_type": type(cause).__name__,
+        "http_status": status_code if isinstance(status_code, int) else None,
+        "message": redact_output(str(cause))[-4000:],
+    }
 
 
 class _EphemeralWorkspaceRetention:
@@ -133,6 +177,7 @@ def _run_linear(
     local: LocalRunnerContext | DockerRunnerContext,
     registry,
     store,
+    control_store,
     git,
     item,
     plan,
@@ -177,7 +222,7 @@ def _run_linear(
     else:
         resume_backends, resume_environment = create_resume_configuration(environment)
         retention = WorkspaceRetention(
-            store,
+            control_store or store,
             WorkspaceRetentionPolicy.from_config(config),
             source="linear",
             connection_id=connection_id,
@@ -223,6 +268,9 @@ def _run_linear(
             registry=registry,
             execution_id=execution.execution_id,
             base_commit_sha=execution.base_commit_sha,
+            protected_regression_tests=tuple(
+                execution.protected_regression_tests
+            ),
             cancellation=_WorkerCancellation(
                 registry.cancellation_event(
                     item.external_id,
@@ -239,6 +287,7 @@ def _run_jira(
     local: LocalRunnerContext | DockerRunnerContext,
     registry,
     store,
+    control_store,
     git,
     item,
     plan,
@@ -260,7 +309,7 @@ def _run_jira(
         retention = _EphemeralWorkspaceRetention("jira", item.connection_id)
     else:
         retention = _jira_workspace_retention(
-            store,
+            control_store or store,
             config,
             client,
             orchestrator_url=local.control_plane_url or "http://127.0.0.1:8000",
@@ -293,6 +342,7 @@ def _run_jira(
         registry=registry,
         execution_id=execution.execution_id,
         base_commit_sha=execution.base_commit_sha,
+        protected_regression_tests=tuple(execution.protected_regression_tests),
         cancellation=_WorkerCancellation(
             registry.cancellation_event(
                 item.external_id,
@@ -307,7 +357,7 @@ def _run_jira(
 def execute_input(
     execution: AgentExecutionSpec,
     local: LocalRunnerContext | DockerRunnerContext,
-    event_token: str,
+    emitter: RunnerEventEmitter,
     cancel_file: Path,
 ) -> bool:
     docker_context = isinstance(local, DockerRunnerContext)
@@ -366,7 +416,7 @@ def execute_input(
         execution.work_item.connection_id,
         execution.work_item.external_id,
     )
-    registry = RunnerRunRegistry(event_token)
+    registry = RunnerRunRegistry(emitter)
     registry.start(identity)
     cancellation_event = registry.cancellation_event(identity)
     assert cancellation_event is not None
@@ -386,9 +436,33 @@ def execute_input(
     ticket_env_source = (
         Path("/workspace/.env.agent") if docker_context else local.ticket_env_source
     )
-    store = open_run_store(
-        config, config_root, recover=False, initialize_schema=False
+    control_store = (
+        None
+        if docker_context
+        else open_run_store(config, config_root, recover=False, initialize_schema=False)
     )
+    local_state_directory = (
+        None
+        if docker_context
+        else tempfile.TemporaryDirectory(prefix="frog-runner-state-")
+    )
+    store = (
+        open_run_store(config, config_root, recover=False, initialize_schema=True)
+        if docker_context
+        else RunStore(Path(local_state_directory.name) / "orchestrator.db")
+    )
+    if store.get_task_execution(execution.execution_id) is None:
+        store.create_task_execution(
+            execution.execution_id,
+            identity,
+            execution.attempt,
+            execution.base_commit_sha,
+            execution.model_dump(mode="json"),
+        )
+        store.update_task_execution(execution.execution_id, "RUNNING")
+        store.update_task_execution_runtime(
+            execution.execution_id, "docker" if docker_context else "local"
+        )
     git = GitWorkspace(
         repository_path,
         execution.base_branch,
@@ -408,12 +482,14 @@ def execute_input(
     )
     try:
         if item.source == "jira":
-            return _run_jira(
-                execution, local, registry, store, git, item, plan, config
+            succeeded = _run_jira(
+                execution, local, registry, store, control_store, git, item, plan, config
             )
-        return _run_linear(
-            execution, local, registry, store, git, item, plan, config
-        )
+        else:
+            succeeded = _run_linear(
+                execution, local, registry, store, control_store, git, item, plan, config
+            )
+        return succeeded
     except RunCancelled:
         retention = None
         try:
@@ -427,7 +503,7 @@ def execute_input(
                     _EphemeralWorkspaceRetention("linear", item.connection_id)
                     if docker_context
                     else WorkspaceRetention(
-                        store,
+                        control_store or store,
                         WorkspaceRetentionPolicy.from_config(config),
                         source="linear",
                         connection_id=item.connection_id,
@@ -445,7 +521,7 @@ def execute_input(
                     )
                 else:
                     retention = _jira_workspace_retention(
-                        store,
+                        control_store or store,
                         config,
                         JiraClient.from_environment(),
                         orchestrator_url=local.control_plane_url
@@ -465,8 +541,28 @@ def execute_input(
             registry.finish(identity, "CANCELLED", "Cancelled by user")
         return False
     finally:
+        try:
+            history = store.export_execution_history(execution.execution_id)
+            if not docker_context:
+                history = _sanitize_history_paths(
+                    history,
+                    (
+                        local.config_path,
+                        local.config_root,
+                        local.repository_path,
+                        local.workspace_root,
+                        local.ticket_env_source,
+                    ),
+                )
+            emitter.emit_history(history)
+        except Exception as error:
+            LOGGER.exception("Could not export runner workflow history: %s", error)
         watcher.close()
         store.close()
+        if control_store is not None:
+            control_store.close()
+        if local_state_directory is not None:
+            local_state_directory.cleanup()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -474,6 +570,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--event-token", required=True)
     parser.add_argument("--cancel-file", required=True, type=Path)
     args = parser.parse_args(argv)
+    emitter = None
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw)
@@ -482,24 +579,27 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(payload, dict) and "docker" in payload
             else LocalAgentRunnerRequest.model_validate_json(raw)
         )
+        emitter = RunnerEventEmitter(args.event_token, request.execution.execution_id)
         if isinstance(request, DockerAgentRunnerRequest):
             _prepare_cli_home_directories()
         success = execute_input(
             request.execution,
             request.docker if isinstance(request, DockerAgentRunnerRequest) else request.local,
-            args.event_token,
+            emitter,
             args.cancel_file,
         )
         return 0 if success else 1
     except Exception as error:
-        from app.runtime.redaction import redact_output
-
         phase = getattr(error, "phase", "workflow")
+        details = _structured_error(error)
         message = redact_output(str(error))
-        emit_runner_event(
-            args.event_token,
-            {"operation": "error", "phase": phase, "message": message[-4000:]},
-        )
+        if emitter is not None:
+            payload = {
+                "phase": phase,
+                **details,
+                "message": message[-4000:] or details["message"],
+            }
+            emitter.emit("runner_error", payload)
         print(f"AgentRunner failed: {message}", file=sys.stderr, flush=True)
         return 2
 

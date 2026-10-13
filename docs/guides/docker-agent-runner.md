@@ -7,7 +7,7 @@ El backend Docker ejecuta un workflow Jira o Linear completo en un contenedor Li
 - Docker Engine accesible desde el proceso servidor, con imágenes Linux habilitadas.
 - El remoto Git debe ser accesible desde el contenedor y tener una URL portable, preferiblemente HTTPS.
 - Credenciales de agentes, Git y tracker disponibles como variables en el entorno del servidor cuando la tarea las necesite.
-- Para compartir historial, un SQLite local o una base de datos de red alcanzable desde el contenedor. Para despliegues concurrentes se recomienda PostgreSQL.
+- El control plane conserva el historial en SQLite local o en una base de datos de red. El contenedor no recibe acceso a esa base.
 
 Construye la imagen desde la raíz del repositorio:
 
@@ -53,26 +53,32 @@ Un repositorio configurado solo por ruta local se rechaza antes de persistir el 
 
 Los commits usan `git_author_name` y `git_author_email` de `agent_runner`, que por defecto identifican al bot como Frog Agent. Configura esos campos para asignar otra identidad; no se lee ni monta el `.gitconfig` global del servidor.
 
-## Store compartido
+## Persistencia y eventos
 
-Con `database_path` o una URL SQLite, el runner monta únicamente el directorio que contiene la base de datos en `/frog-data`; el checkout permanece en tmpfs. Ese bind requiere que el daemon Docker vea el path del host servidor. SQLite sirve para desarrollo y concurrencia baja, pero PostgreSQL evita depender del filesystem compartido del escritorio para varios runners.
+El runner mantiene un SQLite temporal en `/tmp`, dentro del tmpfs del contenedor. Al terminar envía el historial de workflows mediante eventos JSON versionados por `execution_id` y secuencia. El proceso servidor deduplica los eventos e importa el historial. La imagen no monta `/frog-data` ni recibe `database_url`, `DATABASE_URL` o credenciales de base de datos.
 
-Para una base de datos de red, guarda la URL en el entorno y referencia solo el nombre en la configuración:
+`LocalAgentRunner` usa el mismo almacén temporal para el historial de workflow y lo devuelve por el mismo canal. En modo local todavía pasa el `RunStore` del servidor a la política de retención de workspaces: esa política consulta el workspace retenido antes del trabajo y guarda su registro/outcome al terminar. Es la única escritura de estado del servidor que permanece en el proceso hijo local; Docker usa retención efímera y no hace esas operaciones.
 
-```json
-{
-  "database_url_env": "FROG_DATABASE_URL",
-  "agent_runner": { "backend": "docker" }
-}
-```
+La importación del historial se envía en fragmentos para mantener acotado cada frame stdout. Mientras el workflow corre, el proceso servidor recibe también los eventos de estado existentes. Si el runtime termina sin entregar el historial, la finalización atómica de la ejecución cierra cualquier workflow o step que hubiese quedado en `RUNNING` y conserva el error en la base del control plane.
 
-El valor de `FROG_DATABASE_URL` se importa al contenedor bajo el mismo nombre. No pongas credenciales de base de datos en `database_url`; usa `database_url_env` para mantenerlas fuera del JSON del worker.
+El canal semántico es independiente de stdout; stdout es el transporte actual de los runners local y Docker. Un runner remoto podrá enviar los mismos eventos por HTTP sin cambiar su formato.
 
 ## Aislamiento y comportamiento
 
 El contenedor se ejecuta como usuario sin privilegios, con raíz de solo lectura y `/workspace`, `/tmp` y home temporales. No se monta el socket Docker. `/workspace` desaparece al terminar; Git push, el tracker y el store compartido conservan los resultados duraderos. Docker recibe los logs de salida, y el control plane actualiza estados y cancela eliminando el contenedor.
 
-Este hito no implementa reconciliación después de un reinicio del servidor, reintentos automáticos, retención del checkout, Kubernetes, PVC, Helm, KEDA ni autoscaling. Reiniciar el control plane puede marcar una ejecución activa como `INTERRUPTED` sin comprobar si Docker sigue ejecutándola.
+El runner todavía publica directamente comentarios y estados de Linear/Jira, por lo que sigue recibiendo credenciales de esos trackers. Mover ese reporting al control plane es un paso de seguridad pendiente. Tampoco se implementan reintentos automáticos, retención del checkout, Kubernetes, PVC, Helm, KEDA ni autoscaling.
+
+## Smoke test Codex + Azure
+
+Esta prueba usa solo la imagen, Codex CLI y Azure; crea `smoke.txt` dentro del tmpfs del contenedor y no llama a Linear ni a GitHub. Por defecto usa el deployment `gpt-6-luna` y el endpoint configurado en este proyecto. El nombre de modelo de Azure debe coincidir con un deployment creado en ese recurso.
+
+```powershell
+docker build -f Dockerfile.runner -t frog-agent-runner:latest .
+.\scripts\smoke_azure_codex.ps1
+```
+
+El script toma `AZURE_OPENAI_API_KEY` del entorno del proceso o de `.env`; nunca la imprime. Si Azure responde que no existe el deployment, configura o despliega `gpt-6-luna` en el recurso y vuelve a ejecutar la prueba.
 
 ## Validación
 

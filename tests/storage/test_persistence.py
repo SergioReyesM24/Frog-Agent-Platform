@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
 from app.domain import RunIdentity, WorkItem
+from app.runtime.events import RunnerEvent
 from app.storage.persistence import NormalizedFixRequest, RunStore, open_run_store
 
 
@@ -867,3 +868,112 @@ class RunStoreTest(unittest.TestCase):
                 self.assertNotIn("sensitive-token", json.dumps((agent, step)))
                 self.assertNotIn("sensitive-token", json.dumps(work_item))
                 self.assertIn("[redacted]", agent[0])
+
+    def test_terminal_execution_atomically_reconciles_running_workflow_and_step(self):
+        item_id = self.store.save_work_item(self.work_item())
+        identity = RunIdentity("jira", "default", "ABC-1")
+        execution_id = "execution-reconcile"
+        self.store.create_task_execution(
+            execution_id, identity, 1, "a" * 40, {"execution_id": execution_id}
+        )
+        self.store.update_task_execution(execution_id, "RUNNING")
+        run_id = self.store.start_workflow(
+            item_id, "ticket-workflow", execution_id=execution_id
+        )
+        step_id = self.store.start_step(run_id, "implement", "agent")
+
+        with patch.object(
+            self.store,
+            "finish_step",
+            side_effect=sqlite3.OperationalError("unable to open database file"),
+        ):
+            with self.assertRaisesRegex(
+                sqlite3.OperationalError, "unable to open database file"
+            ):
+                self.store.finish_step(step_id, "SUCCESS")
+
+        self.store.finish_task_execution(
+            execution_id, "FAILED", "sqlite: unable to open database file"
+        )
+
+        execution = self.store.get_task_execution(execution_id)
+        snapshot = self.store.get_run(run_id)
+        self.assertEqual(execution["status"], "FAILED")
+        self.assertIn("unable to open database file", execution["error"])
+        self.assertEqual(snapshot["status"], "FAILED")
+        self.assertEqual(snapshot["steps"][0]["status"], "FAILED")
+        self.assertIn("unable to open database file", snapshot["error"])
+        self.assertIn("unable to open database file", snapshot["steps"][0]["error"])
+
+    def test_runner_history_import_is_ordered_idempotent_and_remaps_storage_ids(self):
+        item_id = self.store.save_work_item(self.work_item())
+        identity = RunIdentity("jira", "default", "ABC-1")
+        execution_id = "execution-runner-history"
+        self.store.create_task_execution(
+            execution_id,
+            identity,
+            1,
+            "b" * 40,
+            {"execution_id": execution_id},
+            work_item_db_id=item_id,
+        )
+        self.store.update_task_execution(execution_id, "RUNNING")
+        event = RunnerEvent(
+            execution_id=execution_id,
+            sequence=2,
+            type="execution_history",
+            payload={
+                "runs": [
+                    {
+                        "id": 17,
+                        "work_item_id": 1,
+                        "workflow_name": "ticket-workflow",
+                        "status": "SUCCESS",
+                        "workflow_family": None,
+                        "parent_run_id": None,
+                        "group_id": None,
+                        "execution_kind": None,
+                        "execution_id": execution_id,
+                        "gate_status": None,
+                        "current_step": "implement",
+                        "started_at": "2026-10-13T00:00:00+00:00",
+                        "finished_at": "2026-10-13T00:01:00+00:00",
+                        "error": None,
+                        "steps": [
+                            {
+                                "id": 29,
+                                "workflow_run_id": 17,
+                                "step_id": "implement",
+                                "step_type": "agent",
+                                "status": "SUCCESS",
+                                "started_at": "2026-10-13T00:00:10+00:00",
+                                "finished_at": "2026-10-13T00:00:50+00:00",
+                                "attempt": 1,
+                                "exit_code": 0,
+                                "stdout": "done",
+                                "stderr": "",
+                                "error": None,
+                            }
+                        ],
+                        "agent_runs": [],
+                    }
+                ],
+                "events": [
+                    {
+                        "id": 43,
+                        "work_item_id": 1,
+                        "type": "workflow_started",
+                        "payload": {"run_id": 17},
+                        "created_at": "2026-10-13T00:00:00+00:00",
+                    }
+                ],
+            },
+        )
+
+        self.assertTrue(self.store.apply_runner_event(event.model_dump(mode="json")))
+        self.assertFalse(self.store.apply_runner_event(event.model_dump(mode="json")))
+        run = self.store.list_runs()[0]
+        snapshot = self.store.get_run(run["id"])
+        self.assertEqual(run["execution_id"], execution_id)
+        self.assertEqual(snapshot["steps"][0]["status"], "SUCCESS")
+        self.assertEqual(snapshot["events"][0]["payload"], {"run_id": run["id"]})

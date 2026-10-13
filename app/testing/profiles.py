@@ -789,26 +789,43 @@ def _junit_summary(root: ET.Element) -> str:
 
 
 def _resolve_python_interpreter(workspace: Path, executable: str) -> str:
+    workspace = workspace.resolve(strict=True)
     normalized = executable.replace("\\", "/")
     portable_path = PurePosixPath(normalized)
     name = portable_path.stem.casefold()
     is_python = name in {"python", "python3", "py"} or name.startswith("python3.")
-    expected = (workspace.resolve() / default_python_test_command()[0]).resolve()
+    expected = workspace / default_python_test_command()[0]
     worktree_python_paths = {".venv/bin/python", ".venv/Scripts/python.exe"}
     if not is_python:
         raise ValueError("Python tests must use the worktree's .venv interpreter")
-    if len(portable_path.parts) == 1 or normalized in worktree_python_paths:
-        resolved = expected
+    if len(portable_path.parts) == 1:
+        candidate = expected
+    elif Path(executable).is_absolute():
+        candidate = Path(os.path.abspath(executable))
     else:
-        path = Path(executable)
-        resolved = path.resolve() if path.is_absolute() else (workspace / path).resolve()
-    if resolved != expected:
+        candidate = Path(os.path.abspath(workspace / Path(normalized)))
+    expected_lexical = Path(os.path.abspath(expected))
+    if candidate != expected_lexical and normalized not in worktree_python_paths:
         raise ValueError("Python tests must use the worktree's .venv interpreter")
-    if not expected.is_file():
+    try:
+        parent = expected.parent.resolve(strict=True)
+        target = expected.resolve(strict=True)
+    except OSError:
+        parent = target = None
+    if (
+        not expected.is_file()
+        or parent is None
+        or not parent.is_relative_to(workspace)
+        or target is None
+        or not target.is_file()
+        or (os.name != "nt" and not os.access(expected, os.X_OK))
+    ):
         raise ValueError(
             "Worktree Python interpreter is missing; run setup before tests"
         )
-    return str(expected)
+    # Keep the lexical venv path: Linux venvs commonly symlink python to the
+    # base interpreter, and resolving it would silently leave the environment.
+    return str(expected_lexical)
 
 
 def _resolve_workspace_command(workspace: Path, command: Sequence[str]) -> list[str]:

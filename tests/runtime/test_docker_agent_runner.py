@@ -16,6 +16,7 @@ from app.runtime.agent_runner import (
 )
 from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
 from app.runtime.process_runner import ProcessResult, RunCancelled
+from app.runtime.events import RunnerEvent
 from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
 
@@ -40,19 +41,24 @@ class _RecordingDockerRunner:
                 for argument in request.args
                 if argument.startswith("--event-token=")
             )
-            update = {
-                "operation": "update",
-                "identity": {
-                    "source": request_data.execution.work_item.source,
-                    "connection_id": request_data.execution.work_item.connection_id,
-                    "external_id": request_data.execution.work_item.external_id,
+            update = RunnerEvent(
+                execution_id=request_data.execution.execution_id,
+                sequence=1,
+                type="registry",
+                payload={
+                    "operation": "update",
+                    "identity": {
+                        "source": request_data.execution.work_item.source,
+                        "connection_id": request_data.execution.work_item.connection_id,
+                        "external_id": request_data.execution.work_item.external_id,
+                    },
+                    "phase": "RUNNING_AGENT",
+                    "fields": {
+                        "current_agent": "synthetic",
+                        "workspace": "/workspace/worktrees/TASK-1",
+                    },
                 },
-                "phase": "RUNNING_AGENT",
-                "fields": {
-                    "current_agent": "synthetic",
-                    "workspace": "/workspace/worktrees/TASK-1",
-                },
-            }
+            ).model_dump(mode="json")
             request.on_output(
                 "stdout",
                 "\x1eFROG_AGENT_RUNNER:" + token + ":" + json.dumps(update) + "\n",
@@ -193,7 +199,7 @@ class DockerAgentRunnerTest(unittest.TestCase):
         self.assertEqual(docker_request.docker.credential_environment, ["LINEAR_TEST_TOKEN"])
         self.assertEqual(
             docker_request.docker.configuration["database_path"],
-            "/frog-data/orchestrator.db",
+            "/tmp/orchestrator.db",
         )
         self.assertEqual(
             docker_request.docker.configuration["repository_runtime"], {"mode": "local"}
@@ -204,8 +210,8 @@ class DockerAgentRunnerTest(unittest.TestCase):
         )
         self.assertIsNone(registry.get(identity)["workspace"])
         self.assertEqual(cleanup_runner.requests[0].args[:2], ["rm", "--force"])
-        mount_index = request.args.index("--mount")
-        self.assertIn(str(self.data), request.args[mount_index + 1])
+        self.assertNotIn("--mount", request.args)
+        self.assertNotIn(str(self.data), request.args)
         self.assertEqual(request.args[request.args.index("--env") + 1], "PYTHONDONTWRITEBYTECODE=1")
         self.assertIn("LINEAR_TEST_TOKEN", request.args)
         self.assertIn("--read-only", request.args)
@@ -282,18 +288,18 @@ class DockerAgentRunnerTest(unittest.TestCase):
                 ):
                     runner.validate(ssh_execution, self.local)
 
-    def test_database_url_query_credentials_must_use_environment_reference(self):
+    def test_database_credentials_are_never_forwarded_to_worker(self):
         configuration = {
             **self.configuration,
             "database_url": "postgresql://database.invalid/frog?access_token=secret",
         }
 
-        with self.assertRaisesRegex(ValueError, "credentials must use database_url_env"):
-            DockerAgentRunner(
-                configuration,
-                self.root,
-                environment=self.environment,
-            )
+        runner = DockerAgentRunner(
+            configuration,
+            self.root,
+            environment=self.environment,
+        )
+        self.assertEqual(runner._database_environment, [])
 
     def test_cancellation_force_removes_container_and_finishes_registry(self):
         process_runner = _RecordingDockerRunner(error=RunCancelled("cancelled"))

@@ -341,6 +341,34 @@ class GitWorkspaceTest(unittest.TestCase):
         )
         self.assertEqual(git("status", "--porcelain", cwd=workspace), "")
 
+    def test_commit_omits_new_runtime_garbage_but_keeps_tracked_runtime_named_files(self):
+        tracked_runtime_file = self.seed / "node_modules" / "legitimate.txt"
+        tracked_runtime_file.parent.mkdir()
+        tracked_runtime_file.write_text("tracked base\n", encoding="utf-8")
+        git("add", "node_modules/legitimate.txt", cwd=self.seed)
+        git("commit", "-m", "Track a legitimate runtime-named path", cwd=self.seed)
+        git("push", "origin", "develop", cwd=self.seed)
+
+        workspace, _branch = self.backend.prepare("RUNTIME-1")
+        (workspace / "node_modules" / "legitimate.txt").write_text(
+            "tracked update\n", encoding="utf-8"
+        )
+        (workspace / "node_modules" / "generated.js").write_text(
+            "generated\n", encoding="utf-8"
+        )
+        (workspace / "venv" / "bin").mkdir(parents=True)
+        (workspace / "venv" / "bin" / "python").write_text(
+            "runtime\n", encoding="utf-8"
+        )
+        (workspace / "normal.txt").write_text("legitimate\n", encoding="utf-8")
+
+        sha = self.backend.commit(workspace, "RUNTIME-1", "Update source")
+
+        committed = set(
+            git("show", "--pretty=", "--name-only", sha, cwd=workspace).splitlines()
+        )
+        self.assertEqual(committed, {"node_modules/legitimate.txt", "normal.txt"})
+
     def test_push_refuses_different_issues_branch(self):
         workspace, _ = self.backend.prepare("ABC-1")
         with self.assertRaises(GitError) as failure:
