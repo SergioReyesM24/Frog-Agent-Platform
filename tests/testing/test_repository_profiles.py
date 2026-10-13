@@ -20,6 +20,7 @@ from app.testing.profiles import (
 from app.workflows.bug_planning import bug_agent_plan
 from app.workflows.engine import AgentExecutionContext
 from app.workflows.models import AgentStep
+from .helpers import temporary_workspace_directory
 
 
 class RepositoryProfileTest(unittest.TestCase):
@@ -146,7 +147,7 @@ class RepositoryProfileTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Requires Linux venv symlinks")
     def test_linux_python_interpreter_keeps_virtual_environment_semantics(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with temporary_workspace_directory() as directory:
             workspace = Path(directory)
             venv_path = workspace / ".venv"
             venv.EnvBuilder(with_pip=False).create(venv_path)

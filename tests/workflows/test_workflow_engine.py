@@ -3,7 +3,6 @@ import json
 import os
 import sqlite3
 import sys
-import tempfile
 import threading
 import unittest
 from contextlib import closing
@@ -28,6 +27,10 @@ from app.testing.profiles import (
 )
 from app.workflows.engine import WorkflowEngine
 from app.workflows.models import AgentStep, CommandStep, Workflow
+from testing.helpers import (
+    create_fake_worktree_python,
+    temporary_workspace_directory,
+)
 
 
 class RecordingRunner:
@@ -45,14 +48,12 @@ class RecordingRunner:
 
 class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
+        directory = temporary_workspace_directory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
-        interpreter = self.workspace / default_python_test_command()[0]
-        interpreter.parent.mkdir(parents=True, exist_ok=True)
-        interpreter.touch()
+        create_fake_worktree_python(self.workspace)
         self.db_path = self.root / "runs.db"
         self.store = RunStore(self.db_path)
         self.item = WorkItem(

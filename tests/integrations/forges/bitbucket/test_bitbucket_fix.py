@@ -22,6 +22,10 @@ from app.integrations.forges.bitbucket.poller import BitbucketPoller
 from app.integrations.forges.bitbucket.workspace import BitbucketWorkspace
 from app.run_registry import RunRegistry
 from app.storage.persistence import RunStore
+from testing.helpers import (
+    create_fake_worktree_python,
+    temporary_workspace_directory,
+)
 from tests.integrations.forges.bitbucket.test_bitbucket_workspace import git
 
 
@@ -60,7 +64,7 @@ class FixClient:
 
 class BitbucketFixTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
+        directory = temporary_workspace_directory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.seed = self.root / "seed"
@@ -150,13 +154,7 @@ class BitbucketFixTest(unittest.TestCase):
 
         async def setup(*args, **kwargs):
             workspace = args[0]
-            python = (
-                workspace
-                / ".venv"
-                / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-            )
-            python.parent.mkdir(parents=True, exist_ok=True)
-            python.touch()
+            create_fake_worktree_python(workspace)
             (workspace / ".venv" / ".gitignore").write_text("*\n", encoding="utf-8")
             return ProcessResult(self.setup_exit_code, "", "", 0)
 

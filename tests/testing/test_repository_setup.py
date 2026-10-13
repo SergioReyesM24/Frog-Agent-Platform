@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from app.runtime.process_runner import ProcessResult
 from app.testing.python_setup import prepare_python_workspace
+from .helpers import create_fake_worktree_python
 
 
 class RecordingRunner:
@@ -123,11 +124,7 @@ class PythonWorkspaceSetupTest(unittest.IsolatedAsyncioTestCase):
             workspace = Path(directory)
             (workspace / "requirements.txt").write_text("pytest\n", encoding="utf-8")
             virtual_environment = workspace / ".venv"
-            interpreter = virtual_environment / (
-                "Scripts/python.exe" if os.name == "nt" else "bin/python"
-            )
-            interpreter.parent.mkdir(parents=True)
-            interpreter.touch()
+            create_fake_worktree_python(workspace)
             (virtual_environment / "pyvenv.cfg").write_text(
                 "version = 3.14.2\n", encoding="utf-8"
             )
@@ -157,11 +154,7 @@ class PythonWorkspaceSetupTest(unittest.IsolatedAsyncioTestCase):
             workspace = Path(directory)
             (workspace / "requirements.txt").write_text("pytest\n", encoding="utf-8")
             virtual_environment = workspace / ".venv"
-            interpreter = virtual_environment / (
-                "Scripts/python.exe" if os.name == "nt" else "bin/python"
-            )
-            interpreter.parent.mkdir(parents=True)
-            interpreter.touch()
+            create_fake_worktree_python(workspace)
             (virtual_environment / "pyvenv.cfg").write_text(
                 "version = 3.12.7\n", encoding="utf-8"
             )
@@ -180,11 +173,7 @@ class PythonWorkspaceSetupTest(unittest.IsolatedAsyncioTestCase):
             workspace = Path(directory)
             (workspace / "requirements.txt").write_text("pytest\n", encoding="utf-8")
             virtual_environment = workspace / ".venv"
-            interpreter = virtual_environment / (
-                "Scripts/python.exe" if os.name == "nt" else "bin/python"
-            )
-            interpreter.parent.mkdir(parents=True)
-            interpreter.touch()
+            create_fake_worktree_python(workspace)
             runner = RecordingRunner()
 
             with patch(
@@ -201,13 +190,7 @@ class PythonWorkspaceSetupTest(unittest.IsolatedAsyncioTestCase):
     async def test_requires_a_python_dependency_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
-            venv_python = (
-                workspace
-                / ".venv"
-                / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-            )
-            venv_python.parent.mkdir(parents=True)
-            venv_python.touch()
+            create_fake_worktree_python(workspace)
             runner = RecordingRunner()
 
             result = await prepare_python_workspace(

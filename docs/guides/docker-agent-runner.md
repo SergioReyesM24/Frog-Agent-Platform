@@ -63,11 +63,15 @@ La importación del historial se envía en fragmentos para mantener acotado cada
 
 El canal semántico es independiente de stdout; stdout es el transporte actual de los runners local y Docker. Un runner remoto podrá enviar los mismos eventos por HTTP sin cambiar su formato.
 
+### Fiabilidad del historial ante una caída abrupta
+
+El historial durable completo se exporta al final del runner, desde `finally`. Una terminación abrupta —por ejemplo OOM, `kill -9` o pérdida del nodo— puede saltarse ese bloque. En ese caso el control plane aún puede cerrar la ejecución y reconciliar workflows y steps que sigan en `RUNNING`, pero no puede reconstruir los detalles de steps y agentes que no llegaron a importarse. Esta limitación es aceptable para el backend Docker local actual; antes de Kubernetes, el historial debe avanzar mediante eventos semánticos durables incrementales o un transporte con confirmación y reintentos, para no depender de la exportación final.
+
 ## Aislamiento y comportamiento
 
 El contenedor se ejecuta como usuario sin privilegios, con raíz de solo lectura y `/workspace`, `/tmp` y home temporales. No se monta el socket Docker. `/workspace` desaparece al terminar; Git push, el tracker y el store compartido conservan los resultados duraderos. Docker recibe los logs de salida, y el control plane actualiza estados y cancela eliminando el contenedor.
 
-El runner todavía publica directamente comentarios y estados de Linear/Jira, por lo que sigue recibiendo credenciales de esos trackers. Mover ese reporting al control plane es un paso de seguridad pendiente. Tampoco se implementan reintentos automáticos, retención del checkout, Kubernetes, PVC, Helm, KEDA ni autoscaling.
+El runner todavía publica directamente comentarios y estados de Linear/Jira, por lo que sigue recibiendo credenciales de esos trackers. Antes de Kubernetes, mover ese reporting al control plane: el runner devolverá resultados semánticos y el control plane actualizará el tracker mediante `TaskReporter`/`TrackerLifecycle`. Así se podrán retirar las credenciales de Linear/Jira del contenedor que ejecuta código de agente. Tampoco se implementan reintentos automáticos, retención del checkout, Kubernetes, PVC, Helm, KEDA ni autoscaling.
 
 ## Smoke test Codex + Azure
 
