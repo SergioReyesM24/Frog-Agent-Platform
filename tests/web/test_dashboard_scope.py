@@ -29,7 +29,7 @@ const requests = [];
 const context = vm.createContext({URL, URLSearchParams, Date, console,
   document: {getElementById(id) {if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id)},
     createElement: node},
-  window: {location: {search: '?issue=TASK-1&source=custom_tracker&connection_id=tenant%2Ftwo'},
+  window: {location: {search: '?issue=TASK-1&source=custom_tracker&connection_id=tenant%2Ftwo&activity=prs'},
     setTimeout() {}},
   fetch: async (url) => {requests.push(url); return {ok: true, status: 404, json: async () =>
     url === '/api/runs' ? {current: [], recent: []} : url === '/api/workspaces' ? [] : {status: 'ok'}}}
@@ -68,6 +68,10 @@ context.grouped = {...context.run, workflow_history: [{workflow_run_id: 7, workf
         query = parse_qs(urlsplit(url).query)
         assert query["source"] == ["custom_tracker"]
         assert query["connection_id"] == ["tenant/two"]
+    for url in data["links"]:
+        assert parse_qs(urlsplit(url).query)["activity"] == ["prs"]
+    for url in data["requests"]:
+        assert "activity" not in parse_qs(urlsplit(url).query)
     assert any("/logs?" in url for url in data["requests"])
     assert any("/cancel?" in url for url in data["requests"])
     assert any("/pin?" in url for url in data["requests"])

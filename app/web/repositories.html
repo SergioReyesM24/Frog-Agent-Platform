@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Frog · Repositorios</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/ui-assets/repositories.css">
+  <script src="/ui-assets/repositories.js" defer></script>
+</head>
+<body>
+  <main>
+    <div class="repository-heading"><div><p class="eyebrow">WORKSPACE / REPOSITORIOS</p><h1>Una nueva mirada a tu código<span>.</span></h1><p class="repository-muted">Analiza tus repositorios. Revisa los hallazgos. Decide qué corregir.</p></div></div>
+    <p id="repository-message" class="repository-notice" role="status">Cargando repositorios…</p>
+    <div id="repository-content" hidden>
+      <div class="repository-selector"><label for="repository-select">Repositorio</label><select id="repository-select"></select><span class="repository-muted" id="repository-branch"></span><a class="repository-button secondary" id="repository-board" href="/runs">Ver en el Kanban ↗</a></div>
+      <section aria-labelledby="actions-title"><div class="repository-section-heading"><div><h2 id="actions-title">Acciones del repositorio</h2><p class="repository-muted">Cada análisis genera un informe. Las correcciones se solicitan después.</p></div></div><div id="repository-actions" class="repository-action-grid"></div></section>
+      <section aria-labelledby="prompt-title" class="repository-panel">
+        <div class="repository-section-heading"><div><h2 id="prompt-title">Prompts y agentes</h2><p class="repository-muted">Comparte una plantilla o adapta el análisis a este repositorio.</p></div></div>
+        <form id="prompt-editor">
+          <div class="repository-form-grid"><label>Acción<select id="prompt-action"></select></label><label>Aplicar a<select id="prompt-scope"><option value="repository">Este repositorio</option><option value="common">Plantilla común</option></select></label><label>Agente<select id="prompt-agent"></select></label><label>Tiempo máximo (minutos)<input id="prompt-timeout" type="number" min="1" max="120" required></label></div>
+          <label class="prompt-label" for="prompt-text">Instrucciones del agente <span id="prompt-inheritance" class="repository-muted"></span></label><textarea id="prompt-text" rows="9" maxlength="50000" required></textarea>
+          <div class="repository-editor-actions"><span class="repository-muted" id="prompt-impact">Los cambios se aplican a las próximas ejecuciones.</span><button class="repository-button secondary" id="prompt-reset" type="button">Usar plantilla común</button><button class="repository-button" type="submit">Guardar prompt</button></div>
+        </form>
+      </section>
+      <section aria-labelledby="history-title"><div class="repository-section-heading"><div><h2 id="history-title">Historial de acciones</h2><p class="repository-muted">Informes, correcciones y PRs de este repositorio.</p></div><button type="button" class="repository-button secondary" id="refresh-repository">Actualizar</button></div><div id="repository-history"></div></section>
+    </div>
+    <div id="repository-empty" class="repository-panel" hidden><h2>Conecta tu primer repositorio</h2><p class="repository-muted">Configura sus credenciales y arranca la plataforma para habilitar estas acciones.</p><a class="repository-button" href="/setup">Ir a configuración</a></div>
+    <dialog id="report-dialog" aria-labelledby="report-title"><div class="repository-section-heading"><div><p class="eyebrow">INFORME DEL REPOSITORIO</p><h2 id="report-title">Informe</h2></div><button type="button" class="repository-button secondary" id="close-report">Cerrar</button></div><p class="repository-muted" id="report-revision"></p><pre id="report-text"></pre><div class="repository-report-actions"><a class="repository-button secondary" id="download-report">Descargar .md</a><a class="repository-button secondary" id="report-run">Ver ejecución y logs</a><a class="repository-button secondary" id="report-pr" target="_blank" rel="noopener noreferrer" hidden>Ver PR ↗</a><button type="button" class="repository-button" id="correct-report">Generar PR con correcciones</button></div><p class="repository-muted" id="report-publication-note"></p><p id="report-message" role="status"></p></dialog>
+  </main>
+</body>
+</html>

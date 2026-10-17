@@ -3,233 +3,65 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Orquestador · Ejecuciones</title>
-  <style>
-    :root {
-      color-scheme: light;
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: #f4f7fb;
-      color: #1b2940;
-      --surface: #fff;
-      --canvas: #f4f7fb;
-      --ink: #1b2940;
-      --muted: #73829a;
-      --line: #dce5ef;
-      --blue: #1764d8;
-      --green: #109574;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; border-top: 4px solid #c9e6e1; background: var(--canvas); line-height: 1.5; }
-    a { color: inherit; }
-    button, a { -webkit-tap-highlight-color: transparent; }
-    .shell { max-width: 1360px; margin: auto; padding: 0 32px 72px; }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 18px;
-      margin: 0 -32px;
-      padding: 20px 32px;
-      background: var(--surface);
-      border-bottom: 1px solid var(--line);
-    }
-    header > div:first-child { position: relative; min-height: 44px; padding-left: 56px; }
-    header > div:first-child::before {
-      position: absolute;
-      top: 2px;
-      left: 0;
-      display: grid;
-      width: 42px;
-      height: 42px;
-      place-items: center;
-      border-radius: 11px;
-      background: linear-gradient(145deg, #2780f5, #12b8c6);
-      box-shadow: 0 3px 8px rgb(25 100 190 / 18%);
-      color: #fff;
-      content: "↗";
-      font-size: 23px;
-      font-weight: 500;
-    }
-    .eyebrow { color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; }
-    h1 { margin: 0; color: var(--ink); font-size: 25px; font-weight: 700; letter-spacing: -.035em; line-height: 1.2; }
-    h2 { margin: 0; color: var(--ink); font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
-    p { margin: 0; }
-    .muted, .meta, dt { color: var(--muted); }
-    header .muted { margin-top: 3px; font-size: 13px; }
-    .meta { font-size: 12px; }
-    .connection {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      min-height: 38px;
-      padding: 8px 13px;
-      border: 1px solid #cfe7de;
-      border-radius: 999px;
-      background: #f1faf6;
-      color: #167656;
-      font-size: 12px;
-      font-weight: 650;
-    }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #e6a33b; }
-    .connection.online .dot { background: #18a87e; box-shadow: 0 0 0 3px rgb(24 168 126 / 12%); }
-    .connection.offline { border-color: #f0d1d4; background: #fff5f5; color: #a83f4c; }
-    .connection.offline .dot { background: #d85663; }
-    .overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 24px 0 34px; }
-    .stat {
-      min-width: 0;
-      padding: 16px 19px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: var(--surface);
-      box-shadow: 0 2px 5px rgb(26 50 82 / 3%);
-    }
-    .stat strong { display: block; color: var(--blue); font-size: 27px; font-weight: 700; letter-spacing: -.035em; line-height: 1.25; }
-    .stat span { color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .045em; text-transform: uppercase; }
-    section { margin-top: 29px; }
-    .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
-    .section-heading h2 { display: flex; align-items: center; gap: 9px; }
-    .section-heading h2::before { width: 7px; height: 7px; border-radius: 50%; background: #3981eb; content: ""; }
-    .runs { display: grid; gap: 9px; }
-    .run, .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 2px 5px rgb(26 50 82 / 3%); }
-    .run {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-      padding: 15px 18px;
-      text-decoration: none;
-      transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease, transform .16s ease;
-    }
-    .run:hover { transform: translateY(-1px); border-color: #b4cef1; background: #fcfdff; box-shadow: 0 5px 12px rgb(26 73 133 / 7%); }
-    .run:focus-visible, .back:focus-visible, button:focus-visible, .log-step summary:focus-visible { outline: 3px solid rgb(36 112 224 / 27%); outline-offset: 2px; }
-    .run strong { display: block; color: #175bbb; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
-    .run .meta { display: block; margin-top: 3px; overflow-wrap: anywhere; }
-    .run-group { display: block; padding: 0; }
-    .run-group-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 18px; cursor: pointer; list-style: none; }
-    .run-group-summary::-webkit-details-marker { display: none; }
-    .run-group-summary::after { color: var(--muted); content: "⌄"; font-size: 17px; }
-    .run-group[open] > .run-group-summary::after { content: "⌃"; }
-    .run-group-summary:focus-visible { outline: 3px solid rgb(36 112 224 / 27%); outline-offset: -3px; }
-    .run-group-summary .badge, .run-group-workflow .badge { flex-shrink: 0; }
-    .run-group-history { display: grid; gap: 10px; margin: 0; padding: 0 18px 15px; list-style: none; }
-    .run-group-workflow { padding-top: 9px; border-top: 1px solid var(--line); }
-    .run-group-workflow a { color: #175bbb; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
-    .run-group-steps { display: grid; gap: 4px; margin: 7px 0 0 18px; padding: 0; color: var(--muted); font-size: 11px; }
-    .badge { display: inline-block; border: 1px solid #e1e7ef; border-radius: 999px; background: #f3f6fa; color: #53647c; padding: 4px 10px; font-size: 11px; font-weight: 700; letter-spacing: .035em; }
-    .badge.running { border-color: #cfe0fb; background: #edf5ff; color: #1764c0; }
-    .badge.success { border-color: #cceadd; background: #eef9f3; color: #16815e; }
-    .badge.failed { border-color: #f1d4d5; background: #fff2f2; color: #b3434e; }
-    .badge.cancelled { border-color: #f0e0bd; background: #fff8e9; color: #926819; }
-    .badge.needs-evidence { border-color: #f0e0bd; background: #fff8e9; color: #926819; }
-    .empty, .panel { padding: 20px; }
-    .empty { border-style: dashed; color: var(--muted); text-align: center; }
-    .back { display: inline-flex; align-items: center; min-height: 36px; margin: 22px 0 12px; color: var(--blue); font-size: 13px; font-weight: 600; text-decoration: none; }
-    .back:hover { text-decoration: underline; }
-    .detail-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-    .detail-head h2 { max-width: 100%; font-size: 21px; overflow-wrap: anywhere; }
-    .pr-link { border: 1px solid #cbdcf4; border-radius: 999px; padding: 5px 10px; color: var(--blue); font-size: 12px; font-weight: 650; text-decoration: none; }
-    .pr-link:hover { border-color: #9dbbe8; background: #f3f8ff; text-decoration: underline; }
-    .pr-link:focus-visible { outline: 3px solid rgb(36 112 224 / 27%); outline-offset: 2px; }
-    #detail-message { min-height: 1.5em; margin-top: 6px; font-size: 13px; }
-    section.panel { margin-top: 14px; }
-    .stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 20px; }
-    .stage { min-width: 0; padding: 12px; border: 1px solid #e4eaf2; border-radius: 9px; background: #f9fbfd; }
-    .stage span { display: block; color: var(--muted); font-size: 11px; }
-    .stage strong { display: block; margin-top: 2px; color: #31435d; font-size: 13px; overflow-wrap: anywhere; }
-    .error { border-color: #efcfd2; background: #fff7f7; color: #a83f4c; white-space: pre-wrap; overflow-wrap: anywhere; }
-    dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 24px; margin: 0; }
-    dl > div { min-width: 0; }
-    dt { margin-bottom: 3px; font-size: 11px; font-weight: 600; }
-    dd { margin: 0; color: #293b54; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-    .files { margin: 12px 0 0; padding-left: 20px; color: #31435d; font-size: 13px; overflow-wrap: anywhere; }
-    .timeline { display: grid; gap: 0; margin: 16px 0 0 5px; padding: 0; list-style: none; }
-    .timeline li {
-      position: relative;
-      display: grid;
-      grid-template-columns: 150px minmax(0, 1fr);
-      gap: 16px;
-      padding: 0 0 17px 20px;
-      border-left: 1px solid #d7e3f1;
-      color: #31435d;
-      font-size: 13px;
-      overflow-wrap: anywhere;
-    }
-    .timeline li::before { position: absolute; top: 5px; left: -4px; width: 7px; height: 7px; border: 1px solid #fff; border-radius: 50%; background: #4382dc; box-shadow: 0 0 0 1px #b8cce7; content: ""; }
-    .timeline li:last-child { padding-bottom: 0; border-left-color: transparent; }
-    .timeline time { color: var(--muted); font-size: 11px; }
-    .logs-button, .cancel-button, .workspace-button { min-height: 36px; border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
-    .logs-button { border: 1px solid #1764d8; background: #1764d8; color: #fff; }
-    .logs-button:hover:not(:disabled) { border-color: #0f53bd; background: #0f53bd; }
-    .logs-button:disabled, .cancel-button:disabled, .workspace-button:disabled { cursor: wait; opacity: .65; }
-    .cancel-button { border: 1px solid #edc9cd; background: #fff5f5; color: #a83f4c; }
-    .cancel-button:hover:not(:disabled) { border-color: #e4aeb4; background: #ffeded; }
-    .workspace-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-    .workspace-button { border: 1px solid #cbd8e8; background: #fff; color: #31435d; }
-    .workspace-button.primary { border-color: #1764d8; background: #1764d8; color: #fff; }
-    .workspace-button.danger { border-color: #edc9cd; color: #a83f4c; }
-    #detail-logs > .muted { font-size: 12px; }
-    .log-step { margin-top: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe; }
-    .log-step summary { cursor: pointer; padding: 12px; color: #31435d; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
-    .log-stream { padding: 0 12px 12px; }
-    .log-stream h3 { margin: 6px 0; color: var(--muted); font-size: 11px; }
-    .log-output { max-height: 420px; overflow: auto; margin: 0; padding: 12px; border: 1px solid #263853; border-radius: 8px; background: #142137; color: #e2eaf5; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
-    [hidden] { display: none !important; }
-    @media (max-width: 680px) {
-      .shell { padding: 0 20px 52px; }
-      header { margin: 0 -20px; padding: 17px 20px; }
-      dl { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-      .timeline li { grid-template-columns: 125px minmax(0, 1fr); gap: 12px; }
-    }
-    @media (max-width: 520px) {
-      .shell { padding: 0 15px 40px; }
-      header { align-items: flex-start; margin: 0 -15px; padding: 16px 15px; }
-      header > div:first-child { padding-left: 49px; }
-      header > div:first-child::before { width: 38px; height: 38px; }
-      h1 { font-size: 22px; }
-      .connection { margin-left: 49px; }
-      .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 17px 0 28px; }
-      .stat { padding: 13px 14px; }
-      .stat:last-child { grid-column: 1 / -1; }
-      .stat strong { font-size: 24px; }
-      .section-heading { align-items: flex-start; flex-direction: column; gap: 3px; }
-      .run { align-items: flex-start; padding: 14px; }
-      .run .badge { align-self: center; }
-      .panel, .empty { padding: 16px; }
-      .detail-head { gap: 8px; }
-      .detail-head h2 { font-size: 18px; }
-      .timeline li { grid-template-columns: 1fr; gap: 1px; }
-    }
-    @media (max-width: 380px) { dl { grid-template-columns: 1fr; } }
-  </style>
+  <title>Frog · Ejecuciones</title>
+  <link rel="stylesheet" href="/ui-assets/dashboard.css">
+  <link rel="icon" href="data:,">
 </head>
 <body>
   <main class="shell">
-    <header>
-      <div>
-        <span class="eyebrow">Monitor local</span>
-        <h1>Orquestador</h1>
-        <p class="muted">Ejecuciones de work items en tiempo real</p>
-      </div>
-      <div class="connection" id="connection" role="status" aria-live="polite">
-        <span class="dot" aria-hidden="true"></span><span id="health">Conectando…</span>
-      </div>
-    </header>
+    <div class="monitor-heading">
+      <div><span class="eyebrow">WORKSPACE / EJECUCIONES</span><h1>Tu código, en movimiento<span class="heading-accent">.</span></h1><p class="muted">Sigue cada tarea. Entiende cada paso. Controla el resultado.</p></div>
+      <div class="connection" id="connection" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="health">Conectando…</span></div>
+    </div>
 
     <div id="overview">
-      <div class="overview">
-        <div class="stat"><strong id="current-count">—</strong><span>En curso</span></div>
-        <div class="stat"><strong id="recent-count">—</strong><span>Recientes</span></div>
-        <div class="stat"><strong id="updated-at">—</strong><span>Última actualización</span></div>
+      <div class="activity-toolbar">
+        <div class="activity-filter" role="group" aria-label="Filtrar por tipo de trabajo">
+          <button type="button" id="filter-all" aria-pressed="true">Todas <span id="filter-count-all">—</span></button>
+          <button type="button" id="filter-prs" aria-pressed="false">Revisiones de PR <span id="filter-count-prs">—</span></button>
+          <button type="button" id="filter-tickets" aria-pressed="false">Implementaciones de tickets <span id="filter-count-tickets">—</span></button>
+          <button type="button" id="filter-audits" aria-pressed="false">Análisis de repositorios <span id="filter-count-audits">—</span></button>
+        </div>
+        <label class="repository-board-filter" for="filter-repository">Repositorio <select id="filter-repository"><option value="">Todos los repositorios</option></select></label>
+        <p class="meta" id="activity-description">Todas las fuentes de trabajo</p>
       </div>
-      <section aria-labelledby="current-title">
-        <div class="section-heading"><h2 id="current-title">En curso</h2><span class="meta">Más recientes primero</span></div>
-        <div id="current-runs" class="runs"></div>
-      </section>
-      <section aria-labelledby="recent-title">
-        <div class="section-heading"><h2 id="recent-title">Historial reciente</h2><span class="meta">Hasta 20 ejecuciones</span></div>
-        <div id="recent-runs" class="runs"></div>
+      <div class="overview">
+        <div class="stat"><span class="stat-index">01 / ACTIVIDAD</span><strong id="current-count">—</strong><span>En curso</span></div>
+        <div class="stat"><span class="stat-index">02 / HISTORIAL</span><strong id="recent-count">—</strong><span>Recientes</span></div>
+        <div class="stat"><span class="stat-index">03 / SINCRONIZACIÓN</span><strong id="updated-at">—</strong><span>Última actualización</span></div>
+      </div>
+      <section aria-labelledby="board-title">
+        <div class="section-heading board-heading">
+          <div><h2 id="board-title">Tablero de agentes</h2><p class="meta">El estado de cada ejecución, de un vistazo.</p></div>
+          <span class="meta" id="board-summary" role="status">Cargando ejecuciones…</span>
+        </div>
+        <div class="kanban-board" tabindex="0" role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">
+          <section class="kanban-column" data-lane="queued" aria-labelledby="queued-title">
+            <div class="kanban-heading"><h3 id="queued-title"><span class="lane-dot" aria-hidden="true"></span>En espera</h3><span class="lane-count" id="queued-count">—</span></div>
+            <p class="kanban-description">Preparadas para empezar</p>
+            <div id="queued-runs" class="runs"><p class="kanban-loading">Cargando…</p></div>
+          </section>
+          <section class="kanban-column" data-lane="running" aria-labelledby="running-title">
+            <div class="kanban-heading"><h3 id="running-title"><span class="lane-dot" aria-hidden="true"></span>En ejecución</h3><span class="lane-count" id="running-count">—</span></div>
+            <p class="kanban-description">Agentes trabajando ahora</p>
+            <div id="running-runs" class="runs"><p class="kanban-loading">Cargando…</p></div>
+          </section>
+          <section class="kanban-column" data-lane="completed" aria-labelledby="completed-title">
+            <div class="kanban-heading"><h3 id="completed-title"><span class="lane-dot" aria-hidden="true"></span>Completadas</h3><span class="lane-count" id="completed-count">—</span></div>
+            <p class="kanban-description">Ejecuciones finalizadas con éxito</p>
+            <div id="completed-runs" class="runs"><p class="kanban-loading">Cargando…</p></div>
+          </section>
+          <section class="kanban-column" data-lane="failed" aria-labelledby="failed-title">
+            <div class="kanban-heading"><h3 id="failed-title"><span class="lane-dot" aria-hidden="true"></span>Fallidas</h3><span class="lane-count" id="failed-count">—</span></div>
+            <p class="kanban-description">Ejecuciones con errores</p>
+            <div id="failed-runs" class="runs"><p class="kanban-loading">Cargando…</p></div>
+          </section>
+          <section class="kanban-column" data-lane="attention" aria-labelledby="attention-title">
+            <div class="kanban-heading"><h3 id="attention-title"><span class="lane-dot" aria-hidden="true"></span>Requieren atención</h3><span class="lane-count" id="attention-count">—</span></div>
+            <p class="kanban-description">Pausadas, canceladas o sin evidencias</p>
+            <div id="attention-runs" class="runs"><p class="kanban-loading">Cargando…</p></div>
+          </section>
+        </div>
       </section>
       <section id="retained-section" aria-labelledby="retained-title" hidden>
         <div class="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span class="meta">Sesiones que puedes reanudar</span></div>
@@ -238,8 +70,9 @@
     </div>
 
     <div id="detail" hidden>
-      <a class="back" href="/">← Volver a ejecuciones</a>
+      <a class="back" id="back-to-board" href="/runs">← Volver a ejecuciones</a>
       <div class="detail-head"><h2 id="issue-title">Detalle</h2><span class="badge" id="issue-status"></span><a class="pr-link" id="external-link" target="_blank" rel="noopener noreferrer" hidden>Ver tarea</a><button class="cancel-button" id="cancel-run" type="button" hidden>Cancelar agente</button></div>
+      <a class="pr-link" id="repository-report" hidden>Ver informe y acciones del repositorio ↗</a>
       <p class="muted" id="detail-message" role="status" aria-live="polite">Cargando…</p>
       <section class="panel" id="detail-fields" hidden>
         <dl id="run-fields"></dl>
@@ -263,7 +96,7 @@
         <ul class="files" id="changed-files"></ul>
       </section>
       <section class="panel" id="detail-timeline" hidden>
-        <h2>Timeline</h2>
+        <h2>Actividad del workflow</h2>
         <ol class="timeline" id="run-events"></ol>
       </section>
       <section class="panel" id="detail-logs" hidden>
@@ -292,6 +125,100 @@
     let logsRequested = false;
     let logsLoading = false;
     const expandedRunCards = new Set();
+    const renderedRunLists = new WeakMap();
+    const activities = {
+      all: "Todas las fuentes de trabajo",
+      prs: "Revisiones de PR · GitHub y Bitbucket",
+      tickets: "Implementaciones de tickets · Jira y Linear",
+      audits: "Análisis y correcciones manuales de repositorios",
+    };
+    const requestedActivity = new URLSearchParams(window.location.search).get("activity");
+    let selectedActivity = Object.hasOwn(activities, requestedActivity) ? requestedActivity : "all";
+    let monitorSnapshot = null;
+    let selectedRepository = new URLSearchParams(window.location.search).get("repository") || "";
+
+    function matchesActivity(run, activity) {
+      if (activity === "all") return true;
+      if (activity === "audits") return run.source === "repository_action";
+      return activity === "prs"
+        ? ["github_pr", "bitbucket_pr"].includes(run.source)
+        : ["jira", "linear"].includes(run.source);
+    }
+
+    function filterRuns(runs, activity, repository = "") {
+      return {
+        current: runs.current.filter(run => matchesActivity(run, activity) && (!repository || (run.repository_key || run.repository) === repository)),
+        recent: runs.recent.filter(run => matchesActivity(run, activity) && (!repository || (run.repository_key || run.repository) === repository)),
+      };
+    }
+
+    function runHref(run, runId = run.workflow_run_id) {
+      const query = scopeQuery(run.source, run.connection_id);
+      query.set("issue", run.external_id || run.issue_key);
+      if (runId != null) query.set("run_id", runId);
+      if (selectedActivity !== "all") query.set("activity", selectedActivity);
+      if (selectedRepository) query.set("repository", selectedRepository);
+      return "/runs?" + query;
+    }
+
+    function showActivitySelection() {
+      for (const activity of Object.keys(activities)) {
+        element("filter-" + activity).setAttribute("aria-pressed", String(activity === selectedActivity));
+      }
+      element("activity-description").textContent = activities[selectedActivity];
+      const back = new URLSearchParams();
+      if (selectedActivity !== "all") back.set("activity", selectedActivity);
+      if (selectedRepository) back.set("repository", selectedRepository);
+      element("back-to-board").href = "/runs" + (back.size ? "?" + back : "");
+      element("filter-repository").value = selectedRepository;
+    }
+
+    function showMonitor(runs, workspaces) {
+      monitorSnapshot = { runs, workspaces };
+      const names = [...new Set([...runs.current, ...runs.recent].map(run => run.repository_key || run.repository).filter(Boolean))];
+      if (selectedRepository && !names.includes(selectedRepository)) names.push(selectedRepository);
+      const choices = ["", ...names.sort()].map(name => {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name || "Todos los repositorios";
+        return option;
+      });
+      element("filter-repository").replaceChildren(...choices);
+      element("filter-repository").value = selectedRepository;
+      const visible = filterRuns(runs, selectedActivity, selectedRepository);
+      element("current-count").textContent = visible.current.length;
+      element("recent-count").textContent = visible.recent.length;
+      for (const activity of Object.keys(activities)) {
+        const matching = filterRuns(runs, activity, selectedRepository);
+        element("filter-count-" + activity).textContent = matching.current.length + matching.recent.length;
+      }
+      showBoard(visible);
+      showWorkspaces(workspaces.filter(workspace => matchesActivity(workspace, selectedActivity) && (!selectedRepository || (workspace.repository_key || workspace.repository) === selectedRepository)));
+    }
+
+    function updateMonitorLocation() {
+      const url = new URL(window.location.href);
+      for (const [key, value] of [["activity", selectedActivity === "all" ? "" : selectedActivity], ["repository", selectedRepository]]) {
+        if (value) url.searchParams.set(key, value);
+        else url.searchParams.delete(key);
+      }
+      window.history.replaceState(null, "", url);
+    }
+    element("filter-repository").addEventListener("change", event => {
+      selectedRepository = event.target.value;
+      updateMonitorLocation();
+      showActivitySelection();
+      if (monitorSnapshot) showMonitor(monitorSnapshot.runs, monitorSnapshot.workspaces);
+    });
+    for (const activity of Object.keys(activities)) {
+      element("filter-" + activity).addEventListener("click", () => {
+        selectedActivity = activity;
+        updateMonitorLocation();
+        showActivitySelection();
+        if (monitorSnapshot) showMonitor(monitorSnapshot.runs, monitorSnapshot.workspaces);
+      });
+    }
+    showActivitySelection();
 
     if (issueKey) {
       element("overview").hidden = true;
@@ -341,13 +268,48 @@
         .slice(0, 240);
     }
 
+    const statusAppearance = { QUEUED: "queued", PENDING: "queued", WAITING: "queued", RUNNING: "running", SUCCESS: "success", RED_CONFIRMED: "success", GREEN_CONFIRMED: "success", FIX_VERIFIED: "success", REVIEW_APPROVED: "success", COMMIT_SUCCESS: "success", PUSH_SUCCESS: "success", BUG_COMPLETED: "success", PROTECTED_TEST_MODIFIED: "failed", FIX_FAILED: "failed", REGRESSION_FAILED: "failed", REVIEWER_MODIFIED_FILES: "failed", NEEDS_CHANGES: "failed", REVIEW_FAILED: "failed", FAILED: "failed", NEEDS_EVIDENCE: "needs-evidence", CANCELLED: "cancelled", INTERRUPTED: "cancelled" };
+
     function badge(target, status) {
-      const appearance = { RUNNING: "running", SUCCESS: "success", RED_CONFIRMED: "success", GREEN_CONFIRMED: "success", FIX_VERIFIED: "success", REVIEW_APPROVED: "success", COMMIT_SUCCESS: "success", PUSH_SUCCESS: "success", BUG_COMPLETED: "success", PROTECTED_TEST_MODIFIED: "failed", FIX_FAILED: "failed", REGRESSION_FAILED: "failed", REVIEWER_MODIFIED_FILES: "failed", NEEDS_CHANGES: "failed", REVIEW_FAILED: "failed", FAILED: "failed", NEEDS_EVIDENCE: "needs-evidence", CANCELLED: "cancelled", INTERRUPTED: "cancelled" };
-      target.className = "badge " + (appearance[status] || "");
+      target.className = "badge " + (statusAppearance[status] || "");
       target.textContent = status || "—";
     }
 
-    function showGroupedRun(run) {
+    function groupBoardRuns(runs) {
+      const lanes = { queued: [], running: [], completed: [], failed: [], attention: [] };
+      function laneFor(run, active) {
+        const statuses = [run.status, run.workflow_status];
+        if (statuses.some(status => ["NEEDS_EVIDENCE", "CANCELLED", "INTERRUPTED"].includes(status))) return "attention";
+        if (statuses.some(status => statusAppearance[status] === "failed")) return "failed";
+        // A successful gate (e.g. tests) does not mean the whole workflow has finished.
+        if (active || (!run.finished_at && statuses.includes("RUNNING"))) {
+          return [run.status, run.phase].some(status => statusAppearance[status] === "queued") ? "queued" : "running";
+        }
+        if (run.workflow_status === "SUCCESS" || statusAppearance[run.status] === "success") return "completed";
+        return "attention";
+      }
+      for (const run of runs.current) lanes[laneFor(run, true)].push(run);
+      for (const run of runs.recent) lanes[laneFor(run, false)].push(run);
+      return lanes;
+    }
+
+    function showBoard(runs) {
+      const lanes = groupBoardRuns(runs);
+      for (const [lane, entries] of Object.entries(lanes)) {
+        element(lane + "-count").textContent = entries.length;
+        showRuns(element(lane + "-runs"), entries, "Sin ejecuciones en este estado");
+      }
+      const count = runs.current.length + runs.recent.length;
+      element("board-summary").textContent = count + (count === 1 ? " ejecución" : " ejecuciones") + " · Historial reciente: hasta 20";
+    }
+
+    function agentLabel(run) {
+      const agents = (run.steps || []).filter(step => step.type === "agent" && step.backend);
+      const agent = agents.find(step => step.status === "RUNNING") || agents[agents.length - 1];
+      return run.current_agent || agent?.backend || "Sin agente asignado";
+    }
+
+    function showGroupedRun(run, updateTimes = []) {
       const card = document.createElement("details");
       card.className = "run run-group";
       const cardKey = "execution:" + (run.fix_execution_id ?? run.workflow_run_id);
@@ -364,7 +326,11 @@
       const meta = document.createElement("span");
       meta.className = "meta";
       const executions = (run.workflow_history || []).length;
-      meta.textContent = [run.external_id || run.issue_key, run.fix_request_id == null ? null : "Comentario #" + run.fix_request_id, executions + (executions === 1 ? " ejecución" : " ejecuciones"), timestamp(run.started_at), elapsed(run)].filter(Boolean).join(" · ");
+      const updateMeta = () => {
+        meta.textContent = [agentLabel(run), run.external_id || run.issue_key, run.fix_request_id == null ? null : "Comentario #" + run.fix_request_id, executions + (executions === 1 ? " ejecución" : " ejecuciones"), timestamp(run.started_at), elapsed(run)].filter(Boolean).join(" · ");
+      };
+      updateMeta();
+      updateTimes.push(updateMeta);
       description.append(name, meta);
       const state = document.createElement("span");
       badge(state, run.status);
@@ -378,11 +344,12 @@
         const workflowHeader = document.createElement("div");
         workflowHeader.className = "run-group-workflow";
         const link = document.createElement("a");
-        const query = scopeQuery(run.source, run.connection_id);
-        query.set("issue", run.external_id || run.issue_key);
-        if (workflow.workflow_run_id != null) query.set("run_id", workflow.workflow_run_id);
-        link.href = "/?" + query;
-        link.textContent = [workflow.workflow_name, timestamp(workflow.started_at), elapsed(workflow)].filter(Boolean).join(" · ");
+        link.href = runHref(run, workflow.workflow_run_id);
+        const updateWorkflowTime = () => {
+          link.textContent = [workflow.workflow_name, timestamp(workflow.started_at), elapsed(workflow)].filter(Boolean).join(" · ");
+        };
+        updateWorkflowTime();
+        updateTimes.push(updateWorkflowTime);
         const workflowState = document.createElement("span");
         badge(workflowState, workflow.status);
         workflowHeader.append(link, workflowState);
@@ -410,23 +377,41 @@
     }
 
     function showRuns(target, runs, emptyMessage) {
+      // Keep links and expanded summaries stable during polling, including keyboard focus.
+      const signature = JSON.stringify([selectedActivity, runs]);
+      const rendered = renderedRunLists.get(target);
+      if (rendered?.signature === signature) {
+        for (const updateTime of rendered.updateTimes) updateTime();
+        return;
+      }
+      const updateTimes = [];
       const cards = runs.map((run) => {
-        if (run.workflow_history?.length) return showGroupedRun(run);
+        if (run.workflow_history?.length) return showGroupedRun(run, updateTimes);
         const link = document.createElement("a");
         link.className = "run";
-        const query = scopeQuery(run.source, run.connection_id);
-        query.set("issue", run.external_id || run.issue_key);
-        if (run.workflow_run_id != null) query.set("run_id", run.workflow_run_id);
-        link.href = "/?" + query;
+        link.href = runHref(run);
         const description = document.createElement("span");
         const name = document.createElement("strong");
-        name.textContent = run.external_id || run.issue_key;
+        name.textContent = run.display_name || run.external_id || run.issue_key;
         const summary = document.createElement("span");
         summary.className = "meta";
-        summary.textContent = [run.source || "default", run.workflow_name || run.repository || "Sin workflow", run.gate_status || run.phase || run.workflow_status || "—", timestamp(run.started_at), elapsed(run)].join(" · ");
-        description.append(name, summary);
+        summary.textContent = (run.workflow_name || "Sin workflow").replaceAll("_", " ");
+        const agent = document.createElement("span");
+        agent.className = "card-agent";
+        agent.textContent = agentLabel(run);
+        const phase = document.createElement("span");
+        phase.className = "card-phase";
+        phase.textContent = run.current_step || run.gate_status || run.phase || run.workflow_status || "—";
+        const context = document.createElement("span");
+        context.className = "meta card-context";
+        const updateContext = () => {
+          context.textContent = [run.source || "default", run.connection_id, run.repository, elapsed(run)].filter(Boolean).join(" · ");
+        };
+        updateContext();
+        updateTimes.push(updateContext);
+        description.append(name, summary, agent, phase, context);
         const state = document.createElement("span");
-        badge(state, run.status);
+        badge(state, run.status === "RUNNING" && statusAppearance[run.phase] === "queued" ? run.phase : run.status);
         link.append(description, state);
         return link;
       });
@@ -437,6 +422,7 @@
         cards.push(empty);
       }
       target.replaceChildren(...cards);
+      renderedRunLists.set(target, { signature, updateTimes });
     }
 
     function showWorkspaces(workspaces) {
@@ -445,9 +431,7 @@
       const cards = workspaces.map((workspace) => {
         const link = document.createElement("a");
         link.className = "run";
-        const query = scopeQuery(workspace.source, workspace.connection_id);
-        query.set("issue", workspace.external_id || workspace.issue_key);
-        link.href = "/?" + query;
+        link.href = runHref(workspace, null);
         const description = document.createElement("span");
         const name = document.createElement("strong");
         name.textContent = workspace.external_id || workspace.issue_key;
@@ -480,6 +464,9 @@
       element("detail-message").textContent = "";
       element("issue-title").textContent = run.external_id || run.issue_key;
       badge(element("issue-status"), run.status || run.workflow_status);
+      const reportLink = element("repository-report");
+      reportLink.hidden = run.source !== "repository_action";
+      if (!reportLink.hidden) reportLink.href = "/repositories?" + new URLSearchParams({ repository: run.repository, job: run.external_id || run.issue_key });
       const externalLink = element("external-link");
       const externalUrl = httpUrl(run.external_url);
       externalLink.hidden = !externalUrl;
@@ -815,13 +802,9 @@
         const runs = await runsResponse.json();
         const online = health.status === "ok";
         element("connection").className = "connection " + (online ? "online" : "offline");
-        element("health").textContent = online ? "Poller activo" : "Poller detenido";
-        element("current-count").textContent = runs.current.length;
-        element("recent-count").textContent = runs.recent.length;
+        element("health").textContent = online ? "Servicio activo" : "Servicio detenido";
         element("updated-at").textContent = new Date().toLocaleTimeString("es-ES");
-        showRuns(element("current-runs"), runs.current, "No hay ejecuciones en curso.");
-        showRuns(element("recent-runs"), runs.recent, "Aún no hay ejecuciones finalizadas.");
-        showWorkspaces(await workspacesResponse.json());
+        showMonitor(runs, await workspacesResponse.json());
         if (detailResponse) {
           if (detailResponse.status === 404) {
             element("detail-fields").hidden = true;

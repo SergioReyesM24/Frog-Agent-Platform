@@ -1,0 +1,25 @@
+<a class="platform-skip" href="#platform-content">Saltar al contenido</a>
+<header class="platform-header">
+  <a class="platform-brand" href="/runs" aria-label="Frog Agent Platform · Inicio">
+    <span class="platform-logo" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M7 15V9a4 4 0 0 1 8 0h2a4 4 0 0 1 8 0v6c3 2 3 7-1 10-4 3-12 3-16 0-4-3-4-8-1-10Z" fill="currentColor"/><circle cx="11" cy="10" r="1.5" fill="#111810"/><circle cx="21" cy="10" r="1.5" fill="#111810"/><path d="M11 20c3 3 7 3 10 0" stroke="#111810" stroke-width="2" stroke-linecap="round"/></svg></span>
+    <span>frog<span class="platform-brand-light"> / agents</span></span>
+  </a>
+  <span class="platform-header-label">AGENT CONTROL CENTER</span>
+  <div class="platform-header-actions">
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Activar tema oscuro" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></svg>
+      <span id="theme-label">Tema oscuro</span>
+    </button>
+    <span class="platform-local"><span></span> Entorno local</span>
+  </div>
+</header>
+<aside class="platform-sidebar">
+  <div class="platform-workspace"><span class="platform-workspace-icon">F</span><span><strong>Tu workspace</strong><small>Frog Agent Platform</small></span></div>
+  <p class="platform-nav-label">PLATAFORMA</p>
+  <nav class="platform-nav" aria-label="Navegación principal">
+    <a href="/repositories" {{repositories_current}}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5a2 2 0 0 1 2-2h13v18H6a2 2 0 0 1-2-2Zm0 12h15M8 7h7M8 10h5"/></svg>Repositorios<span class="platform-nav-arrow">↗</span></a>
+    <a href="/runs" {{runs_current}}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>Ejecuciones<span class="platform-nav-arrow">↗</span></a>
+    <a {{setup_link}} {{setup_current}}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="var(--surface)"/><circle cx="15" cy="17" r="3" fill="var(--surface)"/></svg>Configuración<span class="platform-nav-arrow">↗</span></a>
+  </nav>
+  <div class="platform-sidebar-bottom"><div class="platform-orbit" aria-hidden="true"><span>✳</span></div><strong>Del issue al código.</strong><p>Agentes, workflows y resultados.<br>Todo bajo tu control.</p><span class="platform-version">FROG / LOCAL PLATFORM</span></div>
+</aside>

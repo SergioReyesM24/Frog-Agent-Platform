@@ -118,7 +118,7 @@ class FrontendTest(unittest.TestCase):
             self.assertIn(url, response.text)
         for section in ("detail-error", "detail-timeline", "run-stages", "run-events"):
             self.assertIn('id="' + section + '"', response.text)
-        self.assertIn("function showGroupedRun(run)", response.text)
+        self.assertIn("function showGroupedRun(run, updateTimes = [])", response.text)
         self.assertIn("run.workflow_history?.length", response.text)
         self.assertIn('document.createElement("details")', response.text)
         self.assertIn(

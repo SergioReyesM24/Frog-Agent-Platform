@@ -5,6 +5,28 @@ from unittest.mock import patch
 from app.__main__ import _require_agent_cli_availability, run_server
 
 
+def test_repository_only_server_exposes_actions_without_tracker_credentials(tmp_path):
+    from fastapi.testclient import TestClient
+
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "workspace_root": str(tmp_path / "workspaces"),
+        "database_path": str(tmp_path / "runs.db"),
+        "repositories": {"service": {"local_path": str(tmp_path / "clone"),
+            "url": "https://github.com/acme/service.git", "base_branch": "main"}},
+        "agents": {"reviewer": {"backend": "codex_cli"}},
+    }), encoding="utf-8")
+    with patch("uvicorn.run") as serve:
+        run_server(config_path, None)
+    app = serve.call_args.args[0]
+    with TestClient(app) as client:
+        assert client.get("/repositories").status_code == 200
+        options = client.get("/api/repository-actions").json()
+        assert options["available"] is True
+        assert options["repositories"][0]["name"] == "service"
+        assert client.get("/setup").status_code == 200
+
+
 def test_github_only_requires_the_reviewer_cli_not_codex_implementer():
     configuration = {
         "github": {},

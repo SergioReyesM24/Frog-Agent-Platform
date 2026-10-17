@@ -172,6 +172,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     import uvicorn
 
     from app.integrations.trackers.jira.poller import JiraPoller
+    from app.repositories.actions import RepositoryActions
     from app.web.composition import create_composed_app as create_app
 
     config = load_configuration(config_path)
@@ -440,8 +441,12 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     if all(
         worker is None
         for worker in (jira_poller, linear_poller, bitbucket_poller, github_poller)
-    ):
-        raise ValueError("Configure at least one polling source")
+    ) and not config.get("repositories"):
+        raise ValueError("Configure at least one repository or polling source")
+    repository_actions = (
+        RepositoryActions(config_path, store, registry)
+        if config.get("repositories") else None
+    )
     uvicorn.run(
         create_app(
             jira_poller,
@@ -452,6 +457,8 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             github_poller=github_poller,
             bug_followup_worker=bug_followup_worker,
             workspace_retention=workspace_retention,
+            setup_path=config_path.resolve(),
+            repository_actions=repository_actions,
         ),
         host=_server_host(),
         port=server_port,

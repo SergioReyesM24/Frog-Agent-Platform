@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
@@ -22,6 +23,7 @@ from app.web.contracts import (
     WorkerStatus,
     WorkspaceActions,
 )
+from app.web.presentation import platform_page
 
 
 def _registry_run(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -265,9 +267,12 @@ def create_app(
     default_scope: tuple[str, str] = ("default", "default"),
     setup_path: Path | None = None,
     setup_mode: bool = False,
+    repository_actions=None,
 ) -> FastAPI:
     """Compose the provider-neutral local API around explicit capabilities."""
-    workers = tuple(workers)
+    workers = tuple(workers) + (
+        (repository_actions,) if repository_actions is not None else ()
+    )
     presenters = dict(presenters or {})
     workspace_actions = dict(workspace_actions or {})
     run_actions = dict(run_actions or {})
@@ -298,6 +303,18 @@ def create_app(
                 await operations.cleanup_expired()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    from app.web.repository_actions import repository_actions_router
+
+    app.include_router(
+        repository_actions_router(
+            repository_actions, setup_available=setup_path is not None
+        )
+    )
+    app.mount(
+        "/ui-assets",
+        StaticFiles(directory=Path(__file__).with_name("ui")),
+        name="platform-assets",
+    )
     if setup_path is not None:
         from app.web.setup import create_setup_router
 
@@ -310,6 +327,8 @@ def create_app(
         connection_id = str(run.get("connection_id", "default"))
         presenter = presenters.get((source, connection_id))
         presented = {**run, **dict(presenter.present(run))} if presenter else run
+        if repository_actions is not None:
+            presented.update(repository_actions.present_run(presented))
         identity = identity_for(
             str(presented.get("external_id", presented.get("issue_key", ""))),
             str(source),
@@ -348,13 +367,25 @@ def create_app(
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
-    @app.get("/", response_class=FileResponse)
-    def dashboard() -> FileResponse:
-        if setup_path is not None and (setup_mode or not setup_path.exists()):
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard(request: Request) -> HTMLResponse:
+        if (
+            setup_path is not None
+            and (setup_mode or not setup_path.exists())
+            and "issue" not in request.query_params
+        ):
             setup_index = Path(__file__).with_name("static") / "index.html"
             if setup_index.is_file():
-                return FileResponse(setup_index)
-        return FileResponse(Path(__file__).with_name("dashboard.html"))
+                return platform_page(setup_index, section="setup")
+        return run_monitor()
+
+    @app.get("/runs", response_class=HTMLResponse)
+    def run_monitor() -> HTMLResponse:
+        return platform_page(
+            Path(__file__).with_name("dashboard.html"),
+            section="runs",
+            setup_available=setup_path is not None,
+        )
 
     @app.get("/api/health")
     @app.get("/health")

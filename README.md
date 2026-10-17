@@ -22,6 +22,10 @@ Instala `requirements.txt` en un entorno virtual. Para la primera configuración
 
 Para crear la configuración inicial con el asistente local, ejecuta `python -m app setup` y abre la dirección que muestra la terminal (por defecto `http://127.0.0.1:8000`). El asistente comprueba el CLI y las conexiones seleccionadas, y guarda los secretos en el `.env` local. Las URLs son editables para servicios alojados por cada organización.
 
+La interfaz comparte navegación y diseño entre el monitor (`/runs`) y la configuración (`/setup`). Los enlaces anteriores con `/?issue=...` siguen abriendo el detalle. La estructura común vive en `app/web/shell.html` y sus estilos en `app/web/ui/`; el asistente React se edita en `frontend/src/` y se compila con `npm --prefix frontend run build` para actualizar los archivos servidos en `app/web/static/`.
+
+En `/repositories` puedes ejecutar revisiones completas, búsqueda de bugs y detección de código muerto sobre los repositorios configurados, editar prompts comunes o por repositorio y generar una PR con correcciones a partir de un informe. Consulta la [guía de acciones por repositorio](docs/guides/repository-actions.md).
+
 ```sh
 python -m app --help
 python -m app <issue-id> --config config.json

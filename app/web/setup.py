@@ -13,13 +13,14 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agents.codex_cli import CodexCliSettings
 from app.configuration import load_configuration
 from app.repositories.git.auth import GitCredentials, git_auth_environment
 from app.runtime.redaction import redact_output, redactions
+from app.web.presentation import platform_page
 
 _CLI_COMMANDS = {
     "codex_cli": ("codex", ("login", "status")),
@@ -40,12 +41,12 @@ def create_setup_router(config_path: Path) -> APIRouter:
             "/assets", StaticFiles(directory=static_dir / "assets"), name="setup-assets"
         )
 
-    @router.get("/setup", response_class=FileResponse)
-    def setup_page() -> FileResponse:
+    @router.get("/setup", response_class=HTMLResponse)
+    def setup_page() -> HTMLResponse:
         index = static_dir / "index.html"
         if not index.is_file():
             raise HTTPException(status_code=503, detail="Setup frontend is not built")
-        return FileResponse(index)
+        return platform_page(index, section="setup")
 
     @router.get("/api/setup/options")
     def setup_options() -> dict[str, Any]:

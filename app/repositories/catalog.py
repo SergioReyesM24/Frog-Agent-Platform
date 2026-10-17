@@ -1,7 +1,7 @@
 """A provider-independent catalog of configured Git repositories."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,3 +114,6 @@ class RepositoryCatalog:
 
     def __contains__(self, name: str) -> bool:
         return name in self._repositories
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._repositories)

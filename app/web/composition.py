@@ -138,6 +138,8 @@ def create_composed_app(
     github_poller: Any | None = None,
     bug_followup_worker: Any | None = None,
     workspace_retention: Any | None = None,
+    setup_path=None,
+    repository_actions=None,
 ):
     """Build the current product composition while keeping server core generic."""
     workers = tuple(
@@ -200,4 +202,6 @@ def create_composed_app(
         status_providers=status,
         routers=routers,
         default_scope=default_scope,
+        setup_path=setup_path,
+        repository_actions=repository_actions,
     )

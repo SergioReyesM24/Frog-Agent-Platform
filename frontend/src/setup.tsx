@@ -9,7 +9,6 @@ import {
   KeyRound,
   LoaderCircle,
   Rocket,
-  Settings2,
   ShieldCheck,
   Workflow,
 } from "lucide-react";
@@ -457,6 +456,15 @@ export function Setup() {
     }
   }
 
+  if (!options && error)
+    return (
+      <main className="main">
+        <h1>Configuración no disponible</h1>
+        <Notice kind="error">{error}</Notice>
+        <a className="button secondary" href="/setup">Volver a intentar</a>
+      </main>
+    );
+
   if (!options)
     return (
       <main className="loading">
@@ -466,26 +474,20 @@ export function Setup() {
 
   return (
     <div className="shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">
-            <Settings2 size={18} />
-          </div>
-          <div>
-            <strong>Frog Agent Platform</strong>
-            <span>Configuración inicial</span>
-          </div>
+      <div className="setup-heading">
+        <div>
+          <p className="eyebrow">WORKSPACE / CONFIGURACIÓN</p>
+          <h1>Prepara tu próximo salto<span className="heading-accent">.</span></h1>
+          <p>Conecta tus herramientas y deja que tus agentes se pongan a trabajar.</p>
         </div>
-        <div className="config-file">
+        <span className="config-file">
           <span className="status-dot" />
-          {options.config_exists
-            ? "Configuración existente"
-            : "Nueva instalación"}
-        </div>
-      </header>
+          {options.config_exists ? "Configuración existente" : "Nueva instalación"}
+        </span>
+      </div>
       <div className="layout">
         <aside className="sidebar">
-          <p className="eyebrow">PUESTA EN MARCHA</p>
+          <p className="eyebrow">TU CONFIGURACIÓN, EN 4 PASOS</p>
           <nav aria-label="Pasos de configuración">
             {steps.map((item, index) => {
               const Icon = item.icon;
@@ -493,6 +495,7 @@ export function Setup() {
                 <button
                   className={`step-link ${step === index ? "active" : ""} ${step > index ? "complete" : ""}`}
                   key={item.title}
+                  aria-current={step === index ? "step" : undefined}
                   onClick={() => setStep(index)}
                 >
                   <span className="step-icon">
@@ -520,7 +523,7 @@ export function Setup() {
           <div className="page-heading">
             <div>
               <p className="eyebrow">PASO 0{step + 1} / 04</p>
-              <h1>
+              <h2 className="step-title">
                 {
                   [
                     "Elige tu CLI",
@@ -529,7 +532,7 @@ export function Setup() {
                     "Define el alcance",
                   ][step]
                 }
-              </h1>
+              </h2>
               <p>
                 {
                   [
