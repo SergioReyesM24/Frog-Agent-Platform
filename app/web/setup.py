@@ -678,19 +678,30 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
         ):
             repositories = configuration.get("repositories")
             if managed_repositories:
-                candidate = (
+                for enabled, field in (
+                    ("jira_enabled", "jira_repository_name"),
+                    ("linear_enabled", "linear_repository_name"),
+                    ("github_enabled", "github_repository_name"),
+                ):
+                    if not body.get(enabled):
+                        continue
+                    selected_name = _required_identifier(
+                        body.get(field) or body.get("repository_name"), field
+                    )
+                    if not isinstance(repositories, dict) or selected_name not in repositories:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Selecciona un repositorio configurado para {field.removesuffix('_repository_name')}.",
+                        )
+                repository_name = (
                     body.get("jira_repository_name")
                     if body.get("jira_enabled")
                     else body.get("linear_repository_name")
                     if body.get("linear_enabled")
-                    else body.get("repository_name")
+                    else body.get("github_repository_name")
+                    if body.get("github_enabled")
+                    else None
                 )
-                repository_name = _required_identifier(candidate, "repository_name")
-                if not isinstance(repositories, dict) or repository_name not in repositories:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Selecciona un repositorio configurado para las tareas.",
-                    )
             else:
                 repository_url = _validate_git_url(body.get("repository_url"))
                 if not body.get("repository_verified"):
