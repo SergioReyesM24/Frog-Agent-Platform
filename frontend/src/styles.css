@@ -114,6 +114,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .repository-editor .section-title h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .repository-editor .section-title p { margin: 5px 0 0; color: var(--muted); font-size: 10px; }
 .repository-manager-message { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.forge-repository-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; max-height: 270px; overflow: auto; margin-top: 10px; }
+.forge-repository-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-inset); cursor: pointer; }
+.forge-repository-option:has(input:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
+.forge-repository-option input { accent-color: var(--accent); flex: none; }
+.forge-repository-copy { min-width: 0; display: grid; gap: 4px; }
+.forge-repository-copy strong, .forge-repository-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forge-repository-copy strong { font-size: 11px; font-weight: 550; }
+.forge-repository-copy small { color: var(--muted); font-size: 9px; }
 .help-text { color: var(--muted); font-size: 10px; }
 .compact-panel { grid-template-columns: 1fr auto; align-items: center; }
 .summary-strip { display: grid; grid-template-columns: 1fr 1fr 2fr; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-inset); }

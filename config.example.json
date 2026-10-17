@@ -48,6 +48,8 @@
   },
   // Backend del workflow completo; docker ejecuta app.runner en Linux.
   // Construye la imagen con: docker build -f Dockerfile.runner -t frog-agent-runner:latest .
+  // Docker descarga el input desde el servidor: configura control_plane_url con
+  // una URL accesible desde el contenedor y un listener accesible en ORCHESTRATOR_HOST.
   "agent_runner": {
     "backend": "local"
   },

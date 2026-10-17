@@ -83,6 +83,55 @@ console.log(JSON.stringify({groups:Object.fromEntries(Object.entries(groups).map
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node executes dashboard behavior")
+def test_grouped_board_uses_latest_overall_result_and_keeps_each_execution_linked():
+    html = (PROJECT_ROOT / "app/web/dashboard.html").read_text(encoding="utf-8")
+    script = re.search(r"<script>(.*?)</script>", html, re.DOTALL).group(1)
+    harness = r"""
+const vm = require('node:vm');
+const nodes = new Map();
+function node() { return {dataset:{}, children:[], addEventListener(){}, setAttribute(){}, append(...items){this.children.push(...items)}, replaceChildren(...items){this.children=items}}; }
+const context = vm.createContext({URL, URLSearchParams, Date,
+  document:{getElementById(id){if(!nodes.has(id)) nodes.set(id,node()); return nodes.get(id)}, createElement:node},
+  window:{location:{search:''}, setTimeout(){}}, fetch:()=>new Promise(()=>{})});
+vm.runInContext(require('node:fs').readFileSync(0,'utf8'),context);
+vm.runInContext("boardView='grouped'",context);
+context.runs = {current:[
+  {issue_key:'SER-10', external_id:'SER-10', source:'linear', connection_id:'linear-team', repository:'acme/service', execution_id:'new', status:'SUCCESS', workflow_status:'RUNNING', execution_status:'RUNNING', started_at:'2026-10-17T10:00:00Z', workflow_history:[{workflow_run_id:12, workflow_name:'implement', status:'SUCCESS'}]}
+], recent:[
+  {issue_key:'SER-10', external_id:'SER-10', source:'linear', connection_id:'linear-team', repository:'acme/service', execution_id:'old', status:'FAILED', workflow_status:'FAILED', execution_status:'FAILED', started_at:'2026-10-17T09:00:00Z', workflow_history:[{workflow_run_id:11, workflow_name:'implement', status:'FAILED'}]}
+]};
+const grouped = vm.runInContext('groupExecutions(runs)',context);
+vm.runInContext('showBoard(runs)',context);
+const runningCard = nodes.get('running-runs').children[0];
+const initialCounts = {running:nodes.get('running-count').textContent, failed:nodes.get('failed-count').textContent};
+const finished = context.runs.current[0];
+context.runs.current = [];
+context.runs.recent.unshift({...finished, execution_id:'new', status:'SUCCESS', workflow_status:'FAILED', execution_status:'SUCCESS', started_at:'2026-10-17T10:00:00Z'});
+vm.runInContext('showBoard(runs)',context);
+console.log(JSON.stringify({groups:grouped.length, history:grouped[0].execution_history.map(x=>x.execution_id), status:grouped[0].board_status,
+  running:initialCounts.running, failed:initialCounts.failed,
+  cardClass:runningCard.className, historyEntries:runningCard.children.filter(child=>child.className==='run-group-executions').length,
+  duplicateWorkflowHistory:runningCard.children.filter(child=>child.className==='run-group-history').length,
+  completedAfterSuccess:nodes.get('completed-count').textContent, failedAfterSuccess:nodes.get('failed-count').textContent}));
+"""
+    result = subprocess.run(
+        ["node", "-e", harness], input=script, text=True, encoding="utf-8",
+        capture_output=True, check=True, timeout=15,
+    )
+    data = json.loads(result.stdout)
+    assert data["groups"] == 1
+    assert data["history"] == ["new", "old"]
+    assert data["status"] == "RUNNING"
+    assert data["running"] == 1
+    assert data["failed"] == 0
+    assert data["cardClass"] == "run run-group"
+    assert data["historyEntries"] == 1
+    assert data["duplicateWorkflowHistory"] == 0
+    assert data["completedAfterSuccess"] == 1
+    assert data["failedAfterSuccess"] == 0
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node executes dashboard behavior")
 @pytest.mark.parametrize("requested_activity", ["prs", "__proto__"])
 def test_activity_filter_updates_board_counts_links_and_retained_workspaces(requested_activity):
     html = (PROJECT_ROOT / "app/web/dashboard.html").read_text(encoding="utf-8")
@@ -104,7 +153,7 @@ const context = vm.createContext({URL, URLSearchParams, Date,
 vm.runInContext(require('node:fs').readFileSync(0,'utf8'),context);
 context.runs = {current:[
   {issue_key:'PR-1', source:'github_pr', repository:'acme/service', repository_key:'service', connection_id:'github-team', workflow_run_id:1, status:'RUNNING'},
-  {issue_key:'SER-1', source:'linear', repository:'service', connection_id:'linear-team', workflow_run_id:2, status:'RUNNING'},
+      {issue_key:'SER-1', source:'linear', repository:'service', connection_id:'linear-team', workflow_run_id:2, execution_id:'exec-linear-2', status:'RUNNING'},
   {issue_key:'OTHER', source:'custom', status:'RUNNING'}
 ], recent:[
   {issue_key:'PR-2', source:'bitbucket_pr', repository:'PROJ/service', repository_key:'service', workflow_family:'pr-fix', status:'SUCCESS',
@@ -153,7 +202,7 @@ console.log(JSON.stringify({initial,tickets,refreshed,counts,all,url:allUrl,repo
         query = parse_qs(urlsplit(link).query)
         assert query["source"] == ["linear"]
         assert query["activity"] == ["tickets"]
-    assert parse_qs(urlsplit(data["tickets"]["link"]).query)["run_id"] == ["2"]
+    assert parse_qs(urlsplit(data["tickets"]["link"]).query)["execution_id"] == ["exec-linear-2"]
     assert data["counts"] == {"all": 6, "prs": 3, "tickets": 2}
     assert data["all"]["current"] == 4
     assert data["all"]["recent"] == 2

@@ -430,6 +430,159 @@ class SetupApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("carpeta local", response.json()["detail"])
 
+    def test_github_discovery_lists_accessible_repositories_without_returning_token(self):
+        class Response:
+            @staticmethod
+            def raise_for_status():
+                return None
+
+            @staticmethod
+            def json():
+                return [
+                    {
+                        "node_id": "R_repository_42",
+                        "name": "service",
+                        "owner": {"login": "acme"},
+                        "clone_url": "https://github.com/acme/service.git",
+                        "default_branch": "develop",
+                        "private": True,
+                    }
+                ]
+
+        with patch("app.web.setup.httpx.Client") as client_factory:
+            client = client_factory.return_value.__enter__.return_value
+            client.get.return_value = Response()
+            response = self.client.post(
+                "/api/setup/discover-repositories",
+                json={"provider": "github", "token": "github-secret"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["repositories"][0]["id"], "acme/service")
+        self.assertEqual(response.json()["repositories"][0]["external_id"], "R_repository_42")
+        self.assertEqual(response.json()["repositories"][0]["default_branch"], "develop")
+        self.assertNotIn("github-secret", response.text)
+        self.assertEqual(
+            client.get.call_args.args[0], "https://api.github.com/user/repos"
+        )
+
+    def test_bitbucket_discovery_returns_clone_and_default_branch_metadata(self):
+        class Response:
+            @staticmethod
+            def raise_for_status():
+                return None
+
+            @staticmethod
+            def json():
+                return {
+                    "values": [
+                        {
+                            "id": 89,
+                            "name": "Platform Service",
+                            "slug": "platform-service",
+                            "project": {"key": "PLAT"},
+                            "public": False,
+                            "defaultBranch": {"id": "refs/heads/release"},
+                            "links": {
+                                "clone": [
+                                    {
+                                        "name": "https",
+                                        "href": "https://git.example.test/scm/plat/platform-service.git",
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                    "isLastPage": True,
+                }
+
+        with patch("app.web.setup.httpx.Client") as client_factory:
+            client = client_factory.return_value.__enter__.return_value
+            client.get.return_value = Response()
+            response = self.client.post(
+                "/api/setup/discover-repositories",
+                json={
+                    "provider": "bitbucket",
+                    "base_url": "https://git.example.test/bitbucket",
+                    "username": "sergi",
+                    "token": "bitbucket-secret",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        repository = response.json()["repositories"][0]
+        self.assertEqual(repository["id"], "PLAT/platform-service")
+        self.assertEqual(repository["external_id"], "89")
+        self.assertEqual(repository["name"], "platform-service")
+        self.assertEqual(repository["display_name"], "Platform Service")
+        self.assertEqual(repository["default_branch"], "release")
+        self.assertEqual(
+            client.get.call_args.args[0],
+            "https://git.example.test/bitbucket/rest/api/1.0/repos",
+        )
+        self.assertNotIn("bitbucket-secret", response.text)
+
+    def test_save_registers_multiple_github_repositories_for_reviews_and_analysis(self):
+        repositories = [
+            {
+                "id": "acme/service",
+                "external_id": "R_service",
+                "name": "service",
+                "owner": "acme",
+                "full_name": "acme/service",
+                "clone_url": "https://github.com/acme/service.git",
+                "default_branch": "main",
+                "private": "true",
+            },
+            {
+                "id": "acme/web",
+                "external_id": "R_web",
+                "name": "web",
+                "owner": "acme",
+                "full_name": "acme/web",
+                "clone_url": "https://github.com/acme/web.git",
+                "default_branch": "develop",
+                "private": "false",
+            },
+        ]
+        first_name = "github-4-acme-service"
+        with patch("app.web.setup.shutil.which", return_value="codex.exe"):
+            response = self.client.post(
+                "/api/setup/save",
+                json={
+                    "backend": "codex_cli",
+                    "cli_authenticated": True,
+                    "workspace_root": "./workspaces",
+                    "repository_name": first_name,
+                    "repositories_managed": True,
+                    "github_enabled": True,
+                    "github_verified": True,
+                    "github_api_url": "https://api.github.com",
+                    "github_token": "github-secret",
+                    "github_owner": "acme",
+                    "github_repository": "service",
+                    "github_repository_name": first_name,
+                    "github_repositories": repositories[:1],
+                    "github_available_repositories": repositories,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved["github"]["repositories"]), 1)
+        self.assertEqual(len(saved["github"]["available_repositories"]), 2)
+        self.assertEqual(saved["repositories"][first_name]["base_branch"], "main")
+        self.assertEqual(saved["repositories"][first_name]["forge_id"], "R_service")
+        self.assertEqual(saved["repositories"]["github-4-acme-web"]["url"], repositories[1]["clone_url"])
+        self.assertEqual(
+            saved["repositories"]["github-4-acme-web"]["credentials"]["password_env"],
+            "GITHUB_TOKEN",
+        )
+        options = self.client.get("/api/setup/options").json()
+        self.assertEqual(len(options["github"]["repositories"]), 1)
+        self.assertEqual(len(options["github"]["available_repositories"]), 2)
+        self.assertNotIn("github-secret", self.config_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

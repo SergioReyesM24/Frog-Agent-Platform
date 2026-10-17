@@ -1,13 +1,14 @@
 """Durable work-item and workflow history for supported SQL databases."""
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import (
     JSON,
@@ -29,12 +30,12 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import inspect as sqlalchemy_inspect
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import Insert as PostgreSQLInsert
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import URL, Connection, make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
 from app.domain import RunIdentity, WorkItem, WorkKind
@@ -89,6 +90,13 @@ _task_executions = Table(
     Column("created_at", String, nullable=False),
     Column("started_at", String),
     Column("finished_at", String),
+)
+_runtime_inputs = Table(
+    "runtime_inputs", _metadata,
+    Column("execution_id", ForeignKey("task_executions.execution_id", ondelete="CASCADE"), primary_key=True),
+    Column("payload", JSON, nullable=False),
+    Column("token_digest", String, nullable=False),
+    Column("expires_at", String, nullable=False),
 )
 _runner_events = Table(
     "runner_events",
@@ -480,6 +488,64 @@ def _migrate_connection_scopes(connection: Connection) -> None:
         )
         return
     raise ValueError(f"Database dialect {connection.dialect.name!r} is not supported")
+
+
+def _backfill_legacy_task_executions(connection: Connection) -> None:
+    """Give historical standalone workflows stable top-level execution IDs."""
+    rows = connection.execute(
+        select(
+            _workflow_runs.c.id,
+            _workflow_runs.c.status,
+            _workflow_runs.c.started_at,
+            _workflow_runs.c.finished_at,
+            _workflow_runs.c.error,
+            _work_items.c.id.label("work_item_db_id"),
+            _work_items.c.source,
+            _work_items.c.connection_id,
+            _work_items.c.external_id,
+            _work_items.c.source_revision,
+            _workflow_runs.c.workflow_name,
+        )
+        .join(_work_items, _work_items.c.id == _workflow_runs.c.work_item_id)
+        .where(_workflow_runs.c.execution_id.is_(None))
+        .order_by(_workflow_runs.c.id)
+    ).mappings()
+    attempts: dict[tuple[str, str, str], int] = {}
+    for row in rows:
+        key = (row["source"], row["connection_id"], row["external_id"])
+        if key not in attempts:
+            attempts[key] = connection.execute(
+                select(func.max(_task_executions.c.attempt))
+                .where(_task_executions.c.source == key[0])
+                .where(_task_executions.c.connection_id == key[1])
+                .where(_task_executions.c.work_item_id == key[2])
+            ).scalar_one() or 0
+        attempts[key] += 1
+        workflow_status = row["status"]
+        status = workflow_status if workflow_status in {
+            "RUNNING", "SUCCESS", "FAILED", "CANCELLED", "INTERRUPTED"
+        } else "FAILED"
+        execution_id = uuid4().hex
+        connection.execute(insert(_task_executions).values(
+            execution_id=execution_id,
+            source=key[0],
+            connection_id=key[1],
+            work_item_id=key[2],
+            work_item_db_id=row["work_item_db_id"],
+            attempt=attempts[key],
+            base_commit_sha=row["source_revision"] or "unknown",
+            spec={"workflow_name": row["workflow_name"], "legacy_backfill": True},
+            status=status,
+            error=row["error"],
+            created_at=row["started_at"],
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+        ))
+        connection.execute(
+            update(_workflow_runs)
+            .where(_workflow_runs.c.id == row["id"])
+            .values(execution_id=execution_id)
+        )
 
 
 def _configure_sqlite_transactions(engine) -> None:
@@ -912,6 +978,15 @@ class RunStore:
                         connection.exec_driver_sql(
                             f"ALTER TABLE task_executions ADD COLUMN {name} {sql_type}"
                         )
+            # Older Docker executions carried host paths that recovery no longer needs.
+            for row in connection.execute(select(
+                _task_executions.c.execution_id, _task_executions.c.runtime_metadata,
+            ).where(_task_executions.c.runtime_backend == "docker")):
+                metadata = row.runtime_metadata
+                if isinstance(metadata, dict) and "local_context" in metadata:
+                    connection.execute(update(_task_executions).where(
+                        _task_executions.c.execution_id == row.execution_id,
+                    ).values(runtime_metadata={key: value for key, value in metadata.items() if key != "local_context"}))
             if "agent_runs" in tables:
                 agent_columns = {
                     column["name"]
@@ -929,6 +1004,7 @@ class RunStore:
                     )
             _migrate_pr_fixes(connection)
             _migrate_connection_scopes(connection)
+            _backfill_legacy_task_executions(connection)
             # Historical completed bug gates are semantic evidence of their kind.
             if "kind" not in item_columns:
                 connection.execute(
@@ -1527,6 +1603,8 @@ class RunStore:
         """Make runtime identity durable before starting or observing any work."""
         if backend != "docker" or not runtime_id.strip():
             raise ValueError("Invalid task runtime identity")
+        if "local_context" in metadata:
+            raise ValueError("Remote runtime metadata cannot contain a local runner context")
         with self._engine.begin() as connection:
             result = connection.execute(update(_task_executions).where(
                 _task_executions.c.execution_id == execution_id,
@@ -1545,12 +1623,44 @@ class RunStore:
             )).mappings()
             return [dict(row) for row in rows]
 
+    def stage_runtime_input(self, execution_id: str, payload: Mapping[str, Any], token_digest: str, expires_at: str) -> None:
+        """Stage worker configuration before creating its runtime; the spec stays in task_executions."""
+        with self._engine.begin() as connection:
+            execution = connection.execute(select(_task_executions.c.status).where(
+                _task_executions.c.execution_id == execution_id,
+            )).scalar_one_or_none()
+            if execution != "QUEUED":
+                raise ValueError("Runtime input can only be staged for a queued execution")
+            connection.execute(delete(_runtime_inputs).where(_runtime_inputs.c.execution_id == execution_id))
+            connection.execute(insert(_runtime_inputs).values(
+                execution_id=execution_id, payload=dict(payload), token_digest=token_digest, expires_at=expires_at,
+            ))
+
+    def runtime_input_for_token(self, execution_id: str, token_digest: str) -> dict | None:
+        """Authorize one active execution without exposing its token or other tasks."""
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_runtime_inputs.c.payload, _task_executions.c.spec).join(
+                _task_executions, _task_executions.c.execution_id == _runtime_inputs.c.execution_id,
+            ).where(
+                _runtime_inputs.c.execution_id == execution_id,
+                _runtime_inputs.c.token_digest == token_digest,
+                _runtime_inputs.c.expires_at > _now(),
+                _task_executions.c.status.in_(("QUEUED", "RUNNING")),
+            )).first()
+            return {**row.payload, "execution": row.spec} if row is not None else None
+
     def mark_runtime_cleaned(self, execution_id: str) -> None:
         with self._engine.begin() as connection:
             connection.execute(update(_task_executions).where(
                 _task_executions.c.execution_id == execution_id,
                 _task_executions.c.status.not_in(("QUEUED", "RUNNING")),
             ).values(runtime_cleaned_at=_now()))
+            connection.execute(delete(_runtime_inputs).where(
+                _runtime_inputs.c.execution_id == execution_id,
+                _runtime_inputs.c.execution_id.in_(select(_task_executions.c.execution_id).where(
+                    _task_executions.c.status.not_in(("QUEUED", "RUNNING")),
+                )),
+            ))
 
     def save_execution_pull_request(self, execution_id: str, value: Mapping[str, Any]) -> None:
         """Keep the publication identity immutable while allowing draft promotion."""
@@ -1587,6 +1697,51 @@ class RunStore:
                 )
             ).first()
         return dict(row._mapping) if row is not None else None
+
+    def find_latest_task_execution(
+        self, source: str, external_id: str, *, connection_id: str = "default"
+    ) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(_task_executions)
+                .where(_task_executions.c.source == source)
+                .where(_task_executions.c.connection_id == connection_id)
+                .where(_task_executions.c.work_item_id == external_id)
+                .order_by(_task_executions.c.attempt.desc())
+                .limit(1)
+            ).first()
+        return dict(row._mapping) if row is not None else None
+
+    def get_task_execution_history(self, execution_id: str) -> dict[str, Any] | None:
+        """Return one task execution with every persisted workflow and its steps."""
+        execution = self.get_task_execution(execution_id)
+        if execution is None:
+            return None
+        with self._engine.connect() as connection:
+            run_ids = list(connection.execute(
+                select(_workflow_runs.c.id)
+                .where(_workflow_runs.c.execution_id == execution_id)
+                .order_by(_workflow_runs.c.id)
+            ).scalars())
+        workflows = [snapshot for run_id in run_ids
+                     if (snapshot := self.get_run(run_id)) is not None]
+        return {"execution": execution, "workflows": workflows}
+
+    def get_task_execution_logs(self, execution_id: str) -> list[dict[str, Any]] | None:
+        """Return ordered step logs tagged with their containing workflow."""
+        history = self.get_task_execution_history(execution_id)
+        if history is None:
+            return None
+        logs = []
+        for workflow in history["workflows"]:
+            workflow_run_id = workflow.get("workflow_run_id", workflow["id"])
+            for step in self.get_run_logs(workflow_run_id):
+                logs.append({
+                    **step,
+                    "workflow_run_id": workflow_run_id,
+                    "workflow_name": workflow["workflow_name"],
+                })
+        return logs
 
     def interrupt_incomplete_task_executions(self) -> int:
         """Close queued or running executions left by a stopped control process."""

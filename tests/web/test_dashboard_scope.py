@@ -35,11 +35,12 @@ const context = vm.createContext({URL, URLSearchParams, Date, console,
     url === '/api/runs' ? {current: [], recent: []} : url === '/api/workspaces' ? [] : {status: 'ok'}}}
 });
 vm.runInContext(fs.readFileSync(0, 'utf8'), context);
-context.run = {external_id: 'TASK-1', source: 'custom_tracker', connection_id: 'tenant/two', status: 'SUCCESS'};
+context.run = {external_id: 'TASK-1', execution_id: 'exec-1', source: 'custom_tracker', connection_id: 'tenant/two', status: 'SUCCESS'};
 context.target = node();
 context.grouped = {...context.run, workflow_history: [{workflow_run_id: 7, workflow_name: 'custom', status: 'SUCCESS'}]};
+vm.runInContext("displayedRunId = 'exec-1'", context);
 (async () => {
-  await vm.runInContext("Promise.all([cancelRun(), loadLogs(), workspaceAction('pin', 'ok')])", context);
+  await vm.runInContext("(async () => { await cancelRun(); await loadLogs(); await workspaceAction('pin', 'ok'); })()", context);
   vm.runInContext("showRuns(target, [run], 'empty')", context);
   const runLink = context.target.children[0].href;
   vm.runInContext("showRuns(target, [grouped], 'empty')", context);
@@ -72,8 +73,8 @@ context.grouped = {...context.run, workflow_history: [{workflow_run_id: 7, workf
         assert parse_qs(urlsplit(url).query)["activity"] == ["prs"]
     for url in data["requests"]:
         assert "activity" not in parse_qs(urlsplit(url).query)
-    assert any("/logs?" in url for url in data["requests"])
-    assert any("/cancel?" in url for url in data["requests"])
+    assert any("/api/executions/exec-1/logs" in url for url in data["requests"])
+    assert any("/api/executions/exec-1/cancel" in url for url in data["requests"])
     assert any("/pin?" in url for url in data["requests"])
     assert any("/sessions/external_cli/open?" in url for url in data["requests"])
     assert data["buttons"] == ["Continuar con External CLI"]

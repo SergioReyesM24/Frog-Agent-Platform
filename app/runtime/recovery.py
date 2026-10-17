@@ -8,12 +8,11 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from pathlib import Path
 from threading import Event
 
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
-from app.runtime.agent_runner import AgentExecutionSpec, LocalRunnerContext, resume_persisted_execution
+from app.runtime.agent_runner import AgentExecutionSpec, resume_persisted_execution
 from app.runtime.task_runtime import ObservationPaused, TaskRuntimeBackend
 from app.storage.persistence import RunStore
 from app.workflows.tasks import TaskReporter
@@ -31,12 +30,11 @@ class RecoveredTaskServices:
 class RuntimeRecoveryWorker:
     """Recover only the startup snapshot, never compete with new live launches."""
 
-    def __init__(self, store: RunStore, registry: RunRegistry, config_path: Path,
+    def __init__(self, store: RunStore, registry: RunRegistry,
                  backend_factory: Callable[[Event], TaskRuntimeBackend],
                  services_factory: Callable[[AgentExecutionSpec], AbstractContextManager[RecoveredTaskServices]]) -> None:
         self._store = store
         self._registry = registry
-        self._config_path = config_path.resolve()
         self._backend_factory = backend_factory
         self._services_factory = services_factory
         self._stop = Event()
@@ -79,19 +77,9 @@ class RuntimeRecoveryWorker:
                     # Legacy disposable containers had already been removed by their launcher.
                     self._store.mark_runtime_cleaned(execution_id)
                 else:
-                    metadata = row.get("runtime_metadata") or {}
-                    if metadata.get("local_context"):
-                        local = LocalRunnerContext.model_validate_json(json.dumps(metadata["local_context"]))
-                    else:
-                        local = LocalRunnerContext(
-                            config_path=self._config_path, config_root=self._config_path.parent,
-                            repository_path=self._config_path.parent, workspace_root=self._config_path.parent / "workspaces",
-                            ticket_env_source=self._config_path.parent / ".env", default_branch_prefix="agent",
-                            credential_source="none", command_timeout=600,
-                        )
                     if self._registry.get(identity) is None:
                         self._registry.start(identity)
-                    resume_persisted_execution(backend, execution, local, self._store,
+                    resume_persisted_execution(backend, execution, self._store,
                                                registry=self._registry, reporter=services.reporter,
                                                pull_request_publisher=services.publish_pull_request)
             row = self._store.get_task_execution(execution_id)

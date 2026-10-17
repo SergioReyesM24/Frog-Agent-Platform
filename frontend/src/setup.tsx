@@ -16,6 +16,19 @@ import {
 type Backend = "codex_cli" | "claude_code";
 type Provider = "jira" | "bitbucket" | "linear" | "github";
 type CodexProvider = "openai" | "azure";
+type ForgeRepository = {
+  id: string;
+  external_id?: string;
+  name: string;
+  display_name?: string;
+  owner?: string;
+  full_name?: string;
+  project_key?: string;
+  slug?: string;
+  clone_url: string;
+  default_branch: string;
+  private: string;
+};
 type Options = {
   config_exists: boolean;
   config_path: string;
@@ -52,6 +65,8 @@ type Options = {
     poll_interval_seconds: number;
     credentials_configured: boolean;
     username_configured: boolean;
+    repositories: ForgeRepository[];
+    available_repositories: ForgeRepository[];
   };
   linear: {
     enabled: boolean;
@@ -70,12 +85,15 @@ type Options = {
     repository: string;
     poll_interval_seconds: number;
     credentials_configured: boolean;
+    repositories: ForgeRepository[];
+    available_repositories: ForgeRepository[];
   };
   capabilities: Record<string, string>;
 };
 
 type RepositoryOption = {
   name: string;
+  display_name?: string;
   local_path: string;
   url: string;
   base_branch: string;
@@ -133,10 +151,29 @@ const initialForm = {
   githubToken: "",
   githubOwner: "",
   githubRepository: "",
+  githubRepositories: [] as ForgeRepository[],
+  bitbucketRepositories: [] as ForgeRepository[],
   githubInterval: 60,
 };
 
 type Form = typeof initialForm;
+
+function forgeCatalogName(provider: "github" | "bitbucket", repository: ForgeRepository) {
+  const scope = provider === "github" ? repository.owner ?? "" : repository.project_key ?? "";
+  const name = provider === "github" ? repository.name : repository.slug ?? repository.name;
+  return `${provider}-${scope.length}-${scope}-${name}`;
+}
+
+function forgeCatalogOption(provider: "github" | "bitbucket", repository: ForgeRepository): RepositoryOption {
+  return {
+    name: forgeCatalogName(provider, repository),
+    display_name: repository.display_name ?? repository.full_name ?? `${repository.project_key}/${repository.slug}`,
+    local_path: `./workspaces/forge-repositories/${provider}/${repository.id.replace("/", "--")}`,
+    url: repository.clone_url,
+    base_branch: repository.default_branch,
+    credentials_configured: true,
+  };
+}
 
 const emptyRepositoryDraft = (): RepositoryDraft => ({
   name: "",
@@ -276,7 +313,7 @@ function RepositoryPicker({
         {repositories.length === 0 && <option value="">Añade un repositorio primero</option>}
         {repositories.map((repository) => (
           <option key={repository.name} value={repository.name}>
-            {repository.name}
+            {repository.display_name ?? repository.name}
           </option>
         ))}
       </select>
@@ -284,9 +321,43 @@ function RepositoryPicker({
   );
 }
 
+function ForgeRepositoryList({
+  repositories,
+  selected,
+  onToggle,
+}: {
+  repositories: ForgeRepository[];
+  selected: ForgeRepository[];
+  onToggle: (repository: ForgeRepository) => void;
+}) {
+  if (!repositories.length) return null;
+  const selectedIds = new Set(selected.map((repository) => repository.id));
+  return (
+    <div className="forge-repository-list" aria-label="Repositorios accesibles">
+      {repositories.map((repository) => (
+        <label className="forge-repository-option" key={repository.id}>
+          <input
+            type="checkbox"
+            checked={selectedIds.has(repository.id)}
+            onChange={() => onToggle(repository)}
+          />
+          <span className="forge-repository-copy">
+            <strong>{repository.full_name ?? `${repository.project_key}/${repository.slug}`}</strong>
+            <small>{repository.default_branch} · {repository.private === "true" ? "Privado" : "Público"}</small>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export function Setup() {
   const [options, setOptions] = useState<Options | null>(null);
   const [repositories, setRepositories] = useState<RepositoryOption[]>([]);
+  const [forgeRepositories, setForgeRepositories] = useState({
+    github: [] as ForgeRepository[],
+    bitbucket: [] as ForgeRepository[],
+  });
   const [repositoryDraft, setRepositoryDraft] = useState<RepositoryDraft>(emptyRepositoryDraft);
   const [editingRepository, setEditingRepository] = useState<string | null>(null);
   const [repositoryEditorOpen, setRepositoryEditorOpen] = useState(false);
@@ -326,7 +397,23 @@ export function Setup() {
     request<Options>("/api/setup/options")
       .then((data) => {
         setOptions(data);
-        setRepositories(data.repositories);
+        const githubAvailable = data.github.available_repositories.length
+          ? data.github.available_repositories
+          : data.github.repositories;
+        const bitbucketAvailable = data.bitbucket.available_repositories.length
+          ? data.bitbucket.available_repositories
+          : data.bitbucket.repositories;
+        const storedForgeOptions = [
+          ...githubAvailable.map((repository) => forgeCatalogOption("github", repository)),
+          ...bitbucketAvailable.map((repository) => forgeCatalogOption("bitbucket", repository)),
+        ];
+        setRepositories([...new Map(
+          [...data.repositories, ...storedForgeOptions].map((repository) => [repository.name, repository]),
+        ).values()]);
+        setForgeRepositories({
+          github: githubAvailable,
+          bitbucket: bitbucketAvailable,
+        });
         setForm((current) => ({
           ...current,
           backend: data.selected_cli,
@@ -356,6 +443,8 @@ export function Setup() {
           githubApiUrl: data.github.api_url,
           githubOwner: data.github.owner,
           githubRepository: data.github.repository,
+          githubRepositories: data.github.repositories,
+          bitbucketRepositories: data.bitbucket.repositories,
           githubInterval: data.github.poll_interval_seconds,
         }));
       })
@@ -398,27 +487,18 @@ export function Setup() {
   }
 
   async function checkProvider(provider: Provider) {
+    if (provider === "github" || provider === "bitbucket") {
+      await discoverForgeRepositories(provider);
+      return;
+    }
     setBusy(true);
     setError("");
     setChecks((current) => ({ ...current, [provider]: "" }));
     const body = provider === "jira"
       ? { provider, base_url: form.jiraBaseUrl, token: form.jiraToken }
-      : provider === "bitbucket"
-        ? {
-            provider,
-            base_url: form.bitbucketBaseUrl,
-            username: form.bitbucketUsername,
-            token: form.bitbucketToken,
-          }
-        : provider === "linear"
+      : provider === "linear"
           ? { provider, endpoint: form.linearEndpoint, token: form.linearToken }
-          : {
-              provider,
-              api_url: form.githubApiUrl,
-              owner: form.githubOwner,
-              repository: form.githubRepository,
-              token: form.githubToken,
-            };
+          : {};
     try {
       const result = await request<{ message: string }>(
         "/api/setup/check-integration",
@@ -430,6 +510,62 @@ export function Setup() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function discoverForgeRepositories(provider: "github" | "bitbucket") {
+    setBusy(true);
+    setError("");
+    setChecks((current) => ({ ...current, [provider]: "" }));
+    try {
+      const result = await request<{
+        message: string;
+        repositories: ForgeRepository[];
+      }>("/api/setup/discover-repositories", provider === "github"
+        ? {
+            provider,
+            api_url: form.githubApiUrl,
+            token: form.githubToken,
+          }
+        : {
+            provider,
+            base_url: form.bitbucketBaseUrl,
+            username: form.bitbucketUsername,
+            token: form.bitbucketToken,
+          });
+      const previous = provider === "github"
+        ? form.githubRepositories
+        : form.bitbucketRepositories;
+      const previousIds = new Set(previous.map((repository) => repository.id));
+      const selected = result.repositories.filter((repository) =>
+        previous.length ? previousIds.has(repository.id) : true,
+      );
+      setForgeRepositories((current) => ({ ...current, [provider]: result.repositories }));
+      const remoteOptions = result.repositories.map((repository) => forgeCatalogOption(provider, repository));
+      setRepositories((current) => [...new Map(
+        [...current, ...remoteOptions].map((repository) => [repository.name, repository]),
+      ).values()]);
+      setForm((current) => provider === "github"
+        ? { ...current, githubRepositories: selected }
+        : { ...current, bitbucketRepositories: selected });
+      setChecks((current) => ({ ...current, [provider]: result.message }));
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleForgeRepository(provider: "github" | "bitbucket", repository: ForgeRepository) {
+    setForm((current) => {
+      const key = provider === "github" ? "githubRepositories" : "bitbucketRepositories";
+      const selected = current[key];
+      return {
+        ...current,
+        [key]: selected.some((item) => item.id === repository.id)
+          ? selected.filter((item) => item.id !== repository.id)
+          : [...selected, repository],
+      };
+    });
   }
 
   function editRepository(repository?: RepositoryOption) {
@@ -582,6 +718,8 @@ export function Setup() {
       bitbucket_username: form.bitbucketUsername,
       bitbucket_token: form.bitbucketToken,
       bitbucket_poll_interval_seconds: form.bitbucketInterval,
+      bitbucket_repositories: form.bitbucketRepositories,
+      bitbucket_available_repositories: forgeRepositories.bitbucket,
       linear_enabled: form.linearEnabled,
       linear_verified: Boolean(checks.linear),
       linear_endpoint: form.linearEndpoint,
@@ -595,10 +733,14 @@ export function Setup() {
       github_verified: Boolean(checks.github),
       github_api_url: form.githubApiUrl,
       github_token: form.githubToken,
-      github_owner: form.githubOwner,
-      github_repository: form.githubRepository,
-      github_repository_name: repositories[0]?.name ?? "",
+      github_owner: form.githubRepositories[0]?.owner ?? form.githubOwner,
+      github_repository: form.githubRepositories[0]?.name ?? form.githubRepository,
+      github_repository_name: form.githubRepositories[0]
+        ? forgeCatalogName("github", form.githubRepositories[0])
+        : repositories[0]?.name ?? "",
       github_poll_interval_seconds: form.githubInterval,
+      github_repositories: form.githubRepositories,
+      github_available_repositories: forgeRepositories.github,
       repository_verified: true,
     };
     try {
@@ -1024,7 +1166,7 @@ export function Setup() {
                   </div>
                   <div className="provider-actions">
                     <span className="help-text">
-                      Se comprobará acceso autenticado al servidor.
+                      Lee los repositorios a los que tiene acceso esta cuenta.
                     </span>
                     <button
                       className="button secondary"
@@ -1038,9 +1180,19 @@ export function Setup() {
                       }
                     >
                       <ShieldCheck size={16} />
-                      Probar conexión
+                      Leer repositorios
                     </button>
                   </div>
+                  {forgeRepositories.bitbucket.length > 0 && (
+                    <>
+                      <p className="help-text">Selecciona los repositorios cuyas PR se revisarán y aparecerán en el espacio de análisis.</p>
+                      <ForgeRepositoryList
+                        repositories={forgeRepositories.bitbucket}
+                        selected={form.bitbucketRepositories}
+                        onToggle={(repository) => toggleForgeRepository("bitbucket", repository)}
+                      />
+                    </>
+                  )}
                   {checks.bitbucket && (
                     <Notice kind="success">{checks.bitbucket}</Notice>
                   )}
@@ -1087,21 +1239,29 @@ export function Setup() {
                     <div className="provider-icon github">G</div>
                     <div>
                       <strong>GitHub</strong>
-                      <span>API, repositorio y token</span>
+                      <span>API, repositorios accesibles y token</span>
                     </div>
                   </div>
                   <div className="field-grid">
                     <TextField label="URL base de la API" value={form.githubApiUrl} onChange={(value) => update("githubApiUrl", value)} placeholder="https://api.github.com" required hint="Para GitHub Enterprise, usa la raíz REST /api/v3." />
-                    <TextField label="Owner" value={form.githubOwner} onChange={(value) => update("githubOwner", value)} placeholder="organizacion" required />
-                    <TextField label="Repositorio" value={form.githubRepository} onChange={(value) => update("githubRepository", value)} placeholder="proyecto" required />
                     <TextField label="Personal access token" value={form.githubToken} onChange={(value) => update("githubToken", value)} type="password" placeholder={options.github.credentials_configured ? "Credencial local disponible; opcional" : "Permisos de lectura y escritura de PRs"} required={!options.github.credentials_configured} />
                   </div>
                   <div className="provider-actions">
-                    <span className="help-text">La prueba lee la cuenta y el repositorio configurado.</span>
-                    <button className="button secondary" onClick={() => checkProvider("github")} disabled={busy || (!form.githubToken && !options.github.credentials_configured) || !form.githubOwner || !form.githubRepository}>
-                      <ShieldCheck size={16} /> Probar conexión
+                    <span className="help-text">Carga los repositorios accesibles con este token.</span>
+                    <button className="button secondary" onClick={() => checkProvider("github")} disabled={busy || (!form.githubToken && !options.github.credentials_configured)}>
+                      <ShieldCheck size={16} /> Leer repositorios
                     </button>
                   </div>
+                  {forgeRepositories.github.length > 0 && (
+                    <>
+                      <p className="help-text">Selecciona los repositorios cuyas PR se revisarán y aparecerán en el espacio de análisis.</p>
+                      <ForgeRepositoryList
+                        repositories={forgeRepositories.github}
+                        selected={form.githubRepositories}
+                        onToggle={(repository) => toggleForgeRepository("github", repository)}
+                      />
+                    </>
+                  )}
                   {checks.github && <Notice kind="success">{checks.github}</Notice>}
                 </div>
               )}
@@ -1221,7 +1381,7 @@ export function Setup() {
                   {repositories.map((repository) => (
                     <div className="repository-manager-row" key={repository.name}>
                       <div className="repository-manager-copy">
-                        <strong>{repository.name}</strong>
+                        <strong>{repository.display_name ?? repository.name}</strong>
                         <span>{repository.url}</span>
                         <small>Rama {repository.base_branch} · {repository.local_path}{repository.credentials_configured ? " · credenciales guardadas" : ""}</small>
                       </div>
@@ -1361,7 +1521,8 @@ export function Setup() {
                     (form.githubEnabled && !checks.github) ||
                     (form.jiraEnabled && !repositories.some((item) => item.name === form.jiraRepositoryName)) ||
                     (form.linearEnabled && !repositories.some((item) => item.name === form.linearRepositoryName)) ||
-                    (form.githubEnabled && repositories.length === 0)
+                    (form.githubEnabled && form.githubRepositories.length === 0) ||
+                    (form.bitbucketEnabled && form.bitbucketRepositories.length === 0)
                   }
                 >
                   {busy && <LoaderCircle className="spin" size={16} />}

@@ -16,11 +16,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypedDict, cast
+from uuid import uuid4
 
 from app.agents.backend import AgentBackend
 from app.agents.policy import AgentPolicy
 from app.agents.prompts import generic_agent_prompt
-from app.domain import AgentRequest, AgentResult, WorkItem
+from app.domain import AgentRequest, AgentResult, RunIdentity, WorkItem
 from app.runtime.process_runner import (
     ProcessCancelled,
     ProcessRequest,
@@ -289,13 +290,63 @@ class WorkflowEngine:
         before_step: Callable[[WorkItem, AgentStep | CommandStep], str | None]
         | None = None,
     ) -> WorkflowExecutionResult:
-        """Return SUCCESS/FAILED; persist and re-raise external/task cancellation."""
+        """Run a task execution, creating its durable identity when needed."""
         work_item_id = work_item_id or self._store.save_work_item(work_item)
+        execution_id = self._execution_id
+        owns_execution = execution_id is None
+        if owns_execution:
+            identity = RunIdentity(
+                work_item.source, work_item.connection_id, work_item.external_id
+            )
+            execution_id = uuid4().hex
+            self._store.create_task_execution(
+                execution_id,
+                identity,
+                self._store.next_task_execution_attempt(identity),
+                work_item.source_revision or work_item.branch or "unknown",
+                {
+                    "workflow_name": workflow.name,
+                    "execution_kind": _execution_metadata(work_item).get("execution_kind"),
+                },
+                work_item_db_id=work_item_id,
+            )
+            self._store.update_task_execution(execution_id, "RUNNING")
+        try:
+            result = await self._execute(
+                work_item,
+                workflow,
+                work_item_id=work_item_id,
+                before_step=before_step,
+                execution_id=execution_id,
+            )
+        except BaseException as error:
+            if owns_execution and execution_id is not None:
+                status = "CANCELLED" if isinstance(error, ProcessCancelled) else "FAILED"
+                self._store.finish_task_execution(execution_id, status, str(error))
+            raise
+        if owns_execution and execution_id is not None:
+            terminal_status = result.status
+            if terminal_status not in {"SUCCESS", "FAILED"}:
+                terminal_status = "FAILED"
+            self._store.finish_task_execution(execution_id, terminal_status, result.error)
+        return result
+
+    async def _execute(
+        self,
+        work_item: WorkItem,
+        workflow: Workflow,
+        *,
+        work_item_id: int,
+        before_step: Callable[[WorkItem, AgentStep | CommandStep], str | None]
+        | None,
+        execution_id: str | None,
+    ) -> WorkflowExecutionResult:
+        """Return a workflow result; persist and re-raise external cancellation."""
         execution = _execution_metadata(work_item)
         run_id = self._store.start_workflow(
             work_item_id,
             workflow.name,
-            execution_id=self._execution_id,
+            execution_id=execution_id,
             **execution,
         )
         if work_item.evidence is not None:

@@ -108,6 +108,12 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(result.status, "SUCCESS")
+        persisted = self.store.get_run(result.run_id)
+        self.assertTrue(persisted["execution_id"])
+        execution = self.store.get_task_execution(persisted["execution_id"])
+        self.assertEqual(execution["status"], "SUCCESS")
+        history = self.store.get_task_execution_history(persisted["execution_id"])
+        self.assertEqual(len(history["workflows"]), 1)
         self.assertIsNone(result.failed_step)
         self.assertEqual(
             [

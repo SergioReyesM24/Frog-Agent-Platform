@@ -99,6 +99,9 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
     def test_server_adopts_comment_published_before_database_confirmation(self):
         self._exercise_workflow("report-confirmation-lost")
 
+    def test_server_recovers_created_container_before_first_spec_download(self):
+        self._exercise_workflow("bootstrap-restart")
+
     def _exercise_workflow(self, outcome):
         temporary = tempfile.TemporaryDirectory(prefix="frog-docker-e2e-")
         self.addCleanup(temporary.cleanup)
@@ -214,7 +217,7 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             type="Task",
             state="started",
             title="Prove runner portability",
-            description="Make a file and publish it from the worker container.",
+            description="Make a file and publish it from the worker container." + ("large bootstrap input " * 20000 if outcome == "success" else ""),
             repository="backend",
             base_branch="main",
             branch="agent/TASK-1",
@@ -256,7 +259,8 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             root,
         )
         local.config_path.write_text(json.dumps(configuration), encoding="utf-8")
-        if outcome in {"server-restart", "finished-offline", "pr-confirmation-lost", "report-confirmation-lost"}:
+        control_port = _free_port()
+        if outcome in {"server-restart", "finished-offline", "pr-confirmation-lost", "report-confirmation-lost", "bootstrap-restart"}:
             configuration["linear"]["endpoint"] = f"http://127.0.0.1:{linear_port}/graphql"
             configuration["agent_runner"] = {"backend": "docker", "image": os.environ["FROG_AGENT_RUNNER_IMAGE"]}
             fixture = root / "restart-request.json"
@@ -269,7 +273,7 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             def server(mode):
                 process = subprocess.Popen([
                     sys.executable, str(Path(__file__).with_name("docker_restart_server.py")),
-                    mode, str(fixture), str(_free_port()),
+                    mode, str(fixture), str(control_port),
                 ], env=environment, stdout=server_log, stderr=server_log)
                 self.addCleanup(_stop_process, process)
                 return process
@@ -281,6 +285,8 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                 runs = store.list_runs()
                 if outcome.endswith("confirmation-lost") and first.poll() in {87, 88}:
                     break
+                if outcome == "bootstrap-restart" and first.poll() == 89:
+                    break
                 if not outcome.endswith("confirmation-lost") and row and row["runtime_id"] and runs and store.get_run(runs[0]["id"])["steps"]:
                     break
                 self.assertIsNone(first.poll(), (root / "server.log").read_text(encoding="utf-8"))
@@ -289,7 +295,11 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                 self.fail("Server did not persist its active runtime: " + (root / "server.log").read_text())
             runtime_id = row["runtime_id"]
             self.assertEqual(row["status"], "RUNNING")
-            if not outcome.endswith("confirmation-lost"):
+            self.assertNotIn("local_context", row["runtime_metadata"])
+            if outcome == "bootstrap-restart":
+                self.assertEqual(subprocess.check_output(["docker", "inspect", "-f", "{{.State.Status}}", runtime_id], text=True).strip(), "created")
+                self.assertEqual(runs, [])
+            elif not outcome.endswith("confirmation-lost"):
                 first.kill()
                 first.wait(timeout=10)
                 self.assertEqual(subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}", runtime_id], text=True).strip(), "true")
@@ -317,6 +327,20 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                                           config_path=local.config_path, remote=remote, root=root,
                                           github_settings=github_settings)
             return
+        import uvicorn
+        from app.web.server import create_app
+
+        control_server = uvicorn.Server(uvicorn.Config(create_app(store=store), host="0.0.0.0", port=control_port, log_level="warning"))
+        control_thread = threading.Thread(target=control_server.run, daemon=True)
+        control_thread.start()
+        def stop_control_server():
+            control_server.should_exit = True
+            control_thread.join(timeout=10)
+        self.addCleanup(stop_control_server)
+        deadline = time.monotonic() + 10
+        while not control_server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(control_server.started)
         runner = DockerAgentRunner(
             configuration,
             root,
@@ -325,8 +349,10 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                 image=os.environ["FROG_AGENT_RUNNER_IMAGE"],
                 executable="docker",
                 timeout_seconds=30,
+                control_plane_url=f"http://host.docker.internal:{control_port}",
             ),
             environment=environment,
+            input_store=store,
             process_runner=_KillActiveContainer(store) if outcome == "killed" else None,
         )
         registry = RunRegistry()
@@ -385,6 +411,7 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
         self.assertEqual(len(_LinearHandler.comments), 1)
         self.assertIn("Execution: SUCCESS", _LinearHandler.comments[0]["body"])
         self.assertEqual(store.get_task_execution(execution.execution_id)["status"], "SUCCESS")
+        self.assertNotIn("local_context", store.get_task_execution(execution.execution_id)["runtime_metadata"])
         self.assertEqual(registry.get(identity)["status"], "SUCCESS")
         self.assertEqual(list(host_workspace.iterdir()), [])
         self._assert_automatic_review(store, registry=registry, configuration=configuration,

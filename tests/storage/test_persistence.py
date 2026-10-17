@@ -42,6 +42,20 @@ class RunStoreTest(unittest.TestCase):
             source_metadata={"labels": ["backend"]},
         )
 
+    def test_reopening_backfills_execution_identity_for_legacy_workflows(self):
+        work_item_id = self.store.save_work_item(self.work_item(revision="a83cd12"))
+        run_id = self.store.start_workflow(work_item_id, "ticket-workflow")
+        self.store.finish_workflow(run_id, "SUCCESS")
+
+        reopened = RunStore(self.db_path)
+        workflow = reopened.get_run(run_id)
+        execution = reopened.get_task_execution(workflow["execution_id"])
+
+        self.assertTrue(workflow["execution_id"])
+        self.assertEqual(execution["work_item_id"], "ABC-1")
+        self.assertEqual(execution["base_commit_sha"], "a83cd12")
+        self.assertEqual(execution["status"], "SUCCESS")
+
     def test_successful_workflow_and_agent_history_survive_reopening(self):
         work_item_id = self.store.save_work_item(self.work_item(revision="a83cd12"))
         run_id = self.store.start_workflow(work_item_id, "ticket-workflow")

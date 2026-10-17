@@ -58,6 +58,7 @@ class BitbucketPoller:
         on_stop: Callable[[], None] | None = None,
         process_fix: Callable[[PullRequestContext, dict[str, Any]], Awaitable[None]]
         | None = None,
+        repositories: set[str] | None = None,
     ):
         self.interval = interval
         self.client = client
@@ -67,6 +68,7 @@ class BitbucketPoller:
         self.process = process
         self.on_stop = on_stop
         self.process_fix = process_fix
+        self.repositories = frozenset(repositories) if repositories else None
         self.running = False
         self.last_poll: str | None = None
         self.tracked_pull_requests: list[str] = []
@@ -103,6 +105,12 @@ class BitbucketPoller:
             self.client.pull_request_ref(key)
             for key in self.fix_requests.prs_with_pending_fixes()
         )
+        if self.repositories is not None:
+            is_selected = lambda ref: (
+                f"{ref.project_key}/{ref.repository_slug}" in self.repositories
+            )
+            assigned = [ref for ref in assigned if is_selected(ref)]
+            tracked = [ref for ref in tracked if is_selected(ref)]
         by_id = {ref.external_id: ref for ref in (*tracked, *assigned)}
         self.tracked_pull_requests = sorted(by_id)
         for ref in by_id.values():

@@ -628,16 +628,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--event-token", required=True)
     parser.add_argument("--cancel-file", required=True, type=Path)
     parser.add_argument("--input-environment")
+    parser.add_argument("--execution-id")
+    parser.add_argument("--control-plane-url")
     args = parser.parse_args(argv)
     emitter = None
+    request: DockerAgentRunnerRequest | LocalAgentRunnerRequest
     try:
-        raw = os.environ.pop(args.input_environment) if args.input_environment else sys.stdin.read()
-        payload = json.loads(raw)
-        request = (
-            DockerAgentRunnerRequest.model_validate_json(raw)
-            if isinstance(payload, dict) and "docker" in payload
-            else LocalAgentRunnerRequest.model_validate_json(raw)
-        )
+        if args.execution_id:
+            from app.runtime.input import download_runtime_input
+
+            if not args.control_plane_url or args.input_environment:
+                raise ValueError("Remote runtime bootstrap requires only execution ID and control-plane URL")
+            token = os.environ.pop("FROG_RUNTIME_TOKEN")
+            request = download_runtime_input(args.control_plane_url, args.execution_id, token)
+        else:
+            raw = os.environ.pop(args.input_environment) if args.input_environment else sys.stdin.read()
+            payload = json.loads(raw)
+            request = (
+                DockerAgentRunnerRequest.model_validate_json(raw)
+                if isinstance(payload, dict) and "docker" in payload
+                else LocalAgentRunnerRequest.model_validate_json(raw)
+            )
         emitter = RunnerEventEmitter(args.event_token, request.execution.execution_id)
         if isinstance(request, DockerAgentRunnerRequest):
             _prepare_cli_home_directories()

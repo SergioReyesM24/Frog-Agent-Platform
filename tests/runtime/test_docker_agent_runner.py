@@ -32,11 +32,16 @@ class _RecordingDockerRunner:
         self.requests.append(request)
         command = request.args[0]
         if command == "create":
-            self.request_data = DockerAgentRunnerRequest.model_validate_json(request.env["FROG_AGENT_RUNNER_INPUT"])
+            from app.runtime.input import token_digest
+            execution_id = next(arg.split("=", 1)[1] for arg in request.args if arg.startswith("--execution-id="))
+            payload = self.input_store.runtime_input_for_token(execution_id, token_digest(request.env["FROG_RUNTIME_TOKEN"]))
+            self.request_data = DockerAgentRunnerRequest.model_validate_json(json.dumps(payload))
             self.token = next(arg.split("=", 1)[1] for arg in request.args if arg.startswith("--event-token="))
             self.state = "created"
             return ProcessResult(0, "a" * 64, "", 0.01)
         if command == "inspect":
+            if not hasattr(self, "state"):
+                return ProcessResult(1, "", "No such container", 0.01)
             return ProcessResult(0, json.dumps([{"Id": "a" * 64, "Created": "2026-10-17T00:00:00Z",
                 "State": {"Status": self.state, "Running": self.state == "running", "ExitCode": self.result.exit_code},
                 "Config": {"Labels": {"frog-agent.execution": self.request_data.execution.execution_id,
@@ -149,7 +154,14 @@ class DockerAgentRunnerTest(unittest.TestCase):
             self.root,
         )
 
-    def _runner(self, process_runner):
+        self.input_store = RunStore(self.database)
+        self.addCleanup(self.input_store.close)
+        self.input_store.create_task_execution(self.execution.execution_id,
+            RunIdentity("linear", "linear-test", "TASK-1"), 1, self.execution.base_commit_sha,
+            self.execution.model_dump(mode="json"))
+
+    def _runner(self, process_runner, input_store=None):
+        process_runner.input_store = input_store or self.input_store
         return DockerAgentRunner(
             self.configuration,
             self.root,
@@ -160,6 +172,7 @@ class DockerAgentRunnerTest(unittest.TestCase):
             ),
             process_runner=process_runner,
             environment=self.environment,
+            input_store=process_runner.input_store,
         )
 
     def test_sends_filtered_context_and_imports_only_credential_references(self):
@@ -181,11 +194,12 @@ class DockerAgentRunnerTest(unittest.TestCase):
         ):
             self.assertTrue(runner.run(self.execution, self.local, registry=registry))
 
-        request = process_runner.requests[0]
+        request = next(request for request in process_runner.requests if request.args[0] == "create")
         self.assertEqual(runner.runtime_backend, "docker")
         self.assertEqual(runner.runtime_id, "a" * 64)
-        docker_request = DockerAgentRunnerRequest.model_validate_json(request.env["FROG_AGENT_RUNNER_INPUT"])
-        encoded_input = request.env["FROG_AGENT_RUNNER_INPUT"]
+        docker_request = process_runner.request_data
+        encoded_input = process_runner.request_data.model_dump_json()
+        self.assertNotIn("FROG_AGENT_RUNNER_INPUT", request.env)
         self.assertNotIn(str(self.root), encoded_input)
         self.assertNotIn(self.secret, encoded_input)
         self.assertNotIn(self.secret, " ".join(request.args))
@@ -226,7 +240,7 @@ class DockerAgentRunnerTest(unittest.TestCase):
         )
         store = RunStore(self.root / "persisted-execution.db")
         self.addCleanup(store.close)
-        runner = self._runner(process_runner)
+        runner = self._runner(process_runner, input_store=store)
 
         with patch("app.runtime.docker_runner.ProcessRunner", return_value=cleanup_runner):
             from app.runtime.agent_runner import run_persisted_execution
@@ -354,20 +368,22 @@ class DockerAgentRunnerTest(unittest.TestCase):
         cleanup_runner = _RecordingDockerRunner(
             result=ProcessResult(1, "", "not found", 0.01)
         )
+        process_runner.input_store = self.input_store
         runner = DockerAgentRunner(
             configuration,
             self.root,
             settings=DockerRunnerSettings(image="frog-agent-runner:test"),
             process_runner=process_runner,
             environment={**self.environment, "AZURE_OPENAI_API_KEY": secret},
+            input_store=self.input_store,
         )
 
         with patch("app.runtime.docker_runner.ProcessRunner", return_value=cleanup_runner):
             self.assertTrue(runner.run(execution, self.local))
 
-        request = process_runner.requests[0]
-        docker_request = DockerAgentRunnerRequest.model_validate_json(request.env["FROG_AGENT_RUNNER_INPUT"])
-        self.assertNotIn(secret, request.env["FROG_AGENT_RUNNER_INPUT"])
+        request = next(request for request in process_runner.requests if request.args[0] == "create")
+        docker_request = process_runner.request_data
+        self.assertNotIn(secret, process_runner.request_data.model_dump_json())
         self.assertIn("AZURE_OPENAI_API_KEY", request.args)
         self.assertIn(
             "AZURE_OPENAI_API_KEY", docker_request.docker.credential_environment

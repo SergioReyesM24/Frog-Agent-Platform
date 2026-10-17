@@ -34,6 +34,7 @@ from app.runtime.redaction import (
 )
 
 from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeStatus
+from app.storage.persistence import RunStore
 
 LOGGER = logging.getLogger(__name__)
 _ENVIRONMENT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -52,6 +53,7 @@ class DockerRunnerSettings(BaseModel):
     git_author_name: str = "Frog Agent"
     git_author_email: str = "frog-agent@users.noreply.github.com"
     timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    control_plane_url: str = "http://host.docker.internal:8000"
 
     @classmethod
     def from_configuration(cls, configuration: Mapping[str, Any]) -> DockerRunnerSettings:
@@ -61,6 +63,9 @@ class DockerRunnerSettings(BaseModel):
         return cls.model_validate(dict(settings))
 
     def validate_environment_names(self) -> None:
+        from app.runtime.input import validate_control_plane_url
+
+        validate_control_plane_url(self.control_plane_url)
         _validate_environment_names(self.environment, "agent_runner.environment")
         _validate_environment_names(
             self.ticket_environment, "agent_runner.ticket_environment"
@@ -95,6 +100,7 @@ class DockerAgentRunner:
         process_runner: ProcessRunner | None = None,
         shutdown_event=None,
         environment: Mapping[str, str] | None = None,
+        input_store: RunStore | None = None,
     ) -> None:
         self._configuration = _json_mapping(configuration)
         self._config_root = config_root.resolve()
@@ -103,6 +109,7 @@ class DockerAgentRunner:
         )
         self._settings.validate_environment_names()
         self._environment = dict(os.environ if environment is None else environment)
+        self._input_store = input_store
         self._process_runner = process_runner or ProcessRunner(
             cancel_event=shutdown_event
         )
@@ -184,6 +191,11 @@ class DockerAgentRunner:
 
     def launch(self, execution: AgentExecutionSpec, local: LocalRunnerContext) -> RuntimeHandle:
         credential_names = self.validate(execution, local)
+        if self._input_store is None:
+            raise ValueError("Docker runtime requires a persisted input store")
+        existing = self.find(execution)
+        if existing is not None:
+            return existing
         token = secrets.token_urlsafe(24)
         configuration = _worker_configuration(self._configuration, execution.repository, self._database_configuration)
         if isinstance(configuration.get("agents"), dict):
@@ -192,7 +204,7 @@ class DockerAgentRunner:
                 if role in execution.agent_provider
             }
         context = DockerRunnerContext(
-            control_plane_url=local.control_plane_url,
+            control_plane_url=self._settings.control_plane_url,
             configuration=configuration,
             credential_environment=credential_names,
             runtime_environment=self._settings.environment,
@@ -204,14 +216,18 @@ class DockerAgentRunner:
             command_timeout=local.command_timeout,
         )
         request = DockerAgentRunnerRequest(execution=execution, docker=context)
+        from app.runtime.input import stage_runtime_input
+
+        runtime_token = stage_runtime_input(self._input_store, request)
         args = self._docker_create_arguments(_container_name(execution), context)
         args.extend([
             "--label", f"frog-agent.execution={execution.execution_id}",
             "--label", f"frog-agent.attempt={execution.attempt}",
             "--label", f"frog-agent.event-token={token}",
-            "--env", "FROG_AGENT_RUNNER_INPUT", self._settings.image,
+            "--env", "FROG_RUNTIME_TOKEN", self._settings.image,
             f"--event-token={token}", "--cancel-file=/tmp/frog-agent-runner-cancel",
-            "--input-environment=FROG_AGENT_RUNNER_INPUT",
+            f"--execution-id={execution.execution_id}",
+            f"--control-plane-url={self._settings.control_plane_url}",
         ])
         environment = os.environ.copy()
         for name in credential_names + self._settings.environment + self._settings.ticket_environment:
@@ -219,7 +235,7 @@ class DockerAgentRunner:
                 environment[name] = self._environment[name]
             else:
                 environment.pop(name, None)
-        environment["FROG_AGENT_RUNNER_INPUT"] = request.model_dump_json()
+        environment["FROG_RUNTIME_TOKEN"] = runtime_token
         result = self._command(args, env=environment)
         if result.exit_code != 0:
             # A previous launch may have created the named runtime before the host crashed.
@@ -367,13 +383,18 @@ def create_docker_agent_runner(
     config_root: Path,
     *,
     shutdown_event=None,
+    input_store: RunStore | None = None,
+    control_plane_url: str | None = None,
 ) -> DockerAgentRunner:
     settings = DockerRunnerSettings.from_configuration(configuration)
+    if control_plane_url is not None and "control_plane_url" not in configuration.get("agent_runner", {}):
+        settings = settings.model_copy(update={"control_plane_url": control_plane_url})
     return DockerAgentRunner(
         configuration,
         config_root,
         settings=settings,
         shutdown_event=shutdown_event,
+        input_store=input_store,
     )
 
 

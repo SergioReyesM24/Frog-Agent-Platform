@@ -46,4 +46,10 @@ def detect_interrupted_runs(
             "Interrupted incomplete task executions count=%s",
             interrupted_executions,
         )
+        # A workflow snapshot taken above still contained its parent execution's
+        # RUNNING state. Refresh it after both lifecycle levels are closed.
+        interrupted = [
+            store.get_run(run["id"]) or run
+            for run in interrupted
+        ]
     return interrupted

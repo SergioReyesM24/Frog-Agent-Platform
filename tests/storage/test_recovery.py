@@ -66,7 +66,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(reopened.incomplete_runs(), [])
         self.assertEqual(detect_interrupted_runs(reopened, logger), [])
         self.assertEqual(reopened.get_run(run_id), snapshot)
-        logger.info.assert_called_once_with(
+        logger.info.assert_any_call(
             "Interrupted workflow run id=%s work_item_id=%s source=%s external_id=%s current_step=%s",
             run_id,
             work_item_id,
@@ -74,6 +74,7 @@ class RecoveryTest(unittest.TestCase):
             "ABC-1",
             "implement",
         )
+        logger.info.assert_any_call("Interrupted incomplete task executions count=%s", 1)
         self.assertNotIn("private prompt", json.dumps(snapshots))
         self.assertNotIn("private raw output", json.dumps(snapshots))
         self.assertNotIn("private raw output", str(logger.info.call_args))

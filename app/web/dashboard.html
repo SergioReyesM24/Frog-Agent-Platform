@@ -23,6 +23,10 @@
           <button type="button" id="filter-audits" aria-pressed="false">Análisis de repositorios <span id="filter-count-audits">—</span></button>
         </div>
         <label class="repository-board-filter" for="filter-repository">Repositorio <select id="filter-repository"><option value="">Todos los repositorios</option></select></label>
+        <div class="board-view-toggle" role="group" aria-label="Agrupar ejecuciones">
+          <button type="button" id="view-individual" aria-pressed="true">Individual</button>
+          <button type="button" id="view-grouped" aria-pressed="false">Por ticket o PR</button>
+        </div>
         <p class="meta" id="activity-description">Todas las fuentes de trabajo</p>
       </div>
       <div class="overview">
@@ -110,7 +114,8 @@
     </div>
   </main>
   <script>
-    const issueKey = new URLSearchParams(window.location.search).get("issue");
+    const requestedExecutionId = new URLSearchParams(window.location.search).get("execution_id");
+    let issueKey = new URLSearchParams(window.location.search).get("issue");
     const source = new URLSearchParams(window.location.search).get("source");
     const connectionId = new URLSearchParams(window.location.search).get("connection_id");
     function scopeQuery(scopeSource = source, scopeConnection = connectionId) {
@@ -119,7 +124,6 @@
       if (scopeConnection) query.set("connection_id", scopeConnection);
       return query;
     }
-    const selectedRunId = new URLSearchParams(window.location.search).get("run_id");
     const element = (id) => document.getElementById(id);
     let displayedRunId = null;
     let logsRequested = false;
@@ -136,6 +140,7 @@
     let selectedActivity = Object.hasOwn(activities, requestedActivity) ? requestedActivity : "all";
     let monitorSnapshot = null;
     let selectedRepository = new URLSearchParams(window.location.search).get("repository") || "";
+    let boardView = new URLSearchParams(window.location.search).get("view") === "grouped" ? "grouped" : "individual";
 
     function matchesActivity(run, activity) {
       if (activity === "all") return true;
@@ -152,12 +157,15 @@
       };
     }
 
-    function runHref(run, runId = run.workflow_run_id) {
-      const query = scopeQuery(run.source, run.connection_id);
-      query.set("issue", run.external_id || run.issue_key);
-      if (runId != null) query.set("run_id", runId);
+    function runHref(run) {
+      const query = new URLSearchParams();
+      if (run.execution_id) query.set("execution_id", run.execution_id);
+      else query.set("issue", run.external_id || run.issue_key);
+      if (run.source) query.set("source", run.source);
+      if (run.connection_id) query.set("connection_id", run.connection_id);
       if (selectedActivity !== "all") query.set("activity", selectedActivity);
       if (selectedRepository) query.set("repository", selectedRepository);
+      if (boardView !== "individual") query.set("view", boardView);
       return "/runs?" + query;
     }
 
@@ -169,6 +177,7 @@
       const back = new URLSearchParams();
       if (selectedActivity !== "all") back.set("activity", selectedActivity);
       if (selectedRepository) back.set("repository", selectedRepository);
+      if (boardView !== "individual") back.set("view", boardView);
       element("back-to-board").href = "/runs" + (back.size ? "?" + back : "");
       element("filter-repository").value = selectedRepository;
     }
@@ -196,9 +205,17 @@
       showWorkspaces(workspaces.filter(workspace => matchesActivity(workspace, selectedActivity) && (!selectedRepository || (workspace.repository_key || workspace.repository) === selectedRepository)));
     }
 
+    function setBoardView(view) {
+      boardView = view;
+      updateMonitorLocation();
+      element("view-individual").setAttribute("aria-pressed", String(view === "individual"));
+      element("view-grouped").setAttribute("aria-pressed", String(view === "grouped"));
+      if (monitorSnapshot) showMonitor(monitorSnapshot.runs, monitorSnapshot.workspaces);
+    }
+
     function updateMonitorLocation() {
       const url = new URL(window.location.href);
-      for (const [key, value] of [["activity", selectedActivity === "all" ? "" : selectedActivity], ["repository", selectedRepository]]) {
+      for (const [key, value] of [["activity", selectedActivity === "all" ? "" : selectedActivity], ["repository", selectedRepository], ["view", boardView === "individual" ? "" : boardView]]) {
         if (value) url.searchParams.set(key, value);
         else url.searchParams.delete(key);
       }
@@ -218,12 +235,16 @@
         if (monitorSnapshot) showMonitor(monitorSnapshot.runs, monitorSnapshot.workspaces);
       });
     }
+    element("view-individual").addEventListener("click", () => setBoardView("individual"));
+    element("view-grouped").addEventListener("click", () => setBoardView("grouped"));
     showActivitySelection();
+    element("view-individual").setAttribute("aria-pressed", String(boardView === "individual"));
+    element("view-grouped").setAttribute("aria-pressed", String(boardView === "grouped"));
 
-    if (issueKey) {
+    if (issueKey || requestedExecutionId) {
       element("overview").hidden = true;
       element("detail").hidden = false;
-      element("issue-title").textContent = issueKey;
+      element("issue-title").textContent = issueKey || requestedExecutionId;
     }
 
     function timestamp(value) {
@@ -275,17 +296,67 @@
       target.textContent = status || "—";
     }
 
+    function overallStatus(run) {
+      if (run.board_status) return run.board_status;
+      const executionStatus = run.execution_status;
+      if (executionStatus && !["QUEUED", "RUNNING"].includes(executionStatus)) return executionStatus;
+      return run.status || run.workflow_status || executionStatus;
+    }
+
+    function executionIdentity(run) {
+      const repository = run.repository_key || run.repository || "";
+      return [run.source || "default", run.connection_id || "default", repository,
+        run.external_id || run.issue_key || run.workflow_run_id || run.execution_id].join("\u0000");
+    }
+
+    function executionKey(run) {
+      return run.execution_id || run.workflow_run_id || run.issue_key;
+    }
+
+    function groupExecutions(runs) {
+      const groups = new Map();
+      const seen = new Set();
+      for (const [run, active] of [...runs.current.map(run => [run, true]), ...runs.recent.map(run => [run, false])]) {
+        const identity = executionIdentity(run);
+        const key = executionKey(run);
+        if (key && seen.has(key)) continue;
+        if (key) seen.add(key);
+        if (!groups.has(identity)) groups.set(identity, []);
+        groups.get(identity).push({ run, active });
+      }
+      return [...groups.values()].map(entries => {
+        entries.sort((left, right) => (Date.parse(right.run.started_at || "") || 0) - (Date.parse(left.run.started_at || "") || 0));
+        const active = entries.filter(entry => entry.active);
+        const latest = active[0] || entries[0];
+        const run = latest.run;
+        const currentOutcome = overallStatus(run);
+        const blockingOutcome = statusAppearance[currentOutcome] === "failed"
+          || ["NEEDS_EVIDENCE", "CANCELLED", "INTERRUPTED"].includes(currentOutcome);
+        const runningStatus = blockingOutcome ? currentOutcome
+          : run.execution_status === "QUEUED" || run.execution_status === "RUNNING"
+            ? run.execution_status
+            : run.status === "QUEUED" || run.phase === "QUEUED" ? "QUEUED" : "RUNNING";
+        return { ...run, board_status: active.length ? runningStatus : overallStatus(run), execution_history: entries.map(entry => entry.run), active_execution_count: active.length };
+      });
+    }
+
     function groupBoardRuns(runs) {
       const lanes = { queued: [], running: [], completed: [], failed: [], attention: [] };
       function laneFor(run, active) {
-        const statuses = [run.status, run.workflow_status];
+        const status = overallStatus(run);
+        if (run.execution_status && !["QUEUED", "RUNNING"].includes(run.execution_status)) {
+          if (["CANCELLED", "INTERRUPTED", "NEEDS_EVIDENCE"].includes(status)) return "attention";
+          if (statusAppearance[status] === "failed") return "failed";
+          if (statusAppearance[status] === "success") return "completed";
+        }
+        const statuses = [status, run.workflow_status];
         if (statuses.some(status => ["NEEDS_EVIDENCE", "CANCELLED", "INTERRUPTED"].includes(status))) return "attention";
         if (statuses.some(status => statusAppearance[status] === "failed")) return "failed";
         // A successful gate (e.g. tests) does not mean the whole workflow has finished.
         if (active || (!run.finished_at && statuses.includes("RUNNING"))) {
           return [run.status, run.phase].some(status => statusAppearance[status] === "queued") ? "queued" : "running";
         }
-        if (run.workflow_status === "SUCCESS" || statusAppearance[run.status] === "success") return "completed";
+        if (status === "SUCCESS" || run.workflow_status === "SUCCESS" || statusAppearance[status] === "success") return "completed";
         return "attention";
       }
       for (const run of runs.current) lanes[laneFor(run, true)].push(run);
@@ -294,13 +365,15 @@
     }
 
     function showBoard(runs) {
-      const lanes = groupBoardRuns(runs);
+      const grouped = boardView === "grouped" ? groupExecutions(runs) : null;
+      const boardRuns = grouped ? { current: grouped.filter(run => run.active_execution_count), recent: grouped.filter(run => !run.active_execution_count) } : runs;
+      const lanes = groupBoardRuns(boardRuns);
       for (const [lane, entries] of Object.entries(lanes)) {
         element(lane + "-count").textContent = entries.length;
         showRuns(element(lane + "-runs"), entries, "Sin ejecuciones en este estado");
       }
-      const count = runs.current.length + runs.recent.length;
-      element("board-summary").textContent = count + (count === 1 ? " ejecución" : " ejecuciones") + " · Historial reciente: hasta 20";
+      const count = grouped ? grouped.length : runs.current.length + runs.recent.length;
+      element("board-summary").textContent = count + (boardView === "grouped" ? (count === 1 ? " elemento agrupado" : " elementos agrupados") : (count === 1 ? " ejecución" : " ejecuciones")) + " · Historial reciente: hasta 20";
     }
 
     function agentLabel(run) {
@@ -312,7 +385,7 @@
     function showGroupedRun(run, updateTimes = []) {
       const card = document.createElement("details");
       card.className = "run run-group";
-      const cardKey = "execution:" + (run.fix_execution_id ?? run.workflow_run_id);
+      const cardKey = "execution:" + (run.execution_id ?? run.fix_execution_id ?? run.workflow_run_id);
       card.open = expandedRunCards.has(cardKey);
       card.addEventListener("toggle", () => {
         if (card.open) expandedRunCards.add(cardKey);
@@ -325,26 +398,31 @@
       name.textContent = run.workflow_name || "Ejecución";
       const meta = document.createElement("span");
       meta.className = "meta";
-      const executions = (run.workflow_history || []).length;
+      const executions = run.execution_history?.length || 1;
+      const workflowCount = run.execution_history?.length > 1
+        ? run.execution_history.reduce((count, execution) => count + (execution.workflow_history || []).length, 0)
+        : (run.workflow_history || []).length;
       const updateMeta = () => {
-        meta.textContent = [agentLabel(run), run.external_id || run.issue_key, run.fix_request_id == null ? null : "Comentario #" + run.fix_request_id, executions + (executions === 1 ? " ejecución" : " ejecuciones"), timestamp(run.started_at), elapsed(run)].filter(Boolean).join(" · ");
+        meta.textContent = [agentLabel(run), run.external_id || run.issue_key, run.fix_request_id == null ? null : "Comentario #" + run.fix_request_id, run.execution_history?.length > 1 ? executions + (executions === 1 ? " ejecución" : " ejecuciones") : null, workflowCount ? workflowCount + (workflowCount === 1 ? " workflow" : " workflows") : null, run.active_execution_count ? run.active_execution_count + " en curso" : null, timestamp(run.started_at), elapsed(run)].filter(Boolean).join(" · ");
       };
       updateMeta();
       updateTimes.push(updateMeta);
       description.append(name, meta);
       const state = document.createElement("span");
-      badge(state, run.status);
+      badge(state, overallStatus(run));
       header.append(description, state);
       card.append(header);
 
-      const history = document.createElement("ol");
-      history.className = "run-group-history";
-      for (const workflow of run.workflow_history || []) {
+      const workflows = run.execution_history?.length > 1 ? [] : run.workflow_history || [];
+      if (workflows.length) {
+        const history = document.createElement("ol");
+        history.className = "run-group-history";
+        for (const workflow of workflows) {
         const entry = document.createElement("li");
         const workflowHeader = document.createElement("div");
         workflowHeader.className = "run-group-workflow";
         const link = document.createElement("a");
-        link.href = runHref(run, workflow.workflow_run_id);
+        link.href = runHref(run);
         const updateWorkflowTime = () => {
           link.textContent = [workflow.workflow_name, timestamp(workflow.started_at), elapsed(workflow)].filter(Boolean).join(" · ");
         };
@@ -370,15 +448,31 @@
           }
           entry.append(steps);
         }
-        history.append(entry);
+          history.append(entry);
+        }
+        card.append(history);
       }
-      card.append(history);
+      if (run.execution_history?.length > 1) {
+        const executions = document.createElement("ol");
+        executions.className = "run-group-executions";
+        for (const execution of run.execution_history) {
+          const entry = document.createElement("li");
+          const link = document.createElement("a");
+          link.href = runHref(execution);
+          link.textContent = [execution.workflow_name || "Ejecución", timestamp(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ");
+          const state = document.createElement("span");
+          badge(state, overallStatus(execution));
+          entry.append(link, state);
+          executions.append(entry);
+        }
+        card.append(executions);
+      }
       return card;
     }
 
     function showRuns(target, runs, emptyMessage) {
       // Keep links and expanded summaries stable during polling, including keyboard focus.
-      const signature = JSON.stringify([selectedActivity, runs]);
+      const signature = JSON.stringify([selectedActivity, boardView, runs]);
       const rendered = renderedRunLists.get(target);
       if (rendered?.signature === signature) {
         for (const updateTime of rendered.updateTimes) updateTime();
@@ -386,6 +480,7 @@
       }
       const updateTimes = [];
       const cards = runs.map((run) => {
+        if (run.execution_history?.length > 1) return showGroupedRun(run, updateTimes);
         if (run.workflow_history?.length) return showGroupedRun(run, updateTimes);
         const link = document.createElement("a");
         link.className = "run";
@@ -411,7 +506,8 @@
         updateTimes.push(updateContext);
         description.append(name, summary, agent, phase, context);
         const state = document.createElement("span");
-        badge(state, run.status === "RUNNING" && statusAppearance[run.phase] === "queued" ? run.phase : run.status);
+        const status = overallStatus(run);
+        badge(state, status === "RUNNING" && statusAppearance[run.phase] === "queued" ? run.phase : status);
         link.append(description, state);
         return link;
       });
@@ -451,7 +547,8 @@
     }
 
     function showDetail(run) {
-      const runId = run.workflow_run_id || null;
+      issueKey = run.external_id || run.issue_key || issueKey;
+      const runId = run.execution_id || run.workflow_run_id || null;
       element("detail-logs").hidden = !runId;
       if (runId !== displayedRunId) {
         displayedRunId = runId;
@@ -518,9 +615,12 @@
       });
       element("run-fields").replaceChildren(...entries);
       element("detail-fields").hidden = false;
-      const steps = run.steps || [];
+      const steps = (run.workflows || []).flatMap(workflow =>
+        (workflow.steps || []).map(step => ({ ...step, workflow_name: workflow.workflow_name }))
+      );
+      if (!steps.length) steps.push(...(run.steps || []));
       const workflowStages = steps.length ? steps.map((step) => [
-        step.id + " (" + step.type + ")",
+        (step.workflow_name ? step.workflow_name + " · " : "") + step.id + " (" + step.type + ")",
         [step.status, step.backend, step.exit_code == null ? null : "exit " + step.exit_code,
           step.duration == null ? elapsed(step) : Math.floor(step.duration) + "s"].filter(Boolean).join(" · ")
       ]) : [
@@ -657,7 +757,7 @@
       const entries = steps.map((step) => {
         const details = document.createElement("details");
         details.className = "log-step";
-        const logKey = step.step_id + ":" + step.attempt;
+        const logKey = (step.workflow_run_id || "") + ":" + step.step_id + ":" + step.attempt;
         details.dataset.logKey = logKey;
         const previousView = previous.get(logKey);
         details.dataset.initialized = String(previousView?.initialized || false);
@@ -674,6 +774,7 @@
         });
         const heading = document.createElement("summary");
         heading.textContent = [
+          step.workflow_name,
           step.step_id + " (" + step.step_type + ")",
           step.backend,
           step.role,
@@ -733,13 +834,11 @@
         button.textContent = "Cargando...";
       }
       try {
-        const query = scopeQuery();
-        if (selectedRunId) query.set("run_id", selectedRunId);
-        const url = "/api/runs/" + encodeURIComponent(issueKey) + "/logs?" + query;
+        const url = "/api/executions/" + encodeURIComponent(displayedRunId) + "/logs";
         const response = await fetch(url);
         if (!response.ok) throw new Error("Network error");
         const data = await response.json();
-        if (data.workflow_run_id !== displayedRunId) return;
+        if (data.execution_id !== displayedRunId) return;
         renderLogs(data.steps || []);
         button.textContent = "Actualizar logs";
       } catch (_error) {
@@ -761,7 +860,7 @@
       button.disabled = true;
       button.textContent = "Cancelando...";
       try {
-        const url = "/api/runs/" + encodeURIComponent(issueKey) + "/cancel?" + scopeQuery();
+        const url = "/api/executions/" + encodeURIComponent(displayedRunId) + "/cancel";
         const response = await fetch(url, {
           method: "POST",
           headers: { "X-Requested-With": "XMLHttpRequest" }
@@ -798,9 +897,10 @@
           fetch("/api/runs"),
           fetch("/api/workspaces")
         ];
-        if (issueKey) {
+        if (requestedExecutionId) {
+          requests.push(fetch("/api/executions/" + encodeURIComponent(requestedExecutionId)));
+        } else if (issueKey) {
           const query = scopeQuery();
-          if (selectedRunId) query.set("run_id", selectedRunId);
           requests.push(fetch("/api/runs/" + encodeURIComponent(issueKey) + "?" + query));
         }
         const [healthResponse, runsResponse, workspacesResponse, detailResponse] = await Promise.all(requests);
@@ -829,7 +929,7 @@
       } catch (_error) {
         element("connection").className = "connection offline";
         element("health").textContent = "Sin conexión";
-        if (issueKey) element("detail-message").textContent = "No se puede actualizar el detalle.";
+        if (issueKey || requestedExecutionId) element("detail-message").textContent = "No se puede actualizar el detalle.";
       } finally {
         window.setTimeout(refresh, 1500);
       }

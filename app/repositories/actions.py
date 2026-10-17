@@ -200,9 +200,9 @@ class RepositoryActions:
             )
         return ActionTemplate.model_validate(common).model_dump()
 
-    def validate_configuration_change(self, configuration):
+    def validate_configuration_change(self, configuration, *, environment=None):
         """Build the next catalog and reject changes that would disrupt active jobs."""
-        catalog = RepositoryCatalog(configuration)
+        catalog = RepositoryCatalog(configuration, environment=environment)
         with self._lock:
             current = self.configuration.get("repositories", {})
             updated = configuration.get("repositories", {})
@@ -219,10 +219,12 @@ class RepositoryActions:
                     )
         return catalog
 
-    def reload_configuration(self, configuration=None):
+    def reload_configuration(self, configuration=None, *, environment=None):
         """Refresh repository actions after setup writes a validated configuration."""
         configuration = configuration or load_configuration(self.config_path)
-        catalog = self.validate_configuration_change(configuration)
+        catalog = self.validate_configuration_change(
+            configuration, environment=environment
+        )
         with self._lock:
             self.configuration = configuration
             self.catalog = catalog
@@ -240,6 +242,7 @@ class RepositoryActions:
                 repositories.append(
                     {
                         "name": name,
+                        "display_name": self.configuration.get("repositories", {}).get(name, {}).get("display_name", name),
                         "base_branch": repository.git.base_branch,
                         "can_create_pr": publication_error is None,
                         "publication_error": publication_error,

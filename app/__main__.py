@@ -28,7 +28,7 @@ from app.integrations.forges.bitbucket.composition import create_bitbucket_works
 from app.integrations.forges.bitbucket.fix import BitbucketFixProcessor
 from app.integrations.forges.bitbucket.poller import BitbucketPoller
 from app.integrations.forges.bitbucket.review import BitbucketReviewProcessor
-from app.integrations.forges.github.poller import GitHubPoller
+from app.integrations.forges.github.poller import GitHubPoller, GitHubPollerGroup
 from app.integrations.forges.github.processor import GitHubReviewProcessor
 from app.integrations.forges.github.review import GitHubReviewProvider
 from app.integrations.forges.github.workspace import GitHubWorkspace
@@ -194,7 +194,8 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     registry = RunRegistry()
     cancellation = _ServerCancellation()
     agent_runner = create_agent_runner(
-        config, config_path, shutdown_event=cancellation.event
+        config, config_path, shutdown_event=cancellation.event, input_store=store,
+        control_plane_url=f"http://host.docker.internal:{server_port}",
     )
     from app.runtime.recovery import RuntimeRecoveryWorker
     from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
@@ -202,8 +203,8 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
 
     recovery_settings = DockerRunnerSettings.from_configuration(config) if config.get("agent_runner", {}).get("backend") == "docker" else DockerRunnerSettings()
     runtime_recovery_worker = RuntimeRecoveryWorker(
-        store, registry, config_path,
-        lambda stop: DockerAgentRunner(config, config_path.resolve().parent, settings=recovery_settings, shutdown_event=stop),
+        store, registry,
+        lambda stop: DockerAgentRunner(config, config_path.resolve().parent, settings=recovery_settings, shutdown_event=stop, input_store=store),
         lambda execution: recovered_tracker_services(config, execution, store),
     )
     _require_agent_cli_availability(config)
@@ -270,55 +271,33 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         token = os.environ.get(token_env) if isinstance(token_env, str) else None
         if not token:
             raise ValueError("Configured GitHub API credentials are missing")
-        owner = settings.get("owner")
-        github_repository_name = settings.get("repository")
         api_url = settings.get("api_url", "https://api.github.com")
-        if not isinstance(owner, str) or not owner.strip():
-            raise ValueError("github.owner must be nonempty")
-        if (
-            not isinstance(github_repository_name, str)
-            or not github_repository_name.strip()
-        ):
-            raise ValueError("github.repository must be nonempty")
         if not isinstance(api_url, str) or not api_url.strip():
             raise ValueError("github.api_url must be nonempty")
-        connection_id = settings.get(
-            "connection_id", f"{api_url.rstrip('/')}/{owner}/{github_repository_name}"
-        )
-        if not isinstance(connection_id, str) or not connection_id.strip():
-            raise ValueError("github.connection_id must be nonempty")
         interval = settings.get("poll_interval_seconds", 60)
         if isinstance(interval, bool) or not isinstance(interval, int) or interval < 5:
             raise ValueError("github.poll_interval_seconds must be at least 5")
-        clone_url = settings.get("clone_url")
-        if not isinstance(clone_url, str) or not clone_url:
-            repositories = config.get("repositories", {})
-            selected: dict[str, Any] = (
-                next(iter(repositories.values()), {})
-                if isinstance(repositories, dict)
-                else {}
-            )
-            clone_url = selected.get("url") if isinstance(selected, dict) else None
-        if not isinstance(clone_url, str) or not clone_url:
-            raise ValueError("GitHub requires a configured repository clone URL")
+        configured_repositories = settings.get("repositories")
+        if not isinstance(configured_repositories, list) or not configured_repositories:
+            configured_repositories = [
+                {
+                    "owner": settings.get("owner"),
+                    "name": settings.get("repository"),
+                    "clone_url": settings.get("clone_url"),
+                }
+            ]
+        if any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("owner"), str)
+            or not item["owner"].strip()
+            or not isinstance(item.get("name"), str)
+            or not item["name"].strip()
+            for item in configured_repositories
+        ):
+            raise ValueError("github.repositories must contain owner and name")
         cache_root = Path(settings.get("cache_root", "workspaces/github-pr-review"))
         if not cache_root.is_absolute():
             cache_root = config_path.resolve().parent / cache_root
-        provider = GitHubReviewProvider(
-            owner,
-            github_repository_name,
-            token,
-            base_url=api_url,
-            connection_id=connection_id,
-        )
-        github_workspace = GitHubWorkspace(
-            cache_root,
-            clone_url,
-            owner,
-            github_repository_name,
-            connection_id,
-            GitCredentials("x-access-token", token),
-        )
         backend_runner = ProcessRunner(cancel_event=cancellation.event)
         execution_backend = configured_execution_backend(backend_runner, config)
         backends = available_backends(
@@ -328,17 +307,68 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 config.get("codex_cli")
             ),
         )
-        processor = GitHubReviewProcessor(
-            provider,
-            github_workspace,
-            config_path,
-            store,
-            registry,
-            backends,
-            cancellation.event,
-        )
-        github_poller = GitHubPoller(
-            interval, provider, store, processor, on_stop=cancellation.stop
+        github_pollers = []
+        configured_catalog = config.get("repositories", {})
+        if not isinstance(configured_catalog, dict):
+            configured_catalog = {}
+        for item in configured_repositories:
+            owner = item["owner"]
+            github_repository_name = item["name"]
+            connection_id = item.get(
+                "connection_id", f"{api_url.rstrip('/')}/{owner}/{github_repository_name}"
+            )
+            if not isinstance(connection_id, str) or not connection_id.strip():
+                raise ValueError("github connection_id must be nonempty")
+            clone_url = item.get("clone_url")
+            if not isinstance(clone_url, str) or not clone_url:
+                clone_url = next(
+                    (
+                        repository.get("url")
+                        for repository in configured_catalog.values()
+                        if isinstance(repository, dict)
+                        and repository.get("forge_id") == item.get("id")
+                    ),
+                    settings.get("clone_url")
+                    if len(configured_repositories) == 1
+                    else None,
+                )
+            if not isinstance(clone_url, str) or not clone_url:
+                raise ValueError(
+                    f"GitHub repository {owner}/{github_repository_name} requires clone_url"
+                )
+            provider = GitHubReviewProvider(
+                owner,
+                github_repository_name,
+                token,
+                base_url=api_url,
+                connection_id=connection_id,
+            )
+            github_workspace = GitHubWorkspace(
+                cache_root,
+                clone_url,
+                owner,
+                github_repository_name,
+                connection_id,
+                GitCredentials("x-access-token", token),
+            )
+            processor = GitHubReviewProcessor(
+                provider,
+                github_workspace,
+                config_path,
+                store,
+                registry,
+                backends,
+                cancellation.event,
+            )
+            github_pollers.append(
+                GitHubPoller(
+                    interval, provider, store, processor, on_stop=cancellation.stop
+                )
+            )
+        github_poller = (
+            github_pollers[0]
+            if len(github_pollers) == 1
+            else GitHubPollerGroup(github_pollers)
         )
 
     if "jira" in config:
@@ -432,6 +462,14 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             store,
             processor,
             on_stop=cancellation.stop,
+            repositories={
+                f"{item['project_key']}/{item['slug']}"
+                for item in config["bitbucket"].get("repositories", [])
+                if isinstance(item, dict)
+                and isinstance(item.get("project_key"), str)
+                and isinstance(item.get("slug"), str)
+            }
+            or None,
             process_fix=BitbucketFixProcessor(
                 client,
                 create_bitbucket_workspace(
@@ -561,7 +599,8 @@ def main() -> int:
                 repository_name=args.repository,
                 store=store,
                 config_path=args.config,
-                agent_runner=create_agent_runner(config, args.config),
+                agent_runner=create_agent_runner(config, args.config, input_store=store,
+                                                 control_plane_url=f"http://host.docker.internal:{_server_port(config)}"),
             )
             return 0 if success else 1
         jira_client = JiraClient.from_environment()
@@ -572,7 +611,8 @@ def main() -> int:
                 config_path=args.config,
                 store=store,
                 jira_client=jira_client,
-                agent_runner=create_agent_runner(config, args.config),
+                agent_runner=create_agent_runner(config, args.config, input_store=store,
+                                                 control_plane_url=f"http://host.docker.internal:{_server_port(config)}"),
             )
         else:
             success = run(
@@ -581,7 +621,8 @@ def main() -> int:
                 config_path=args.config,
                 store=store,
                 jira_client=jira_client,
-                agent_runner=create_agent_runner(config, args.config),
+                agent_runner=create_agent_runner(config, args.config, input_store=store,
+                                                 control_plane_url=f"http://host.docker.internal:{_server_port(config)}"),
             )
     except (
         ValueError,

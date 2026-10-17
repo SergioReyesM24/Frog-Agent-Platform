@@ -1,6 +1,6 @@
 # Docker para AgentRunner
 
-El backend Docker ejecuta un workflow Jira o Linear completo en un contenedor Linux efímero. El servidor envía un `AgentExecutionSpec` serializado; el worker clona el remoto, comprueba el `base_commit_sha`, ejecuta agentes y tests, publica los cambios y devuelve estado y resultado. El repositorio, el workflow y la configuración local del servidor no se montan dentro del contenedor.
+El backend Docker ejecuta un workflow Jira o Linear completo en un contenedor Linux efímero. El worker descarga su `AgentExecutionSpec` y configuración portable desde el control plane; clona el remoto, comprueba el `base_commit_sha`, ejecuta agentes y tests, publica los cambios y devuelve estado y resultado. El repositorio, el workflow y la configuración local del servidor no se montan dentro del contenedor.
 
 ## Requisitos
 
@@ -8,6 +8,7 @@ El backend Docker ejecuta un workflow Jira o Linear completo en un contenedor Li
 - El remoto Git debe ser accesible desde el contenedor y tener una URL portable, preferiblemente HTTPS.
 - Credenciales de agentes y Git disponibles para el container. Las credenciales de tracker permanecen en el servidor.
 - El control plane conserva el historial en SQLite local o en una base de datos de red. El contenedor no recibe acceso a esa base.
+- El contenedor debe alcanzar el listener HTTP del control plane para descargar su input al arrancar.
 
 Construye la imagen desde la raíz del repositorio:
 
@@ -22,6 +23,7 @@ Activa el backend en `config.json`:
   "agent_runner": {
     "backend": "docker",
     "image": "frog-agent-runner:latest",
+    "control_plane_url": "http://host.docker.internal:8000",
     "environment": [],
     "ticket_environment": [],
     "git_author_name": "Frog Agent",
@@ -32,6 +34,8 @@ Activa el backend en `config.json`:
 ```
 
 El daemon debe poder obtener esa imagen. Si el servidor usa un daemon remoto, publícala en un registry accesible por ese daemon.
+
+`control_plane_url` es la URL accesible desde el contenedor. Si se omite al iniciar Frog, se usa `http://host.docker.internal:<puerto del servidor>`; para un daemon remoto configura una dirección que alcance al control plane. El listener predeterminado de Frog es `127.0.0.1`: configura `ORCHESTRATOR_HOST` con una interfaz accesible desde Docker, por ejemplo `0.0.0.0`, y permite ese puerto en la red utilizada. En una ejecución manual con Docker también debe estar activo un servidor Frog con acceso a la misma DB. Reconstruye la imagen al actualizar este protocolo de bootstrap.
 
 ## Credenciales y repositorios
 
@@ -77,7 +81,11 @@ Cada comentario remoto lleva una marca estable por ejecución y secuencia. Antes
 
 `TaskRuntimeBackend` representa el workflow completo y está separado de `ExecutionBackend`, que ejecuta una invocación CLI. Docker implementa `launch`, `find`, `status`, `observe`, `cancel` y `cleanup`.
 
-El servidor persiste primero la ejecución `QUEUED` y el backend. Después hace `docker create`, guarda el ID, los metadatos del canal y el contexto local, y pasa la ejecución a `RUNNING` antes de hacer `docker start`. El input JSON se recibe por una variable de entorno que el entry point consume y elimina antes de ejecutar agentes. La observación usa `docker logs --follow`; no mantiene abierto el stdin del worker.
+El servidor persiste primero la ejecución `QUEUED` y el backend. El spec queda en `task_executions` y la configuración portable del worker en `runtime_inputs`. Después hace `docker create`, guarda el ID y los metadatos del canal, y pasa la ejecución a `RUNNING` antes de hacer `docker start`. Docker recibe solo el `execution_id`, la URL del control plane y un token de bootstrap en `FROG_RUNTIME_TOKEN`; no recibe el JSON en una variable de entorno ni por argumentos.
+
+Al arrancar, el worker hace `GET /runtime/executions/<execution_id>/spec` con el token como Bearer. La DB conserva únicamente su hash, vinculado a esa ejecución, con caducidad de 15 minutos. Solo permite descargar el input de una ejecución `QUEUED` o `RUNNING`; una ejecución terminal ya no lo entrega y la limpieza elimina la configuración de bootstrap. La respuesta lleva `Cache-Control: no-store`. El worker reintenta errores de transporte y respuestas 5xx durante cinco minutos, no sigue redirecciones y elimina el token del entorno antes de ejecutar agentes. El endpoint no entrega credenciales de DB ni del tracker. `docker logs --follow` sigue transportando los eventos de ejecución.
+
+`runtime_metadata` conserva únicamente datos del runtime, como token del canal de eventos, fecha de creación y timeout. No guarda `LocalRunnerContext`, rutas de instalación, checkout o configuración del host. El recovery usa la identidad persistida y el spec; no necesita reconstruir archivos de la máquina anterior. Al abrir una DB existente se elimina el antiguo campo `local_context` de las ejecuciones Docker. El backend local mantiene su contexto de filesystem.
 
 Los containers tienen nombre determinista y etiquetas con `execution_id`, intento y token del canal. Si Frog cae después de crear el container pero antes de guardar su ID, el recovery lo encuentra y adopta por esa identidad. No crea otro intento ni otro container.
 
@@ -89,7 +97,7 @@ No se usa `--rm`. Se elimina el container después de confirmar los eventos, el 
 
 La política del core usa el resultado durable: sin push no abre PR; con tests `PASS` solicita una PR normal; con cambios publicados y validación fallida solicita draft. Un flujo de bugs sin validación aprobada no abre PR. Las validaciones desconocidas se tratan de forma conservadora como draft.
 
-`PullRequestPublisherPort.ensure_pull_request` devuelve una identidad común y URL. Frog devuelve la identidad persistida cuando ya existe; si falta, busca una PR abierta del mismo repositorio y par head/base antes de crearla. Así puede adoptar una PR creada justo antes de perder la confirmación de DB. No convierte silenciosamente una PR normal existente en una publicación draft: señala el conflicto de política.
+`PullRequestPublisherPort.ensure_pull_request` devuelve una identidad común y URL. Si falta una identidad persistida, busca una PR abierta del mismo repositorio y par head/base antes de crearla. Así puede adoptar una PR creada justo antes de perder la confirmación de DB. Si una nueva validación pasa y la PR existente es draft, la promueve a Ready y confirma ese estado en DB, conservando identidad y URL. Los reintentos adoptan una promoción ya realizada. Una PR Ready se conserva como tal aunque una validación posterior falle.
 
 Puedes vincular explícitamente cada repositorio:
 
@@ -138,7 +146,7 @@ Las pruebas unitarias del adaptador y el worker:
 python -m pytest -q tests/runtime/test_agent_runner.py tests/runtime/test_docker_agent_runner.py tests/storage/test_persistence.py tests/configuration/test_config_example.py
 ```
 
-Las seis pruebas de integración opt-in usan Docker, Git y procesos de servidor reales, con agentes sintéticos y APIs locales que simulan Linear y GitHub. Comprueban ejecución normal, container eliminado, reinicio con container vivo, finalización mientras el servidor está caído y pérdida de confirmación después de publicar una PR o un comentario. El recorrido satisfactorio continúa por discovery y review automática; verifica una sola PR, un solo reporte al tracker, ningún workflow/step pendiente y limpieza del container. Estas pruebas no consumen Codex ni proveedores externos:
+Las siete pruebas de integración opt-in usan Docker, Git y procesos de servidor reales, con agentes sintéticos y APIs locales que simulan Linear y GitHub. Comprueban un input de unos 400 KB descargado por HTTP, container eliminado, reinicio con container vivo, finalización mientras el servidor está caído, caída antes de la primera descarga del input y pérdida de confirmación después de publicar una PR o un comentario. El recorrido satisfactorio continúa por discovery y review automática; verifica una sola PR, un solo reporte al tracker, ningún workflow/step pendiente y limpieza del container. Estas pruebas no consumen Codex ni proveedores externos:
 
 ```powershell
 $env:FROG_AGENT_RUNNER_IMAGE = 'frog-agent-runner:latest'

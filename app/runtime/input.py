@@ -1,0 +1,59 @@
+"""Execution-scoped bootstrap download for remote task runtimes."""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from app.runtime.agent_runner import DockerAgentRunnerRequest
+from app.runtime.redaction import redactions
+from app.storage.persistence import RunStore
+
+
+def validate_control_plane_url(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("Runtime control_plane_url must be an HTTP(S) URL without credentials, query or fragment")
+    return url.rstrip("/")
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def stage_runtime_input(store: RunStore, request: DockerAgentRunnerRequest) -> str:
+    token = secrets.token_urlsafe(32)
+    redactions.register_secret(token, purpose="Runtime bootstrap token")
+    store.stage_runtime_input(request.execution.execution_id, {"docker": request.docker.model_dump(mode="json")}, token_digest(token),
+                              (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat())
+    return token
+
+
+def download_runtime_input(control_plane_url: str, execution_id: str, token: str,
+                           *, timeout_seconds: float = 300, transport: httpx.BaseTransport | None = None) -> DockerAgentRunnerRequest:
+    """Retry a temporarily unavailable control plane; never redirect the bearer token."""
+    root = validate_control_plane_url(control_plane_url)
+    redactions.register_secret(token, purpose="Runtime bootstrap token")
+    deadline = time.monotonic() + timeout_seconds
+    with httpx.Client(transport=transport, timeout=10, follow_redirects=False, trust_env=False) as client:
+        while True:
+            try:
+                response = client.get(f"{root}/runtime/executions/{quote(execution_id, safe='')}/spec",
+                                      headers={"Authorization": f"Bearer {token}"})
+            except httpx.TransportError:
+                response = None
+            if response is not None and response.status_code == 200:
+                request = DockerAgentRunnerRequest.model_validate_json(response.content)
+                if request.execution.execution_id != execution_id:
+                    raise ValueError("Downloaded runtime input belongs to another execution")
+                return request
+            if response is not None and response.status_code < 500:
+                raise RuntimeError(f"Runtime input download rejected (HTTP {response.status_code})")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Control plane unavailable while downloading runtime input")
+            time.sleep(min(1, max(0, deadline - time.monotonic())))

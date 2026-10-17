@@ -19,6 +19,10 @@ from fastapi.staticfiles import StaticFiles
 
 from app.agents.codex_cli import CodexCliSettings
 from app.configuration import load_configuration
+from app.integrations.forges.repository_discovery import (
+    RemoteRepository,
+    RepositoryDiscovery,
+)
 from app.repositories.git.auth import GitCredentials, git_auth_environment
 from app.runtime.redaction import redact_output, redactions
 from app.web.presentation import platform_page
@@ -159,6 +163,18 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                     _existing_env(config_path, "BITBUCKET_USERNAME")
                     or _existing_env(config_path, "BITBUCKET_EMAIL")
                 ),
+                "repositories": _configured_remote_repositories(
+                    bitbucket.get("repositories", [])
+                    if isinstance(bitbucket, dict)
+                    else []
+                ),
+                "available_repositories": _configured_remote_repositories(
+                    bitbucket.get(
+                        "available_repositories", bitbucket.get("repositories", [])
+                    )
+                    if isinstance(bitbucket, dict)
+                    else []
+                ),
             },
             "linear": {
                 "enabled": "linear" in configuration,
@@ -196,6 +212,14 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "repository": github.get("repository", "")
                 if isinstance(github, dict)
                 else "",
+                "repositories": _github_configured_repositories(github),
+                "available_repositories": _configured_remote_repositories(
+                    github.get(
+                        "available_repositories", github.get("repositories", [])
+                    )
+                    if isinstance(github, dict)
+                    else []
+                ) or _github_configured_repositories(github),
                 "poll_interval_seconds": github.get("poll_interval_seconds", 60)
                 if isinstance(github, dict)
                 else 60,
@@ -290,6 +314,35 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             "authenticated": auth[0] == 0,
             "version": version[1][:120],
             "message": _safe_cli_message(auth[1], auth[2], auth[0]),
+        }
+
+    @router.post("/api/setup/discover-repositories")
+    def discover_repositories(body: dict[str, Any]) -> dict[str, Any]:
+        provider = body.get("provider")
+        try:
+            discovered = _setup_repository_discovery(
+                provider, body, config_path
+            ).discover()
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in (401, 403):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El servicio rechazó las credenciales o no permite listar repositorios.",
+                ) from error
+            raise HTTPException(
+                status_code=400,
+                detail=f"El servicio respondió HTTP {error.response.status_code}.",
+            ) from error
+        except httpx.RequestError as error:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No se pudo conectar con el servicio: {type(error).__name__}.",
+            ) from error
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {
+            "message": f"Conexión correcta. Se encontraron {len(discovered)} repositorios accesibles.",
+            "repositories": [_setup_repository_data(repository) for repository in discovered],
         }
 
     @router.post("/api/setup/check-integration")
@@ -550,7 +603,9 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             }
         if repository_actions is not None:
             try:
-                repository_actions.validate_configuration_change(updated)
+                repository_actions.validate_configuration_change(
+                    updated, environment={**os.environ, **env_values}
+                )
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
         _write_configuration(config_path, updated)
@@ -558,7 +613,9 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             _write_env(config_path.parent / ".env", env_values)
             os.environ.update(env_values)
         if repository_actions is not None:
-            repository_actions.reload_configuration(updated)
+            repository_actions.reload_configuration(
+                updated, environment={**os.environ, **env_values}
+            )
         return {
             "repository": next(
                 item
@@ -592,12 +649,16 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
         updated = {**configuration, "repositories": {key: value for key, value in repositories.items() if key != name}}
         if repository_actions is not None:
             try:
-                repository_actions.validate_configuration_change(updated)
+                repository_actions.validate_configuration_change(
+                    updated, environment=os.environ.copy()
+                )
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
         _write_configuration(config_path, updated)
         if repository_actions is not None:
-            repository_actions.reload_configuration(updated)
+            repository_actions.reload_configuration(
+                updated, environment=os.environ.copy()
+            )
         return {"message": "Repositorio eliminado. Se conservan los informes y sus prompts personalizados."}
 
     @router.post("/api/setup/save")
@@ -671,6 +732,19 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 )
         repository_name = None
         managed_repositories = bool(body.get("repositories_managed"))
+        forge_repository_names = set()
+        for provider, available_key, selected_key in (
+            ("github", "github_available_repositories", "github_repositories"),
+            ("bitbucket", "bitbucket_available_repositories", "bitbucket_repositories"),
+        ):
+            available = _validated_forge_repositories(
+                body.get(available_key) or body.get(selected_key), provider
+            )
+            forge_repository_names.update(
+                _forge_catalog_name(_remote_repository_from_setup(item, provider))
+                for item in available
+                if isinstance(item, dict)
+            )
         if (
             body.get("jira_enabled")
             or body.get("linear_enabled")
@@ -688,7 +762,10 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                     selected_name = _required_identifier(
                         body.get(field) or body.get("repository_name"), field
                     )
-                    if not isinstance(repositories, dict) or selected_name not in repositories:
+                    if (
+                        (not isinstance(repositories, dict) or selected_name not in repositories)
+                        and selected_name not in forge_repository_names
+                    ):
                         raise HTTPException(
                             status_code=400,
                             detail=f"Selecciona un repositorio configurado para {field.removesuffix('_repository_name')}.",
@@ -831,6 +908,17 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                     status_code=400,
                     detail="El intervalo de consulta debe ser de al menos 5 segundos.",
                 )
+            selected_repositories = _validated_forge_repositories(
+                body.get("bitbucket_repositories"), "bitbucket"
+            )
+            available_repositories = _validated_forge_repositories(
+                body.get("bitbucket_available_repositories"), "bitbucket"
+            ) or selected_repositories
+            if "bitbucket_repositories" in body and not selected_repositories:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Selecciona al menos un repositorio de Bitbucket.",
+                )
             configuration["bitbucket"] = {
                 **(
                     configuration.get("bitbucket", {})
@@ -840,6 +928,8 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "base_url": bitbucket_url,
                 "poll_interval_seconds": interval,
                 "cache_root": "workspaces/bitbucket-pr-review",
+                "repositories": selected_repositories,
+                "available_repositories": available_repositories,
             }
             env_values.update(
                 {
@@ -935,10 +1025,37 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                     detail="Prueba la conexión GitHub antes de guardar.",
                 )
             api_url = _validate_base_url(body.get("github_api_url"))
-            owner = _required_identifier(body.get("github_owner"), "github_owner")
-            repository = _required_identifier(
-                body.get("github_repository"), "github_repository"
+            selected_repositories = _validated_forge_repositories(
+                body.get("github_repositories"), "github"
             )
+            available_repositories = _validated_forge_repositories(
+                body.get("github_available_repositories"), "github"
+            ) or selected_repositories
+            if not selected_repositories:
+                owner = _required_identifier(body.get("github_owner"), "github_owner")
+                repository = _required_identifier(
+                    body.get("github_repository"), "github_repository"
+                )
+                selected_repositories = [
+                    {
+                        "id": f"{owner}/{repository}",
+                        "name": repository,
+                        "owner": owner,
+                        "full_name": f"{owner}/{repository}",
+                        "clone_url": _validate_git_url(
+                            body.get("github_clone_url")
+                            or f"https://github.com/{owner}/{repository}.git"
+                        ),
+                        "default_branch": "main",
+                        "private": "false",
+                    }
+                ]
+            owner = selected_repositories[0]["owner"]
+            repository = selected_repositories[0]["name"]
+            for selected in selected_repositories:
+                selected["connection_id"] = (
+                    f"{api_url.rstrip('/')}/{selected['owner']}/{selected['name']}"
+                )
             token = _required_secret(
                 body.get("github_token") or _existing_env(config_path, "GITHUB_TOKEN"),
                 "github_token",
@@ -962,13 +1079,16 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "owner": owner,
                 "repository": repository,
                 "api_url": api_url,
-                "clone_url": repository_url,
+                "clone_url": selected_repositories[0]["clone_url"],
                 "connection_id": f"{api_url.rstrip('/')}/{owner}/{repository}",
                 "token_env": "GITHUB_TOKEN",
                 "poll_interval_seconds": interval,
                 "cache_root": "workspaces/github-pr-review",
+                "repositories": selected_repositories,
+                "available_repositories": available_repositories,
             }
             env_values["GITHUB_TOKEN"] = token
+            env_values["GITHUB_GIT_USERNAME"] = "x-access-token"
         else:
             configuration.pop("github", None)
 
@@ -983,6 +1103,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             configuration["workspace_root"] = _required_text(
                 body.get("workspace_root"), "workspace_root"
             )
+        _sync_forge_repository_catalog(configuration, config_path.parent)
         git_username = body.get("git_username")
         git_token = body.get("git_token")
         if git_username or git_token:
@@ -1010,13 +1131,29 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 }
         if repository_actions is not None:
             try:
-                repository_actions.validate_configuration_change(configuration)
+                repository_actions.validate_configuration_change(
+                    configuration, environment={**os.environ, **env_values}
+                )
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
         _write_configuration(config_path, configuration)
         _write_env(config_path.parent / ".env", env_values)
         if repository_actions is not None:
-            repository_actions.reload_configuration(configuration)
+            os.environ.update(
+                {
+                    name: env_values[name]
+                    for name in (
+                        "GITHUB_GIT_USERNAME",
+                        "GITHUB_TOKEN",
+                        "BITBUCKET_USERNAME",
+                        "BITBUCKET_API_TOKEN",
+                    )
+                    if name in env_values
+                }
+            )
+            repository_actions.reload_configuration(
+                configuration, environment={**os.environ, **env_values}
+            )
         return {
             "message": "Configuración guardada.",
             "config_path": str(config_path),
@@ -1189,6 +1326,7 @@ def _repository_items(config_path: Path, configuration: dict[str, Any]) -> list[
     return [
         {
             "name": name,
+            "display_name": settings.get("display_name", name),
             "local_path": settings.get("local_path", ""),
             "url": settings.get("url", settings.get("remote_url", "")),
             "base_branch": settings.get("base_branch", "main"),
@@ -1199,6 +1337,239 @@ def _repository_items(config_path: Path, configuration: dict[str, Any]) -> list[
         for name, settings in repositories.items()
         if isinstance(name, str) and isinstance(settings, dict)
     ]
+
+
+def _setup_repository_data(repository: RemoteRepository) -> dict[str, str]:
+    """Keep the setup API's existing provider-shaped fields for its UI/config."""
+    if repository.provider == "github":
+        full_name = repository.display_name or f"{repository.owner}/{repository.name}"
+        return {
+            "id": f"{repository.owner}/{repository.name}",
+            "external_id": repository.external_id,
+            "name": repository.name,
+            "owner": repository.owner or "",
+            "full_name": full_name,
+            "clone_url": repository.clone_url,
+            "default_branch": repository.default_branch,
+            "private": str(repository.visibility == "private").lower(),
+        }
+    project_key = repository.owner or ""
+    return {
+        "id": f"{project_key}/{repository.name}",
+        "external_id": repository.external_id,
+        "name": repository.name,
+        "display_name": repository.display_name or repository.name,
+        "project_key": project_key,
+        "slug": repository.name,
+        "clone_url": repository.clone_url,
+        "default_branch": repository.default_branch,
+        "private": str(repository.visibility != "public").lower(),
+    }
+
+
+def _setup_repository_discovery(
+    provider: Any, body: dict[str, Any], config_path: Path
+) -> RepositoryDiscovery:
+    if provider == "github":
+        from app.integrations.forges.github.repository_discovery import (
+            GitHubRepositoryDiscovery,
+        )
+
+        api_url = _validate_base_url(body.get("api_url") or _DEFAULT_GITHUB_API_URL)
+        token = _required_secret(
+            body.get("token") or _existing_env(config_path, "GITHUB_TOKEN"), "token"
+        )
+        return GitHubRepositoryDiscovery(api_url, token)
+    if provider == "bitbucket":
+        from app.integrations.forges.bitbucket.repository_discovery import (
+            BitbucketRepositoryDiscovery,
+        )
+
+        base_url = _validate_base_url(body.get("base_url"))
+        username = _required_secret(
+            body.get("username")
+            or _existing_env(config_path, "BITBUCKET_USERNAME")
+            or _existing_env(config_path, "BITBUCKET_EMAIL"),
+            "username",
+        )
+        token = _required_secret(
+            body.get("token")
+            or _existing_env(config_path, "BITBUCKET_API_TOKEN")
+            or _existing_env(config_path, "BITBUCKET_TOKEN"),
+            "token",
+        )
+        return BitbucketRepositoryDiscovery(base_url, username, token)
+    raise HTTPException(status_code=400, detail="Proveedor no reconocido")
+
+
+def _configured_remote_repositories(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    return [
+        {key: item[key] for key in (
+            "id", "external_id", "name", "display_name", "owner", "full_name", "project_key", "slug", "connection_id",
+            "clone_url", "default_branch", "private",
+        ) if isinstance(item.get(key), str)}
+        for item in value
+        if isinstance(item, dict)
+    ]
+
+
+def _github_configured_repositories(settings: Any) -> list[dict[str, str]]:
+    if not isinstance(settings, dict):
+        return []
+    configured = _configured_remote_repositories(settings.get("repositories"))
+    if configured:
+        return configured
+    owner, name = settings.get("owner"), settings.get("repository")
+    if not isinstance(owner, str) or not isinstance(name, str):
+        return []
+    return [
+        {
+            "id": f"{owner}/{name}",
+            "name": name,
+            "display_name": f"{owner}/{name}",
+            "owner": owner,
+            "full_name": f"{owner}/{name}",
+            "clone_url": settings.get(
+                "clone_url", f"https://github.com/{owner}/{name}.git"
+            ),
+            "default_branch": "main",
+            "private": "false",
+        }
+    ]
+
+
+def _validated_forge_repositories(value: Any, provider: str) -> list[dict[str, str]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise HTTPException(status_code=400, detail="La lista de repositorios no es válida.")
+    repositories: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="Hay un repositorio no válido.")
+        repository_id = _required_text(item.get("id"), "repository.id")
+        if repository_id in seen:
+            raise HTTPException(status_code=400, detail="Hay repositorios duplicados.")
+        seen.add(repository_id)
+        clone_url = _validate_git_url(item.get("clone_url"))
+        name = _required_identifier(item.get("name"), "repository.name")
+        default_branch = _required_branch(item.get("default_branch", "main"))
+        normalized = {
+            "id": repository_id,
+            "name": name,
+            "display_name": str(item.get("display_name") or item.get("full_name") or repository_id),
+            "clone_url": clone_url,
+            "default_branch": default_branch,
+            "private": str(item.get("private") in (True, "true")).lower(),
+        }
+        external_id = item.get("external_id")
+        if external_id is not None:
+            if not isinstance(external_id, str) or not external_id.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="La identidad externa del repositorio no es válida.",
+                )
+            normalized["external_id"] = external_id.strip()
+        if provider == "github":
+            owner = _required_identifier(item.get("owner"), "repository.owner")
+            if repository_id.casefold() != f"{owner}/{name}".casefold():
+                raise HTTPException(status_code=400, detail="La identidad de GitHub no coincide.")
+            normalized.update({"owner": owner, "full_name": f"{owner}/{name}"})
+        else:
+            project_key = _required_identifier(item.get("project_key"), "repository.project_key")
+            slug = _required_identifier(item.get("slug"), "repository.slug")
+            if repository_id.casefold() != f"{project_key}/{slug}".casefold():
+                raise HTTPException(status_code=400, detail="La identidad de Bitbucket no coincide.")
+            normalized.update({"project_key": project_key, "slug": slug})
+            display_name = item.get("display_name")
+            normalized["display_name"] = (
+                display_name.strip()
+                if isinstance(display_name, str) and display_name.strip()
+                else f"{project_key}/{slug}"
+            )
+        repositories.append(normalized)
+    return repositories
+
+
+def _forge_catalog_name(repository: RemoteRepository) -> str:
+    scope = repository.owner or ""
+    return f"{repository.provider}-{len(scope)}-{scope}-{repository.name}"
+
+
+def _sync_forge_repository_catalog(
+    configuration: dict[str, Any], config_directory: Path
+) -> None:
+    repositories = configuration.get("repositories")
+    if not isinstance(repositories, dict):
+        repositories = {}
+        configuration["repositories"] = repositories
+    workspace_root = Path(configuration["workspace_root"]).expanduser()
+    credentials_by_provider = {
+        "github": {"username_env": "GITHUB_GIT_USERNAME", "password_env": "GITHUB_TOKEN"},
+        "bitbucket": {"username_env": "BITBUCKET_USERNAME", "password_env": "BITBUCKET_API_TOKEN"},
+    }
+    for provider in credentials_by_provider:
+        settings = configuration.get(provider)
+        available = (
+            settings.get("available_repositories", settings.get("repositories"))
+            if isinstance(settings, dict)
+            else None
+        )
+        if not isinstance(available, list):
+            continue
+        for remote in available:
+            if not isinstance(remote, dict):
+                continue
+            repository = _remote_repository_from_setup(remote, provider)
+            name = _forge_catalog_name(repository)
+            current = repositories.get(name)
+            if not isinstance(current, dict):
+                current = {}
+            relative_workspace = (
+                workspace_root
+                if workspace_root.is_absolute()
+                else config_directory / workspace_root
+            )
+            local_path = current.get("local_path") or str(
+                relative_workspace / "forge-repositories" / provider / repository.external_id.replace("/", "--")
+            )
+            repositories[name] = {
+                **current,
+                "display_name": repository.display_name or repository.external_id,
+                "forge": provider,
+                "forge_id": repository.external_id,
+                "local_path": local_path,
+                "url": repository.clone_url,
+                "base_branch": repository.default_branch,
+                "credentials": credentials_by_provider[provider],
+            }
+
+
+def _remote_repository_from_setup(
+    value: dict[str, Any], provider: str
+) -> RemoteRepository:
+    """Adapt the setup API's legacy selected-repository shape to the neutral value."""
+    owner = value.get("owner", value.get("project_key"))
+    name = value.get("name", value.get("slug"))
+    external_id = value.get("external_id", value.get("id"))
+    clone_url = value.get("clone_url")
+    default_branch = value.get("default_branch")
+    if not all(isinstance(item, str) and item for item in (owner, name, external_id, clone_url, default_branch)):
+        raise ValueError("Configured remote repository is missing required fields")
+    private = value.get("private") in (True, "true")
+    return RemoteRepository(
+        provider=provider,
+        external_id=external_id,
+        owner=owner,
+        name=name,
+        display_name=value.get("display_name", value.get("full_name")),
+        clone_url=clone_url,
+        default_branch=default_branch,
+        visibility="private" if private else "public",
+    )
 
 
 def _jira_repository(configuration: dict[str, Any]) -> str:

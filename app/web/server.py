@@ -318,6 +318,10 @@ def create_app(
                 await operations.cleanup_expired()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    if store is not None:
+        from app.web.runtime import runtime_router
+
+        app.include_router(runtime_router(store))
     from app.web.repository_actions import repository_actions_router
 
     app.include_router(
@@ -342,6 +346,18 @@ def create_app(
         connection_id = str(run.get("connection_id", "default"))
         presenter = presenters.get((source, connection_id))
         presented = {**run, **dict(presenter.present(run))} if presenter else run
+        if (
+            store is not None
+            and not presented.get("execution_id")
+            and presented.get("status") in {"QUEUED", "RUNNING"}
+        ):
+            external_id = presented.get("external_id", presented.get("issue_key"))
+            if isinstance(external_id, str) and external_id:
+                execution = store.find_latest_task_execution(
+                    source, external_id, connection_id=connection_id
+                )
+                if execution is not None and execution.get("status") in {"QUEUED", "RUNNING"}:
+                    presented.update(_execution_details(execution))
         if store is not None and presented.get("execution_id"):
             execution = store.get_task_execution(presented["execution_id"])
             if execution is not None:
@@ -440,7 +456,7 @@ def create_app(
 
         grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for run in stored_workflows:
-            group_id = run.get("group_id")
+            group_id = run.get("execution_id") or run.get("group_id")
             if isinstance(group_id, str) and group_id:
                 key = (
                     run["source"],
@@ -453,7 +469,7 @@ def create_app(
         attached: set[int] = set()
         grouped_cards: list[dict[str, Any]] = []
         for parent in active_runs:
-            group_id = parent.get("group_id")
+            group_id = parent.get("execution_id") or parent.get("group_id")
             if not isinstance(group_id, str) or not group_id:
                 continue
             key = (
@@ -563,6 +579,66 @@ def create_app(
             if stored is not None:
                 return decorate(present_stored_run(stored))
         raise HTTPException(status_code=404, detail="Run not found")
+
+    @app.get("/api/executions/{execution_id}")
+    def get_execution(execution_id: str) -> dict[str, Any]:
+        if store is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        history = store.get_task_execution_history(execution_id)
+        if history is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        execution = history["execution"]
+        workflows = [present_stored_run(workflow) for workflow in history["workflows"]]
+        latest = workflows[-1] if workflows else {}
+        identity = RunIdentity(
+            execution["source"], execution["connection_id"], execution["work_item_id"]
+        )
+        operations = workspace_actions.get((identity.source, identity.connection_id))
+        if operations is not None:
+            latest["workspace_retention"] = operations.snapshot(identity.external_id)
+        active = registry.get(identity) if registry is not None else None
+        can_cancel = (
+            execution["status"] in {"QUEUED", "RUNNING"}
+            and active is not None
+            and any(
+                step.get("type") == "agent" and step.get("status") == "RUNNING"
+                for step in active.get("steps", [])
+            )
+        )
+        return {
+            **latest,
+            **_execution_details(execution),
+            "execution_id": execution_id,
+            "status": execution["status"],
+            "workflow_status": latest.get("workflow_status"),
+            "started_at": execution.get("started_at") or latest.get("started_at"),
+            "finished_at": execution.get("finished_at") or latest.get("finished_at"),
+            "workflows": workflows,
+            "available_actions": ["cancel"] if can_cancel else [],
+        }
+
+    @app.get("/api/executions/{execution_id}/logs")
+    def get_execution_logs(execution_id: str) -> dict[str, Any]:
+        if store is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        steps = store.get_task_execution_logs(execution_id)
+        if steps is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        return {"execution_id": execution_id, "steps": steps}
+
+    @app.post("/api/executions/{execution_id}/cancel")
+    def cancel_execution(execution_id: str) -> dict[str, str]:
+        if store is None or registry is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        execution = store.get_task_execution(execution_id)
+        if execution is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        identity = RunIdentity(
+            execution["source"], execution["connection_id"], execution["work_item_id"]
+        )
+        if not registry.request_cancel(identity):
+            raise HTTPException(status_code=409, detail="No agent process is running")
+        return {"status": "CANCELLING"}
 
     @app.get("/api/workspaces")
     def list_retained_workspaces(

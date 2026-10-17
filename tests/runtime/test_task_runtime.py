@@ -57,6 +57,7 @@ def test_runtime_identity_is_committed_before_observation(tmp_path, execution_co
     assert run_persisted_execution(runtime, spec, local, store)
     assert runtime.actions == ["launch", "observe", "cleanup"]
     assert store.get_task_execution(spec.execution_id)["runtime_cleaned_at"]
+    assert store.get_task_execution(spec.execution_id)["runtime_metadata"] == runtime.handle.metadata
 
 
 def test_paused_observation_preserves_runtime_for_recovery(tmp_path, execution_context):
@@ -69,7 +70,7 @@ def test_paused_observation_preserves_runtime_for_recovery(tmp_path, execution_c
     assert store.get_task_execution(spec.execution_id)["status"] == "RUNNING"
     assert "cleanup" not in runtime.actions
     runtime.result = RuntimeStatus("SUCCEEDED", 0)
-    assert resume_persisted_execution(runtime, spec, local, store)
+    assert resume_persisted_execution(runtime, spec, store)
     assert runtime.actions.count("launch") == 1
     assert runtime.actions.count("observe") == 2
 
@@ -83,7 +84,7 @@ def test_recovery_adopts_container_created_before_id_was_saved(tmp_path, executi
                                 spec.model_dump(mode="json"), work_item_db_id=item_id)
     store.update_task_execution_runtime(spec.execution_id, "docker")
     runtime = Runtime(store, spec)
-    assert resume_persisted_execution(runtime, spec, local, store)
+    assert resume_persisted_execution(runtime, spec, store)
     assert runtime.actions == ["find", "observe", "cleanup"]
 
 
@@ -108,7 +109,7 @@ def test_missing_runtime_interrupts_execution_and_unfinished_children(tmp_path, 
     runtime.result = RuntimeStatus("MISSING", error="Container no longer exists")
     registry = RunRegistry()
 
-    assert not resume_persisted_execution(runtime, spec, local, store, registry=registry)
+    assert not resume_persisted_execution(runtime, spec, store, registry=registry)
 
     assert runtime.actions == ["observe", "cleanup"]
     assert store.get_task_execution(spec.execution_id)["status"] == "INTERRUPTED"

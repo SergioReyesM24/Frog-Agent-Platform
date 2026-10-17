@@ -166,6 +166,50 @@ class GitHubPoller:
             self.on_stop()
 
 
+class GitHubPollerGroup:
+    """Run one review poller per selected repository under one app worker."""
+
+    def __init__(self, pollers: list[GitHubPoller]) -> None:
+        if not pollers:
+            raise ValueError("At least one GitHub poller is required")
+        self.pollers = tuple(pollers)
+        self.connection_id = pollers[0].connection_id
+
+    @property
+    def running(self) -> bool:
+        return any(poller.running for poller in self.pollers)
+
+    @property
+    def last_poll(self) -> str | None:
+        values = [poller.last_poll for poller in self.pollers if poller.last_poll]
+        return max(values) if values else None
+
+    @property
+    def tracked_pull_requests(self) -> list[str]:
+        return sorted(
+            f"{poller.provider.owner}/{poller.provider.repository}#{number}"
+            for poller in self.pollers
+            for number in poller.tracked_pull_requests
+        )
+
+    @property
+    def current_pull_request(self) -> str | None:
+        for poller in self.pollers:
+            if poller.current_pull_request:
+                return (
+                    f"{poller.provider.owner}/{poller.provider.repository}#"
+                    f"{poller.current_pull_request}"
+                )
+        return None
+
+    async def run(self) -> None:
+        await asyncio.gather(*(poller.run() for poller in self.pollers))
+
+    def stop(self) -> None:
+        for poller in self.pollers:
+            poller.stop()
+
+
 def _identity(provider: GitHubReviewProvider, number: str):
     return PullRequestIdentity(
         source="github_pr",

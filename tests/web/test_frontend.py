@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from fastapi.testclient import TestClient
 
-from app.domain import WorkItem
+from app.domain import RunIdentity, WorkItem
 from app.integrations.trackers.jira.poller import JiraPoller
 from app.run_registry import RunRegistry
 from app.storage.persistence import RunStore
@@ -122,7 +122,7 @@ class FrontendTest(unittest.TestCase):
         self.assertIn("run.workflow_history?.length", response.text)
         self.assertIn('document.createElement("details")', response.text)
         self.assertIn(
-            '"execution:" + (run.fix_execution_id ?? run.workflow_run_id)',
+            '"execution:" + (run.execution_id ?? run.fix_execution_id ?? run.workflow_run_id)',
             response.text,
         )
         self.assertNotIn("run.fix_request_id ??", response.text)
@@ -138,7 +138,7 @@ class FrontendTest(unittest.TestCase):
         self.assertIn('id="external-link"', response.text)
         self.assertIn("run.external_url", response.text)
         self.assertIn('id="load-logs"', response.text)
-        self.assertIn('"/logs?" + query', response.text)
+        self.assertIn('"/api/executions/" + encodeURIComponent(displayedRunId) + "/logs"', response.text)
         for stage in ("Agente", "Tests", "Commit", "Push"):
             self.assertIn('["' + stage + '", run.', response.text)
         self.assertIn('["Duración", elapsed(run)]', response.text)
@@ -492,7 +492,7 @@ class FrontendTest(unittest.TestCase):
         self.assertIn('details.dataset.initialized !== "true"', page)
         self.assertIn("async function loadLogs(automatic = false)", page)
         self.assertIn('id="cancel-run"', page)
-        self.assertIn('"/cancel?" + scopeQuery()', page)
+        self.assertIn('"/api/executions/" + encodeURIComponent(displayedRunId) + "/cancel"', page)
         self.assertIn("window.setTimeout(refresh, 1500)", page)
         self.assertIn("textContent", page)
         self.assertNotIn("innerHTML", page)
@@ -553,7 +553,16 @@ class FrontendTest(unittest.TestCase):
                     workspace=Path(directory) / "worktree",
                 )
             )
-            run_id = store.start_workflow(work_item_id, "pr-review")
+            identity = RunIdentity("bitbucket_pr", "default", "PROJ:repo#17")
+            execution_id = "execution-pr-17"
+            store.create_task_execution(
+                execution_id, identity, 1, "a" * 40, {"workflow_name": "pr-review"},
+                work_item_db_id=work_item_id,
+            )
+            store.update_task_execution(execution_id, "RUNNING")
+            run_id = store.start_workflow(
+                work_item_id, "pr-review", execution_id=execution_id
+            )
             step_id = store.start_step(run_id, "review", "agent")
             timestamp = "2026-09-25T09:00:00+00:00"
             store.record_agent_run(
@@ -575,11 +584,14 @@ class FrontendTest(unittest.TestCase):
                 stderr="Agent diagnostic",
             )
             store.finish_workflow(run_id, "SUCCESS")
+            store.finish_task_execution(execution_id, "SUCCESS")
 
             issue_key = quote("PROJ:repo#17", safe="")
             with TestClient(create_app(self.poller, store=store)) as client:
                 logs = client.get(f"/api/runs/{issue_key}/logs?source=bitbucket_pr")
                 detail = client.get(f"/api/runs/{issue_key}?source=bitbucket_pr")
+                execution = client.get(f"/api/executions/{execution_id}")
+                execution_logs = client.get(f"/api/executions/{execution_id}/logs")
 
         self.assertEqual(logs.status_code, 200)
         self.assertEqual(logs.json()["workflow_run_id"], run_id)
@@ -590,6 +602,11 @@ class FrontendTest(unittest.TestCase):
         self.assertEqual(logs.json()["steps"][0]["stderr"], "Agent diagnostic")
         self.assertNotIn("Private prompt", logs.text)
         self.assertNotIn("Agent output", detail.text)
+        self.assertEqual(execution.status_code, 200)
+        self.assertEqual(execution.json()["execution_id"], execution_id)
+        self.assertEqual(execution.json()["workflows"][0]["workflow_run_id"], run_id)
+        self.assertEqual(execution_logs.json()["steps"][0]["workflow_run_id"], run_id)
+        self.assertEqual(execution_logs.json()["steps"][0]["stdout"], "Agent output")
 
     def test_bitbucket_fix_attempts_and_validation_share_one_history_card(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -439,7 +439,7 @@
         message("");
         return;
       }
-      element("repository-select").replaceChildren(...catalog.repositories.map(repo => option(repo.name, repo.name)));
+      element("repository-select").replaceChildren(...catalog.repositories.map(repo => option(repo.name, repo.display_name || repo.name)));
       element("prompt-action").replaceChildren(...catalog.templates.map(template => option(template.id, template.title)));
       element("prompt-agent").replaceChildren(...catalog.agents.map(agent => option(agent, agent)));
       element("repository-content").hidden = false;

@@ -1,6 +1,6 @@
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.__main__ import _require_agent_cli_availability, run_server
 
@@ -102,3 +102,62 @@ def test_server_composes_linear_and_github_workers(tmp_path, monkeypatch):
     assert arguments.kwargs["github_poller"] is github_poller.return_value
     assert serve.call_args.kwargs["workers"] == 1
     assert os.environ["LINEAR_API_KEY"] == "linear-token"
+
+
+def test_server_builds_a_review_worker_for_each_selected_github_repository(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "agents": {"reviewer": {"backend": "codex_cli"}},
+                "repositories": {},
+                "workspace_root": str(tmp_path / "workspaces"),
+                "github": {
+                    "api_url": "https://api.github.com",
+                    "token_env": "GITHUB_TOKEN",
+                    "repositories": [
+                        {
+                            "id": "acme/service",
+                            "owner": "acme",
+                            "name": "service",
+                            "clone_url": "https://github.com/acme/service.git",
+                            "connection_id": "https://api.github.com/acme/service",
+                        },
+                        {
+                            "id": "acme/web",
+                            "owner": "acme",
+                            "name": "web",
+                            "clone_url": "https://github.com/acme/web.git",
+                            "connection_id": "https://api.github.com/acme/web",
+                        },
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "github-token")
+    pollers = [
+        Mock(connection_id="https://api.github.com/acme/service"),
+        Mock(connection_id="https://api.github.com/acme/web"),
+    ]
+    with (
+        patch("app.__main__.shutil.which", return_value="codex.exe"),
+        patch("app.__main__.GitHubReviewProvider") as provider,
+        patch("app.__main__.GitHubWorkspace") as workspace,
+        patch("app.__main__.GitHubReviewProcessor") as processor,
+        patch("app.__main__.GitHubPoller", side_effect=pollers) as build_poller,
+        patch("app.web.composition.create_composed_app") as create_app,
+        patch("uvicorn.run"),
+    ):
+        run_server(config_path, None)
+
+    assert provider.call_count == 2
+    assert workspace.call_count == 2
+    assert processor.call_count == 2
+    assert build_poller.call_count == 2
+    group = create_app.call_args.kwargs["github_poller"]
+    assert [poller.connection_id for poller in group.pollers] == [
+        "https://api.github.com/acme/service",
+        "https://api.github.com/acme/web",
+    ]

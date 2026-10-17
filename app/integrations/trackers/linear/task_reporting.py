@@ -3,8 +3,16 @@
 from collections.abc import Mapping
 from typing import Any
 
-from app.domain import WorkItem, WorkKind
+from app.domain import WorkItem
 from app.integrations.trackers.linear.client import LinearClient
+from app.integrations.trackers.task_report_formatting import (
+    format_bug_completion,
+    format_bug_stage,
+    format_completion,
+    format_failure,
+    format_investigation,
+    format_missing_evidence,
+)
 
 
 class LinearTaskReporter:
@@ -35,33 +43,19 @@ class LinearTaskReporter:
         *,
         run_id: int | None = None,
     ) -> None:
-        if item.kind is WorkKind.BUG:
-            details = (
-                f"Error: {code}\n"
-                "El flujo de la incidencia se detuvo. Consulta los logs del run "
-                f"{run_id} en el panel de ejecuciones del orquestador."
-            )
-        else:
-            details = f"Error: {code}\n{details}"
-        self.comment(item, f"Execution: FAILED\nPhase: {phase}\n{details}")
+        self.comment(item, format_failure(item, phase, code, details, run_id=run_id))
 
     def bug_stage(self, item: WorkItem, status: str, phase: str, details: str) -> None:
-        self.comment(item, f"Bug workflow: {status}\nPhase: {phase}\n{details}")
+        self.comment(item, format_bug_stage(status, phase, details))
 
     def investigation(self, item: WorkItem, decision: str, details: str) -> None:
-        self.comment(item, f"Investigation: {decision}\n{details}")
+        self.comment(item, format_investigation(decision, details))
 
     def needs_evidence(self, item: WorkItem, missing: tuple[str, ...]) -> None:
-        self.comment(
-            item,
-            "La investigación se ha detenido porque faltan datos para confirmar la causa.\n"
-            "Información necesaria: " + "; ".join(missing),
-        )
+        self.comment(item, format_missing_evidence(missing))
 
     def completed(self, item: WorkItem, report: str, commit: str) -> None:
-        self.comment(
-            item, f"Execution: SUCCESS\n{report}\nCommit: {commit}\nPush: SUCCESS"
-        )
+        self.comment(item, format_completion(report, commit))
 
     def bug_completed(
         self,
@@ -70,41 +64,4 @@ class LinearTaskReporter:
         review_summary: str,
         commit: str,
     ) -> None:
-        self.comment(
-            item, _bug_completion_comment(investigation, review_summary, commit)
-        )
-
-
-def _bug_completion_comment(
-    investigation: Mapping[str, Any], review_summary: str, commit: str
-) -> str:
-    hypothesis = investigation.get("hypothesis")
-    if not isinstance(hypothesis, str) or not hypothesis.strip():
-        hypothesis = "La investigación identificó una causa reproducible en el código."
-    sections = [
-        "Incidencia corregida y cambios publicados.",
-        "",
-        "Qué ocurría",
-        hypothesis.strip(),
-        "",
-        "Qué se cambió",
-        review_summary.strip(),
-        "",
-        "Comprobación",
-        (
-            "La prueba de regresión pasa tras el cambio; también pasaron la suite completa "
-            "y la revisión."
-        ),
-    ]
-    if investigation.get("missing_evidence"):
-        sections.extend(
-            [
-                "",
-                (
-                    "La evidencia disponible no permite confirmar la petición real que "
-                    "originó el incidente; la causa se reprodujo y corrigió en el código."
-                ),
-            ]
-        )
-    sections.extend(["", f"Commit: {commit}"])
-    return "\n".join(sections)
+        self.comment(item, format_bug_completion(investigation, review_summary, commit))

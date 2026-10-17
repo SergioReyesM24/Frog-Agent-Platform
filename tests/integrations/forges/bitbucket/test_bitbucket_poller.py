@@ -56,6 +56,23 @@ class BitbucketPollerTest(unittest.IsolatedAsyncioTestCase):
         self.poller = BitbucketPoller(60, self.client, self.store, process)
         self.poller._user_slug = "reviewer"
 
+    async def test_configured_repository_scope_skips_unselected_pull_requests(self):
+        poller = BitbucketPoller(
+            60,
+            self.client,
+            self.store,
+            self.poller.process,
+            repositories={"CORE/platform-service"},
+        )
+        self.set_cursor(
+            "bitbucket_pr", self.client.ref.external_id, True, "0:0"
+        )
+
+        await poller._poll_once()
+
+        self.assertEqual(self.processed, [])
+        self.assertEqual(poller.tracked_pull_requests, [])
+
     def get_cursor(self, source, external_id):
         return self.store.get_poll_cursor(
             source, external_id, connection_id=self.client.base_url

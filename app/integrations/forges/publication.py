@@ -20,10 +20,47 @@ def publish_configured_pull_request(configuration, store, execution_id):
     parts = urlsplit(remote).path.removesuffix(".git").strip("/").split("/")
     if settings is None:
         github = configuration.get("github")
-        api_host = urlsplit(github.get("api_url", "https://api.github.com")).hostname if github else None
-        clone_host = urlsplit(github["clone_url"]).hostname if github and github.get("clone_url") else "github.com" if api_host == "api.github.com" else api_host
-        if github and urlsplit(remote).hostname == clone_host and parts[-2:] == [github.get("owner"), github.get("repository")]:
-            settings = {**github, "provider": "github"}
+        api_host = (
+            urlsplit(github.get("api_url", "https://api.github.com")).hostname
+            if github
+            else None
+        )
+        if github:
+            configured = github.get("repositories")
+            if not isinstance(configured, list) or not configured:
+                configured = [
+                    {
+                        "owner": github.get("owner"),
+                        "name": github.get("repository"),
+                        "clone_url": github.get("clone_url"),
+                    }
+                ]
+            selected = next(
+                (
+                    item
+                    for item in configured
+                    if isinstance(item, dict)
+                    and parts[-2:] == [item.get("owner"), item.get("name")]
+                    and urlsplit(remote).hostname
+                    == urlsplit(item.get("clone_url", remote)).hostname
+                ),
+                None,
+            )
+        else:
+            selected = None
+        if selected is not None:
+            owner, name = selected["owner"], selected["name"]
+            settings = {
+                **github,
+                **selected,
+                "repository": name,
+                "connection_id": selected.get(
+                    "connection_id",
+                    github.get("connection_id")
+                    or f"{github.get('api_url', 'https://api.github.com').rstrip('/')}/{owner}/{name}",
+                ),
+                "provider": "github",
+            }
         else:
             bitbucket = configuration.get("bitbucket")
             if not bitbucket or len(parts) < 2 or urlsplit(remote).hostname != urlsplit(bitbucket.get("base_url", "")).hostname:

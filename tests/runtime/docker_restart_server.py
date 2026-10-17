@@ -31,10 +31,14 @@ def main():
     spec = AgentExecutionSpec.model_validate_json(json.dumps(request["execution"]))
     local = LocalRunnerContext.model_validate_json(json.dumps(request["local"]))
     registry = RunRegistry()
-    settings = DockerRunnerSettings(image=os.environ["FROG_AGENT_RUNNER_IMAGE"], timeout_seconds=40)
+    settings = DockerRunnerSettings(image=os.environ["FROG_AGENT_RUNNER_IMAGE"], timeout_seconds=40,
+                                    control_plane_url=f"http://host.docker.internal:{port}")
 
     def backend(stop):
-        return DockerAgentRunner(config, local.config_root, settings=settings, shutdown_event=stop)
+        runner = DockerAgentRunner(config, local.config_root, settings=settings, shutdown_event=stop, input_store=store)
+        if mode == "launch" and request.get("fault") == "bootstrap-restart":
+            runner.observe = lambda *args: os._exit(89)
+        return runner
 
     class LaunchWorker:
         running = False
@@ -62,10 +66,10 @@ def main():
             self.stopped.set()
 
     worker = LaunchWorker() if mode == "launch" else RuntimeRecoveryWorker(
-        store, registry, local.config_path, backend,
+        store, registry, backend,
         lambda execution: recovered_tracker_services(config, execution, store),
     )
-    uvicorn.run(create_app(registry, store, workers=(worker,)), host="127.0.0.1", port=int(port), log_level="warning")
+    uvicorn.run(create_app(registry, store, workers=(worker,)), host="0.0.0.0", port=int(port), log_level="warning")
 
 
 if __name__ == "__main__":

@@ -936,7 +936,7 @@ def run_persisted_execution(
 
 
 def resume_persisted_execution(runner: TaskRuntimeBackend, execution: AgentExecutionSpec,
-                               local: LocalRunnerContext, store: RunStore, *, registry=None,
+                               store: RunStore, *, registry=None,
                                reporter=None, pull_request_publisher=None) -> bool:
     """Adopt an existing runtime; recovery never launches a replacement."""
     row = store.get_task_execution(execution.execution_id)
@@ -949,7 +949,7 @@ def resume_persisted_execution(runner: TaskRuntimeBackend, execution: AgentExecu
                                {"event_token": "missing"})
     if row["status"] in {"QUEUED", "RUNNING"} and handle.metadata.get("event_token") != "missing":
         store.attach_task_runtime(execution.execution_id, handle.backend, handle.runtime_id, handle.metadata)
-    return _supervise_execution(runner, execution, local, store, registry=registry,
+    return _supervise_execution(runner, execution, None, store, registry=registry,
                                 reporter=reporter, handle=handle, pull_request_publisher=pull_request_publisher)
 
 
@@ -957,9 +957,13 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
                          failure_reporter=None, handle=None, pull_request_publisher=None) -> bool:
     item = execution.work_item
     identity = RunIdentity(item.source, item.connection_id, item.external_id)
-    host_item = item.to_work_item(local.workspace_root / item.external_id,
+    remote = isinstance(runner, TaskRuntimeBackend)
+    # Remote reporting refers to the worker workspace, never to a host checkout.
+    workspace_root = Path("/workspace/worktrees") if remote else local.workspace_root
+    branch_prefix = "agent" if remote else local.default_branch_prefix
+    host_item = item.to_work_item(workspace_root / item.external_id,
                                   repository=execution.repository, base_branch=execution.base_branch,
-                                  branch=execution.branch_name or f"{local.default_branch_prefix}/{item.external_id}")
+                                  branch=execution.branch_name or f"{branch_prefix}/{item.external_id}")
     backend = getattr(runner, "runtime_backend", "local")
     current = registry.get(identity) if registry is not None else None
     if registry is not None and (current is None or current["status"] != "RUNNING"):
@@ -1015,9 +1019,6 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
         if isinstance(runner, TaskRuntimeBackend):
             if handle is None:
                 handle = runner.launch(execution, local)
-                handle = RuntimeHandle(handle.backend, handle.runtime_id, {
-                    **handle.metadata, "local_context": local.model_dump(mode="json"),
-                })
                 store.attach_task_runtime(execution.execution_id, handle.backend, handle.runtime_id, handle.metadata)
             channel = _RegistryEventChannel(handle.metadata["event_token"], registry, identity,
                                             execution.execution_id, expose_workspace=False, event_handler=persist_event)
@@ -1117,6 +1118,8 @@ def create_agent_runner(
     config_path: Path,
     *,
     shutdown_event: threading.Event | None = None,
+    input_store: RunStore | None = None,
+    control_plane_url: str | None = None,
 ) -> AgentRunner:
     """Compose the complete-workflow backend independently of agent CLI execution."""
     settings = configuration.get("agent_runner", {})
@@ -1137,6 +1140,8 @@ def create_agent_runner(
             configuration,
             config_path.resolve().parent,
             shutdown_event=shutdown_event,
+            input_store=input_store,
+            control_plane_url=control_plane_url,
         )
     raise ValueError(f"Unsupported agent_runner backend {backend!r}")
 
