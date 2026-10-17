@@ -17,7 +17,7 @@ from app.integrations.trackers.jira.orchestrator import (
 )
 from app.integrations.trackers.jira.poller import JiraPoller
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
+    JiraRepositoryResolver,
 )
 from app.repositories.catalog import default_python_test_command
 from app.repositories.git.workspace import GitWorkspace
@@ -78,7 +78,7 @@ class BootstrapTest(unittest.TestCase):
                 await process("ABC-1")
             issue, resolver, tests, label, registry, cancellation = work.call_args.args
             self.assertEqual((issue, tests, label), ("ABC-1", None, "agent-ready"))
-            self.assertIsInstance(resolver, ConfiguredJiraRepositoryResolver)
+            self.assertIsInstance(resolver, JiraRepositoryResolver)
             self.assertIsInstance(registry, RunRegistry)
             self.assertIsInstance(cancellation, _ServerCancellation)
             async with app.router.lifespan_context(app):
@@ -106,7 +106,7 @@ class BootstrapTest(unittest.TestCase):
             run_server(self.config, None)
         serve.assert_not_called()
 
-    def test_manual_cli_routes_by_issue_and_keeps_explicit_repository(self):
+    def test_manual_cli_always_routes_jira_through_project_bindings(self):
         for option in ([], ["--repository", "one"]):
             with (
                 self.subTest(option=option),
@@ -118,14 +118,8 @@ class BootstrapTest(unittest.TestCase):
                 patch("app.__main__.run", return_value=True) as work,
             ):
                 self.assertEqual(main(), 0)
-                if option:
-                    self.assertIsInstance(work.call_args.args[1], GitWorkspace)
-                    self.assertEqual(len(work.call_args.args), 3)
-                else:
-                    self.assertIsInstance(
-                        work.call_args.args[1], ConfiguredJiraRepositoryResolver
-                    )
-                    self.assertEqual(len(work.call_args.args), 2)
+                self.assertIsInstance(work.call_args.args[1], JiraRepositoryResolver)
+                self.assertEqual(work.call_args.kwargs.get("repository_name"), "one" if option else None)
 
         config = json.loads(self.config.read_text(encoding="utf-8"))
         config["repositories"]["one"]["remote_url"] = config["repositories"]["one"].pop(
@@ -148,15 +142,10 @@ class BootstrapTest(unittest.TestCase):
             patch("app.__main__.run", return_value=True) as work,
         ):
             self.assertEqual(main(), 0)
-        self.assertEqual(
-            work.call_args.args[1].url, config["repositories"]["one"]["remote_url"]
-        )
-        self.assertEqual(
-            work.call_args.args[2],
-            [default_python_test_command()[0], "-c", "pass"],
-        )
+        self.assertIsInstance(work.call_args.args[1], JiraRepositoryResolver)
+        self.assertEqual(work.call_args.kwargs["repository_name"], "one")
 
-    def test_explicit_repository_without_project_mapping_uses_single_repo(self):
+    def test_manual_jira_without_project_mapping_fails_even_with_repository_option(self):
         config = json.loads(self.config.read_text(encoding="utf-8"))
         del config["jira_projects"]
         self.config.write_text(json.dumps(config), encoding="utf-8")
@@ -170,10 +159,10 @@ class BootstrapTest(unittest.TestCase):
             patch("app.integrations.trackers.jira.client.JiraClient.from_environment", return_value=JIRA),
             patch("app.__main__.run", return_value=True) as work,
         ):
-            self.assertEqual(main(), 0)
-        self.assertIsInstance(work.call_args.args[1], GitWorkspace)
+            self.assertEqual(main(), 1)
+        work.assert_not_called()
 
-    def test_server_explicit_repository_without_project_mapping_uses_single_repo(self):
+    def test_server_without_project_mapping_fails_before_serving(self):
         config = json.loads(self.config.read_text(encoding="utf-8"))
         del config["jira_projects"]
         self.config.write_text(json.dumps(config), encoding="utf-8")
@@ -183,18 +172,12 @@ class BootstrapTest(unittest.TestCase):
             ),
             patch("app.__main__.shutil.which", return_value="codex.cmd"),
             patch("app.integrations.trackers.jira.poller.JiraPoller", wraps=JiraPoller) as build_poller,
-            patch("uvicorn.run"),
+            patch("uvicorn.run") as serve,
         ):
-            run_server(self.config, "one")
-        process = build_poller.call_args.args[2]
-
-        async def exercise():
-            with patch("app.__main__.process_ready_issue") as work:
-                await process("ABC-1")
-            self.assertIsInstance(work.call_args.args[1], GitWorkspace)
-            self.assertIsInstance(work.call_args.args[2], list)
-
-        asyncio.run(exercise())
+            with self.assertRaisesRegex(TypeError, "jira_projects must be configured"):
+                run_server(self.config, None)
+        build_poller.assert_not_called()
+        serve.assert_not_called()
 
     def test_present_but_empty_project_mapping_is_not_legacy(self):
         config = json.loads(self.config.read_text(encoding="utf-8"))
@@ -207,9 +190,9 @@ class BootstrapTest(unittest.TestCase):
             patch("app.__main__.run", return_value=True) as work,
         ):
             self.assertEqual(main(), 0)
-        self.assertIsInstance(work.call_args.args[1], ConfiguredJiraRepositoryResolver)
+        self.assertIsInstance(work.call_args.args[1], JiraRepositoryResolver)
         with self.assertRaisesRegex(ValueError, "No repository configured"):
-            ConfiguredJiraRepositoryResolver(config).for_issue("ABC-1")
+            JiraRepositoryResolver(config).for_issue("ABC-1")
 
 
 class ShutdownTest(unittest.IsolatedAsyncioTestCase):

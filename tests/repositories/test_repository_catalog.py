@@ -4,7 +4,7 @@ import pytest
 
 from app.__main__ import load_jira_repository_resolver
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
+    JiraRepositoryResolver,
 )
 from app.repositories.catalog import RepositoryCatalog
 
@@ -36,5 +36,5 @@ def test_explicit_jira_bindings_need_no_bitbucket_credentials(tmp_path):
     config["jira_projects"] = {"ABC": {"repository": "api"}}
     with patch("app.__main__.BitbucketCredentials.load", side_effect=AssertionError("credentials")):
         resolver = load_jira_repository_resolver(config)
-    assert isinstance(resolver, ConfiguredJiraRepositoryResolver)
+    assert isinstance(resolver, JiraRepositoryResolver)
     assert resolver.for_issue("ABC-1").git.url == config["repositories"]["api"]["url"]

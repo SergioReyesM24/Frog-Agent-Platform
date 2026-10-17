@@ -12,7 +12,7 @@ La reorganización posterior por familias de interfaces está descrita en [estru
 |---|---|---|
 | A01 Motor conoce proveedor | Planners inyectan políticas, prompts y resultados | Motor independiente de Jira/Bitbucket; pruebas de planners y motor |
 | A02 CLI/MCP deducen permisos | AgentPolicy explícita, registro y CommandCliBackend configurable | JSON sin MCP validado por los mismos esquemas; CLI real de prueba y sesiones configurables por rol |
-| A03 Jira exige Bitbucket | RepositoryCatalog neutral y bindings explícitos | Repositorios de cualquier host; convención anterior como opción de compatibilidad |
+| A03 Jira exige Bitbucket | Jira exige `jira_projects` y resuelve claves mediante RepositoryCatalog | Repositorios Git de cualquier host; no queda resolución implícita Jira→Bitbucket |
 | A04 Python obligatorio | RepositoryTestProfile explícito; Python/JUnit y Docker en implementación/composición | Linear y Node real prueban RED/GREEN en ambos sistemas |
 | A05 Corrección exige Jira | Política de commit inyectable | Opción neutral probada; Bitbucket conserva su política por defecto |
 | A06 Contratos de PR | Identidad, snapshot, anclas, executor y publisher neutrales | GitHub usa WorkflowEngine con CLI real de prueba y JSON validado; Bitbucket consume la misma operación, preservando publicación |

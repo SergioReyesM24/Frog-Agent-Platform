@@ -12,7 +12,7 @@ from app.domain import AgentResult, RunIdentity
 from app.integrations.trackers.jira.client import JiraClient
 from app.integrations.trackers.jira.orchestrator import run as run_jira_issue
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
+    JiraRepositoryResolver,
 )
 from app.integrations.trackers.linear.client import LinearClient
 from app.integrations.trackers.linear.composition import run_linear_issue
@@ -191,7 +191,7 @@ def test_jira_task_clones_and_publishes_to_configured_github_remote(tmp_path):
     root_config["jira_projects"] = {"ENG": {"repository": "service"}}
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(root_config), encoding="utf-8")
-    resolver = ConfiguredJiraRepositoryResolver(root_config)
+    resolver = JiraRepositoryResolver(root_config)
     jira = JiraClient("https://jira.invalid", "integration-jira-token")
     store = RunStore(tmp_path / "runs.db")
     registry = RunRegistry()

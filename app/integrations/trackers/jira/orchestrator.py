@@ -25,7 +25,6 @@ from app.integrations.trackers.jira.agent_planning import jira_agent_planner
 from app.integrations.trackers.jira.client import JiraClient
 from app.integrations.trackers.jira.lifecycle import JiraTrackerLifecycle
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
     JiraRepositoryResolver,
 )
 from app.integrations.trackers.jira.retention import (
@@ -118,7 +117,7 @@ class _ServerCancellation:
 
 def run(
     issue_key: str,
-    git: GitWorkspace | ConfiguredJiraRepositoryResolver | JiraRepositoryResolver,
+    git: GitWorkspace | JiraRepositoryResolver,
     test_command: list[str] | None = None,
     registry: RunRegistry | None = None,
     *,
@@ -130,6 +129,7 @@ def run(
     followup_finding: Mapping[str, Any] | None = None,
     followup_id: int | None = None,
     followup_parent: Mapping[str, Any] | None = None,
+    repository_name: str | None = None,
     agent_runner: AgentRunner | None = None,
 ) -> bool:
     connection_id = jira_client.connection_id
@@ -162,8 +162,12 @@ def run(
         selected_tests: list[str] | None
         branch_name: str | None = None
         branch_is_explicit = False
-        if isinstance(git, (ConfiguredJiraRepositoryResolver, JiraRepositoryResolver)):
+        if isinstance(git, JiraRepositoryResolver):
             repository = git.for_issue(key, issue.components)
+            if repository_name is not None and repository.name != repository_name:
+                raise ValueError(
+                    "The requested repository does not match the Jira project/component binding"
+                )
             selected_git = repository.git
             selected_tests = repository.test_command
             repository_name = repository.name
@@ -595,7 +599,7 @@ def execute_issue(
 
 async def process_ready_issue(
     issue_key: str,
-    git: GitWorkspace | ConfiguredJiraRepositoryResolver | JiraRepositoryResolver,
+    git: GitWorkspace | JiraRepositoryResolver,
     test_command: list[str] | None = None,
     ready_label: str = DEFAULT_READY_LABEL,
     registry: RunRegistry | None = None,

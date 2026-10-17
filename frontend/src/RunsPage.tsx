@@ -1,0 +1,384 @@
+import { useEffect, useMemo, useState } from "react";
+import { ArrowUpRight, LoaderCircle, RefreshCw } from "lucide-react";
+
+type Run = Record<string, any>;
+type Workspace = Record<string, any>;
+type RunSnapshot = { current: Run[]; recent: Run[] };
+type Lane = "queued" | "running" | "completed" | "failed" | "attention";
+
+const activities = {
+  all: "Todas las fuentes de trabajo",
+  prs: "Revisiones de PR · GitHub y Bitbucket",
+  tickets: "Implementaciones de tickets · Jira y Linear",
+  audits: "Análisis y correcciones manuales de repositorios",
+} as const;
+type Activity = keyof typeof activities;
+const statusAppearance: Record<string, string> = {
+  QUEUED: "queued", PENDING: "queued", WAITING: "queued", RUNNING: "running",
+  SUCCESS: "success", RED_CONFIRMED: "success", GREEN_CONFIRMED: "success", FIX_VERIFIED: "success",
+  REVIEW_APPROVED: "success", COMMIT_SUCCESS: "success", PUSH_SUCCESS: "success", BUG_COMPLETED: "success",
+  PROTECTED_TEST_MODIFIED: "failed", FIX_FAILED: "failed", REGRESSION_FAILED: "failed",
+  REVIEWER_MODIFIED_FILES: "failed", NEEDS_CHANGES: "failed", REVIEW_FAILED: "failed", FAILED: "failed",
+  NEEDS_EVIDENCE: "needs-evidence", CANCELLED: "cancelled", INTERRUPTED: "cancelled",
+};
+const lanes: { id: Lane; title: string; description: string }[] = [
+  { id: "queued", title: "En espera", description: "Preparadas para empezar" },
+  { id: "running", title: "En ejecución", description: "Agentes trabajando ahora" },
+  { id: "completed", title: "Completadas", description: "Ejecuciones finalizadas con éxito" },
+  { id: "failed", title: "Fallidas", description: "Ejecuciones con errores" },
+  { id: "attention", title: "Requieren atención", description: "Pausadas, canceladas o sin evidencias" },
+];
+
+function dateLabel(value?: string) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("es-ES", {
+    day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+}
+
+function elapsed(run: Run) {
+  if (!run.started_at) return "—";
+  const start = new Date(run.started_at).getTime();
+  const end = run.finished_at ? new Date(run.finished_at).getTime() : Date.now();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "—";
+  const seconds = Math.floor((end - start) / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return [hours && `${hours}h`, (hours || minutes) && `${minutes}m`, `${seconds % 60}s`].filter(Boolean).join(" ");
+}
+
+function safeSummary(value?: string) {
+  if (!value) return "—";
+  return String(value).split(/\r?\n/, 1)[0]
+    .replace(/(Bearer\s+|(?:token|password|secret|api[_-]?key)\s*[:=]\s*)\S+/gi, "$1[oculto]")
+    .slice(0, 240);
+}
+
+function requestUrl(run: Run, view: string, activity: Activity, repository: string) {
+  const query = new URLSearchParams();
+  if (run.execution_id) query.set("execution_id", run.execution_id);
+  else query.set("issue", run.external_id || run.issue_key);
+  if (run.source) query.set("source", run.source);
+  if (run.connection_id) query.set("connection_id", run.connection_id);
+  if (activity !== "all") query.set("activity", activity);
+  if (repository) query.set("repository", repository);
+  if (view !== "individual") query.set("view", view);
+  return `/runs?${query}`;
+}
+
+function matchesActivity(run: Run, activity: Activity) {
+  if (activity === "all") return true;
+  if (activity === "audits") return run.source === "repository_action";
+  return activity === "prs" ? ["github_pr", "bitbucket_pr"].includes(run.source)
+    : ["jira", "linear"].includes(run.source);
+}
+
+function runRepository(run: Run) { return run.repository_key || run.repository || ""; }
+function overallStatus(run: Run) {
+  if (run.board_status) return run.board_status;
+  const status = run.execution_status;
+  return status && !["QUEUED", "RUNNING"].includes(status) ? status : run.status || run.workflow_status || status;
+}
+
+function groupExecutions(runs: RunSnapshot) {
+  const groups = new Map<string, { run: Run; active: boolean }[]>();
+  const seen = new Set<string>();
+  for (const [run, active] of [...runs.current.map(run => [run, true] as const), ...runs.recent.map(run => [run, false] as const)]) {
+    const key = run.execution_id || run.workflow_run_id || run.issue_key;
+    if (key && seen.has(String(key))) continue;
+    if (key) seen.add(String(key));
+    const identity = [run.source || "default", run.connection_id || "default", runRepository(run), run.external_id || run.issue_key || key].join("\u0000");
+    groups.set(identity, [...(groups.get(identity) || []), { run, active }]);
+  }
+  return [...groups.values()].map(entries => {
+    entries.sort((left, right) => (Date.parse(right.run.started_at || "") || 0) - (Date.parse(left.run.started_at || "") || 0));
+    const active = entries.filter(entry => entry.active);
+    const run = (active[0] || entries[0]).run;
+    const status = overallStatus(run);
+    const blocked = statusAppearance[status] === "failed" || ["NEEDS_EVIDENCE", "CANCELLED", "INTERRUPTED"].includes(status);
+    const boardStatus = active.length ? blocked ? status : run.execution_status === "QUEUED" ? "QUEUED" : "RUNNING" : status;
+    return { ...run, board_status: boardStatus, execution_history: entries.map(entry => entry.run), active_execution_count: active.length };
+  });
+}
+
+function laneFor(run: Run, active: boolean): Lane {
+  const status = overallStatus(run);
+  if (run.execution_status && !["QUEUED", "RUNNING"].includes(run.execution_status)) {
+    if (["NEEDS_EVIDENCE", "CANCELLED", "INTERRUPTED"].includes(status)) return "attention";
+    if (statusAppearance[status] === "failed") return "failed";
+    if (statusAppearance[status] === "success") return "completed";
+  }
+  const statuses = [status, run.workflow_status];
+  if (statuses.some(value => ["NEEDS_EVIDENCE", "CANCELLED", "INTERRUPTED"].includes(value))) return "attention";
+  if (statuses.some(value => statusAppearance[value] === "failed")) return "failed";
+  if (active || (!run.finished_at && statuses.includes("RUNNING"))) return [run.status, run.phase].some(value => statusAppearance[value] === "queued") ? "queued" : "running";
+  if (status === "SUCCESS" || run.workflow_status === "SUCCESS" || statusAppearance[status] === "success") return "completed";
+  return "attention";
+}
+
+function Badge({ status }: { status?: string }) {
+  return <span className={`badge ${statusAppearance[status || ""] || ""}`}>{status || "—"}</span>;
+}
+
+function agentLabel(run: Run) {
+  const agents = (run.steps || []).filter((step: Run) => step.type === "agent" && step.backend);
+  const agent = agents.find((step: Run) => step.status === "RUNNING") || agents.at(-1);
+  return run.current_agent || agent?.backend || "Sin agente asignado";
+}
+
+function RunCard({ run, view, activity, repository }: { run: Run; view: string; activity: Activity; repository: string }) {
+  const executions: Run[] = run.execution_history || [];
+  const workflows: Run[] = run.workflow_history || [];
+  if (executions.length > 1 || workflows.length) {
+    const count = executions.length > 1 ? executions.length : 1;
+    const workflowCount = executions.length > 1
+      ? executions.reduce((total, execution) => total + (execution.workflow_history || []).length, 0)
+      : workflows.length;
+    const history = executions.length > 1 ? executions : workflows;
+    return <details className="run run-group" key={run.execution_id || run.workflow_run_id}>
+      <summary className="run-group-summary">
+        <div><strong>{run.workflow_name || "Ejecución"}</strong><span className="meta">
+          {[agentLabel(run), run.external_id || run.issue_key, run.fix_request_id == null ? null : `Comentario #${run.fix_request_id}`,
+            executions.length > 1 ? `${count} ${count === 1 ? "ejecución" : "ejecuciones"}` : null,
+            workflowCount ? `${workflowCount} ${workflowCount === 1 ? "workflow" : "workflows"}` : null,
+            run.active_execution_count ? `${run.active_execution_count} en curso` : null, dateLabel(run.started_at), elapsed(run)].filter(Boolean).join(" · ")}
+        </span></div><Badge status={overallStatus(run)} />
+      </summary>
+      {executions.length > 1 ? <ol className="run-group-executions">{history.map((execution, index) => <li key={execution.execution_id || execution.workflow_run_id || index}>
+        <a href={requestUrl(execution, view, activity, repository)}>{[execution.workflow_name || "Ejecución", dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
+        <Badge status={overallStatus(execution)} />
+      </li>)}</ol> : <ol className="run-group-history">{workflows.map((workflow, index) => <li key={workflow.workflow_run_id || index}>
+        <div className="run-group-workflow"><a href={requestUrl(run, view, activity, repository)}>{[workflow.workflow_name, dateLabel(workflow.started_at), elapsed(workflow)].filter(Boolean).join(" · ")}</a><Badge status={workflow.status} /></div>
+        {workflow.steps?.length ? <ol className="run-group-steps">{workflow.steps.map((step: Run) => <li key={step.id}>{[`${step.id} (${step.type})`, step.backend, step.status, step.exit_code == null ? null : `exit ${step.exit_code}`].filter(Boolean).join(" · ")}</li>)}</ol> : null}
+      </li>)}</ol>}
+    </details>;
+  }
+
+  const status = overallStatus(run);
+  const cardStatus = status === "RUNNING" && statusAppearance[run.phase] === "queued" ? run.phase : status;
+  return <a className="run" href={requestUrl(run, view, activity, repository)}>
+    <span><strong>{run.display_name || run.external_id || run.issue_key}</strong>
+      <span className="meta">{(run.workflow_name || "Sin workflow").replaceAll("_", " ")}</span>
+      <span className="card-agent">{agentLabel(run)}</span>
+      <span className="card-phase">{run.current_step || run.gate_status || run.phase || run.workflow_status || "—"}</span>
+      <span className="meta card-context">{[run.source || "default", run.connection_id, run.repository, elapsed(run)].filter(Boolean).join(" · ")}</span>
+    </span><Badge status={cardStatus} />
+  </a>;
+}
+
+function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  return fetch(url, init).then(async response => {
+    const payload = await response.json();
+    if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "No se pudo completar la operación.");
+    return payload as T;
+  });
+}
+
+function RunDetail({ run, activity, repository, onRefresh }: { run: Run; activity: Activity; repository: string; onRefresh: () => void }) {
+  const [message, setMessage] = useState("");
+  const [logsRequested, setLogsRequested] = useState(false);
+  const [logs, setLogs] = useState<Run[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const runId = run.execution_id || run.workflow_run_id;
+  const id = run.external_id || run.issue_key;
+  const detailQuery = new URLSearchParams();
+  if (activity !== "all") detailQuery.set("activity", activity);
+  if (repository) detailQuery.set("repository", repository);
+  if (run.source) detailQuery.set("source", run.source);
+  if (run.connection_id) detailQuery.set("connection_id", run.connection_id);
+  const backQuery = new URLSearchParams();
+  if (activity !== "all") backQuery.set("activity", activity);
+  if (repository) backQuery.set("repository", repository);
+  if (new URLSearchParams(location.search).get("view") === "grouped") backQuery.set("view", "grouped");
+
+  useEffect(() => { setLogs([]); setLogsRequested(false); }, [runId]);
+  useEffect(() => {
+    if (!logsRequested || !runId) return;
+    let cancelled = false;
+    const load = async () => {
+      setLogsLoading(true);
+      try {
+        const result = await jsonRequest<{ execution_id: string; steps: Run[] }>(`/api/executions/${encodeURIComponent(runId)}/logs`);
+        if (!cancelled && result.execution_id === runId) setLogs(result.steps || []);
+      } catch (error) { if (!cancelled) setMessage((error as Error).message || "No se pudieron cargar los logs."); }
+      finally { if (!cancelled) setLogsLoading(false); }
+    };
+    void load();
+    const timer = window.setInterval(load, ["QUEUED", "RUNNING"].includes(run.execution_status) ? 1500 : 15000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [logsRequested, runId, run.execution_status]);
+
+  async function workspaceAction(action: string, successMessage: string, discard = false) {
+    const query = new URLSearchParams({ source: run.source || "default", connection_id: run.connection_id || "default" });
+    if (discard) query.set("discard_changes", "true");
+    try {
+      await jsonRequest(`/api/workspaces/${encodeURIComponent(id)}/${action}?${query}`, { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest" } });
+      setMessage(successMessage);
+      onRefresh();
+    } catch (error) {
+      const detail = (error as Error & { detail?: any }).detail;
+      if (action === "delete" && !discard && detail?.code === "UNCOMMITTED_CHANGES") {
+        const files = Array.isArray(detail.changed_files) ? detail.changed_files : [];
+        const warning = ["Estos cambios locales se perderán:", "", ...(files.length ? files.map((path: string) => `• ${path}`) : ["(sin lista de archivos)"]), "", "Se eliminará todo el workspace, incluidos archivos ignorados. La rama Git se conservará.", "¿Descartar los cambios y continuar?"].join("\n");
+        if (window.confirm(warning)) return workspaceAction(action, successMessage, true);
+        setMessage("Borrado cancelado; se conservaron el workspace y sus cambios.");
+        return;
+      }
+      setMessage((error as Error).message || "No se pudo completar la acción.");
+    }
+  }
+
+  const fields: [string, any][] = [
+    ["Work Item", id], ["Execution", run.execution_status], ["Validation", run.validation_status], ["Publication", run.publication_status],
+    ["Runtime", run.runtime_backend], ["Runtime ID", run.runtime_id], ["Pull request", run.pull_request?.url], ["Base SHA", run.base_commit_sha],
+    ["Source", run.source || "default"], ["Workflow", run.workflow_name], ["Estado workflow", run.workflow_status], ["Gate de Bug", run.gate_status],
+    ["Paso actual", run.current_step], ["Fase", run.phase], ["Repositorio", run.repository], ["Rama base", run.base_branch], ["Rama", run.branch],
+    ["Workspace", run.workspace], ["Agente actual", run.current_agent], ["Inicio", dateLabel(run.started_at)], ["Fin", dateLabel(run.finished_at)],
+    ["Duración", elapsed(run)], ["Pruebas", run.tests_status], ["Commit", run.commit_sha], ["Push", run.push_status],
+  ];
+  const steps: Run[] = (run.workflows || []).flatMap((workflow: Run) => (workflow.steps || []).map((step: Run) => ({ ...step, workflow_name: workflow.workflow_name })));
+  if (!steps.length) steps.push(...(run.steps || []));
+  const retention = run.workspace_retention;
+  const activeAgent = (run.available_actions || []).includes("cancel");
+  const externalUrl = (() => { try { const url = new URL(run.external_url); return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : undefined; } catch { return undefined; } })();
+  const events = (run.events || []).filter((event: Run) => event.timestamp || event.created_at);
+
+  return <>
+    <a className="back" href={`/runs${backQuery.size ? `?${backQuery}` : ""}`}>← Volver a ejecuciones</a>
+    <div className="detail-head"><h2>{id || "Detalle"}</h2><Badge status={overallStatus(run)} />
+      {externalUrl && <a className="pr-link" href={externalUrl} target="_blank" rel="noopener noreferrer">{run.external_link_label || "Ver tarea"}</a>}
+      {activeAgent && <button className="cancel-button" type="button" disabled={run.cancellation_requested} onClick={async () => {
+        try { await jsonRequest(`/api/executions/${encodeURIComponent(runId)}/cancel`, { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest" } }); setMessage("Cancelación solicitada."); onRefresh(); }
+        catch (error) { setMessage((error as Error).message || "No se pudo solicitar la cancelación."); }
+      }}>{run.cancellation_requested ? "Cancelando…" : "Cancelar agente"}</button>}
+    </div>
+    {run.source === "repository_action" && <a className="pr-link" href={`/repositories?${new URLSearchParams({ repository: run.repository, job: id })}`}>Ver informe y acciones del repositorio ↗</a>}
+    <p className="muted detail-message" role="status" aria-live="polite">{message}</p>
+    <section className="panel">
+      <dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || "—"}</dd></div>)}</dl>
+      <div className="stages" aria-label="Pasos del workflow">{(steps.length ? steps.map(step => [
+        `${step.workflow_name ? `${step.workflow_name} · ` : ""}${step.id || step.step_id} (${step.type || step.step_type})`,
+        [step.status, step.backend, step.exit_code == null ? null : `exit ${step.exit_code}`, step.duration == null ? elapsed(step) : `${Math.floor(step.duration)}s`].filter(Boolean).join(" · "),
+      ]) : [["Agente", run.current_agent], ["Tests", run.tests_status]]).concat([["Commit", run.commit_sha ? "Registrado" : null], ["Push", run.push_status]]).map(([label, value], index) => <div className="stage" key={`${label}-${index}`}><span>{label}</span><strong>{value || "—"}</strong></div>)}</div>
+    </section>
+    {(run.error || run.error_detail) && <section className="panel error">{[run.error ? safeSummary(run.error) : null, run.error_detail].filter(Boolean).join("\n")}</section>}
+    {retention && <section className="panel">
+      <div className="section-heading"><h2>Workspace retenido</h2><span className="meta">{retention.pinned ? "Fijado; no se eliminará automáticamente" : retention.active ? "Hay una terminal abierta; la limpieza esperará" : `Se eliminará en ${Math.ceil(retention.seconds_remaining / 3600)} h`}</span></div>
+      <p className="muted">Último uso: {dateLabel(retention.last_used_at)}</p>
+      <div className="workspace-actions">{Object.entries(retention.sessions || {}).filter(([, session]: any) => session.available).map(([backend, session]: any) => <button key={backend} className="workspace-button primary" disabled={retention.active} onClick={() => workspaceAction(`sessions/${encodeURIComponent(backend)}/open`, `Terminal de ${session.display_name || backend} abierta.`)}>{session.active ? `${session.display_name || backend} abierto` : `Continuar con ${session.display_name || backend}`}</button>)}
+        <button className="workspace-button" onClick={() => workspaceAction(retention.pinned ? "unpin" : "pin", retention.pinned ? "Workspace liberado; vuelve a contar el plazo de retención." : "Workspace fijado; no se eliminará automáticamente.")}>{retention.pinned ? "Liberar workspace" : "Mantener workspace"}</button>
+        <button className="workspace-button danger" disabled={retention.active} onClick={() => { if (window.confirm("¿Eliminar todo el workspace retenido? La rama Git se conservará. Si hay cambios locales, se mostrará la lista para confirmar su descarte.")) void workspaceAction("delete", "Workspace eliminado."); }}>Eliminar ahora</button>
+      </div>
+    </section>}
+    {!!run.changed_files?.length && <section className="panel"><h2>Archivos modificados</h2><ul className="files">{run.changed_files.map((path: string) => <li key={path}>{path}</li>)}</ul></section>}
+    {!!events.length && <section className="panel"><h2>Actividad del workflow</h2><ol className="timeline">{events.map((event: Run, index: number) => <li key={`${event.timestamp || event.created_at}-${index}`}><time>{dateLabel(event.timestamp || event.created_at)}</time><span>{safeSummary(event.message)}</span></li>)}</ol></section>}
+    {runId && <section className="panel"><div className="section-heading"><h2>Logs de ejecución</h2><button className="logs-button" type="button" disabled={logsLoading} onClick={() => setLogsRequested(true)}>{logsLoading ? "Cargando…" : logsRequested ? "Actualizar logs" : "Mostrar logs"}</button></div>
+      <p className="muted">Muestra la ejecución completa y se actualiza automáticamente mientras sigue activa.</p>
+      {logsRequested && <div className="logs-list">{logs.length ? logs.map((step, index) => <details className="log-step" key={`${step.workflow_run_id || ""}:${step.step_id}:${step.attempt}`} open={step.status === "RUNNING"}><summary>{[step.workflow_name, `${step.step_id} (${step.step_type})`, step.backend, step.role, `intento ${step.attempt}`, step.status, step.exit_code == null ? null : `exit ${step.exit_code}`].filter(Boolean).join(" · ")}</summary>
+        <div className="log-stream"><h3>Salida</h3><pre className="log-output">{step.stdout || "(sin salida capturada)"}</pre></div><div className="log-stream"><h3>Logs del proceso</h3><pre className="log-output">{step.stderr || "(sin salida capturada)"}</pre></div></details>) : <p className="muted">Todavía no hay pasos con logs guardados.</p>}</div>}
+    </section>}
+  </>;
+}
+
+function RunsPage() {
+  const params = new URLSearchParams(window.location.search);
+  const executionId = params.get("execution_id");
+  const issue = params.get("issue");
+  const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, params.get("activity") || "") ? params.get("activity") as Activity : "all");
+  const [repository, setRepository] = useState(params.get("repository") || "");
+  const [view, setView] = useState(params.get("view") === "grouped" ? "grouped" : "individual");
+  const [snapshot, setSnapshot] = useState<RunSnapshot>({ current: [], recent: [] });
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [health, setHealth] = useState("Conectando…");
+  const [detail, setDetail] = useState<Run | null>(null);
+  const [detailMessage, setDetailMessage] = useState("Cargando…");
+  const [updated, setUpdated] = useState("—");
+  const [refreshVersion, setRefreshVersion] = useState(0);
+
+  function updateUrl(nextActivity = activity, nextRepository = repository, nextView = view) {
+    const url = new URL(window.location.href);
+    for (const [key, value] of [["activity", nextActivity === "all" ? "" : nextActivity], ["repository", nextRepository], ["view", nextView === "individual" ? "" : nextView]]) {
+      if (value) url.searchParams.set(key, value); else url.searchParams.delete(key);
+    }
+    window.history.replaceState(null, "", url);
+  }
+
+  const filtered = useMemo(() => ({
+    current: snapshot.current.filter(run => matchesActivity(run, activity) && (!repository || runRepository(run) === repository)),
+    recent: snapshot.recent.filter(run => matchesActivity(run, activity) && (!repository || runRepository(run) === repository)),
+  }), [snapshot, activity, repository]);
+  const grouped = useMemo(() => view === "grouped" ? groupExecutions(filtered) : null, [filtered, view]);
+  const boardRuns = grouped ? { current: grouped.filter(run => run.active_execution_count), recent: grouped.filter(run => !run.active_execution_count) } : filtered;
+  const laneEntries = useMemo(() => {
+    const output: Record<Lane, Run[]> = { queued: [], running: [], completed: [], failed: [], attention: [] };
+    for (const run of boardRuns.current) output[laneFor(run, true)].push(run);
+    for (const run of boardRuns.recent) output[laneFor(run, false)].push(run);
+    return output;
+  }, [boardRuns]);
+  const repositoryNames = [...new Set([...snapshot.current, ...snapshot.recent].map(runRepository).filter(Boolean))].sort() as string[];
+  if (repository && !repositoryNames.includes(repository)) repositoryNames.push(repository);
+  const detailBackRefresh = () => setRefreshVersion(version => version + 1);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer = 0;
+    const refresh = async () => {
+      try {
+        const [healthResult, runResult, workspaceResult] = await Promise.all([
+          jsonRequest<{ status: string }>("/api/health"), jsonRequest<RunSnapshot>("/api/runs"), jsonRequest<Workspace[]>("/api/workspaces"),
+        ]);
+        let detailResult: Run | null = null;
+        if (executionId) detailResult = await jsonRequest<Run>(`/api/executions/${encodeURIComponent(executionId)}`);
+        else if (issue) {
+          const query = new URLSearchParams();
+          if (params.get("source")) query.set("source", params.get("source")!);
+          if (params.get("connection_id")) query.set("connection_id", params.get("connection_id")!);
+          if (params.get("run_id")) query.set("run_id", params.get("run_id")!);
+          detailResult = await jsonRequest<Run>(`/api/runs/${encodeURIComponent(issue)}?${query}`);
+        }
+        if (stopped) return;
+        setHealth(healthResult.status === "ok" ? "Servicio activo" : "Servicio detenido");
+        setSnapshot(runResult);
+        setWorkspaces(workspaceResult);
+        setUpdated(new Date().toLocaleTimeString("es-ES"));
+        if (executionId || issue) { setDetail(detailResult); setDetailMessage(""); }
+      } catch {
+        if (!stopped) { setHealth("Sin conexión"); if (executionId || issue) setDetailMessage("No se puede actualizar el detalle."); }
+      } finally { if (!stopped) timer = window.setTimeout(refresh, 1500); }
+    };
+    void refresh();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [executionId, issue, refreshVersion]);
+
+  if (executionId || issue) return <main className="shell run-detail-page">
+    <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIÓN</span><h1>Detalle de ejecución<span className="heading-accent">.</span></h1><p className="muted">Consulta los pasos, resultados y evidencias de esta tarea.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
+    {detail ? <RunDetail run={detail} activity={activity} repository={repository} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
+  </main>;
+
+  const currentCount = filtered.current.length;
+  const recentCount = filtered.recent.length;
+  const workspacesFiltered = workspaces.filter(workspace => matchesActivity(workspace, activity) && (!repository || runRepository(workspace) === repository));
+  const boardCount = grouped ? grouped.length : currentCount + recentCount;
+  const laneRunItems = (lane: Lane) => laneEntries[lane].length ? laneEntries[lane].map((run, index) => <RunCard key={run.execution_id || run.workflow_run_id || `${run.issue_key}-${index}`} run={run} view={view} activity={activity} repository={repository} />) : <p className="empty">Sin ejecuciones en este estado</p>;
+
+  return <main className="shell">
+    <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIONES</span><h1>Tu código, en movimiento<span className="heading-accent">.</span></h1><p className="muted">Sigue cada tarea. Entiende cada paso. Controla el resultado.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
+    <div className="activity-toolbar">
+      <div className="activity-filter" role="group" aria-label="Filtrar por tipo de trabajo">{Object.entries(activities).map(([key, title]) => {
+        const count = snapshot.current.concat(snapshot.recent).filter(run => matchesActivity(run, key as Activity) && (!repository || runRepository(run) === repository)).length;
+        return <button key={key} type="button" aria-pressed={activity === key} onClick={() => { setActivity(key as Activity); updateUrl(key as Activity); }}>{title.split(" · ")[0]} <span>{count}</span></button>;
+      })}</div>
+      <label className="repository-board-filter">Repositorio <select value={repository} onChange={event => { setRepository(event.target.value); updateUrl(activity, event.target.value); }}><option value="">Todos los repositorios</option>{repositoryNames.map(name => <option value={name} key={name}>{name}</option>)}</select></label>
+      <div className="board-view-toggle" role="group" aria-label="Agrupar ejecuciones"><button type="button" aria-pressed={view === "individual"} onClick={() => { setView("individual"); updateUrl(activity, repository, "individual"); }}>Individual</button><button type="button" aria-pressed={view === "grouped"} onClick={() => { setView("grouped"); updateUrl(activity, repository, "grouped"); }}>Por ticket o PR</button></div>
+      <p className="meta">{activities[activity]}</p>
+    </div>
+    <div className="overview"><div className="stat"><span className="stat-index">01 / ACTIVIDAD</span><strong>{currentCount}</strong><span>En curso</span></div><div className="stat"><span className="stat-index">02 / HISTORIAL</span><strong>{recentCount}</strong><span>Recientes</span></div><div className="stat"><span className="stat-index">03 / SINCRONIZACIÓN</span><strong>{updated}</strong><span>Última actualización</span></div></div>
+    <section aria-labelledby="board-title"><div className="section-heading board-heading"><div><h2 id="board-title">Tablero de agentes</h2><p className="meta">El estado de cada ejecución, de un vistazo.</p></div><span className="meta" role="status">{boardCount}{view === "grouped" ? (boardCount === 1 ? " elemento agrupado" : " elementos agrupados") : (boardCount === 1 ? " ejecución" : " ejecuciones")} · Historial reciente: hasta 20</span></div>
+      <div className="kanban-board" tabIndex={0} role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">{lanes.map(lane => <section className="kanban-column" data-lane={lane.id} key={lane.id}><div className="kanban-heading"><h3><span className="lane-dot" />{lane.title}</h3><span className="lane-count">{laneEntries[lane.id].length}</span></div><p className="kanban-description">{lane.description}</p><div className="runs">{laneRunItems(lane.id)}</div></section>)}</div>
+    </section>
+    {!!workspacesFiltered.length && <section aria-labelledby="retained-title"><div className="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span className="meta">Sesiones que puedes reanudar</span></div><div className="runs">{workspacesFiltered.map(workspace => <a className="run" key={`${workspace.source}-${workspace.connection_id}-${workspace.external_id}`} href={requestUrl(workspace, view, activity, repository)}><span><strong>{workspace.external_id || workspace.issue_key}</strong><span className="meta">{[workspace.repository, workspace.branch, workspace.pinned ? "Fijado" : `Caduca en ${Math.ceil(workspace.seconds_remaining / 3600)} h`].join(" · ")}</span></span><Badge status={workspace.pinned ? "PINNED" : workspace.outcome?.toUpperCase()} /></a>)}</div></section>}
+  </main>;
+}
+
+export { RunsPage };

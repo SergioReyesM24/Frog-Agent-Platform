@@ -15,7 +15,6 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
 
 from app.agents.codex_cli import CodexCliSettings
 from app.configuration import load_configuration
@@ -25,7 +24,7 @@ from app.integrations.forges.repository_discovery import (
 )
 from app.repositories.git.auth import GitCredentials, git_auth_environment
 from app.runtime.redaction import redact_output, redactions
-from app.web.presentation import platform_page
+from app.web.presentation import frontend_page
 
 _CLI_COMMANDS = {
     "codex_cli": ("codex", ("login", "status")),
@@ -40,18 +39,9 @@ _DEFAULT_GITHUB_API_URL = "https://api.github.com"
 
 def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter:
     router = APIRouter()
-    static_dir = Path(__file__).with_name("static")
-    if static_dir.is_dir():
-        router.mount(
-            "/assets", StaticFiles(directory=static_dir / "assets"), name="setup-assets"
-        )
-
     @router.get("/setup", response_class=HTMLResponse)
     def setup_page() -> HTMLResponse:
-        index = static_dir / "index.html"
-        if not index.is_file():
-            raise HTTPException(status_code=503, detail="Setup frontend is not built")
-        return platform_page(index, section="setup")
+        return frontend_page(section="setup")
 
     @router.get("/api/setup/options")
     def setup_options() -> dict[str, Any]:

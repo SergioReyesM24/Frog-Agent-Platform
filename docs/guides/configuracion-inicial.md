@@ -17,6 +17,22 @@ Abre `http://127.0.0.1:8000` si el navegador no se abre automáticamente. El asi
 3. Probar las credenciales contra la URL elegida. Las URLs pueden apuntar a instalaciones privadas, incluidos context paths de Bitbucket Data Center.
 4. Definir filtro JQL o team/proyecto y etiqueta de activación en Linear; elegir owner/repo para GitHub; y configurar intervalos y repositorio Git.
 
+Cada proyecto Jira que procese tareas debe tener una entrada en `jira_projects` que apunte a una clave de `repositories`. Puede enlazar todo el proyecto a un repo o mapear componentes:
+
+```json
+{
+  "jira_projects": {
+    "ENG": {
+      "component_repositories": {
+        "Backend API": "backend"
+      }
+    }
+  }
+}
+```
+
+El valor `backend` es la clave neutral definida bajo `repositories`; puede usar cualquier remoto Git configurado. Las instalaciones antiguas que identificaban un repo por el componente Jira y consultaban Bitbucket deben añadir estos bindings antes de procesar tareas. Ya no se infiere el repositorio ni se buscan ramas en Bitbucket.
+
 Las credenciales se guardan en `.env` junto al `config.json` elegido. El fichero está ignorado por Git. `config.json` contiene solo nombres de variables de entorno, configuración funcional y URLs, nunca tokens. La clave de Azure se guarda como `AZURE_OPENAI_API_KEY`.
 
 La URL de la API del tablero/forge y la URL Git del repositorio son campos distintos. Por ejemplo, un Bitbucket corporativo puede usar `https://git.empresa.example/bitbucket`, mientras el repositorio de trabajo puede clonarse desde GitHub Enterprise. En repositorios HTTPS privados, se puede proporcionar usuario y token Git; también se aceptan URLs SSH cuando la clave ya está configurada en el sistema.

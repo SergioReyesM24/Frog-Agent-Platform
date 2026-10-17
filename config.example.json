@@ -73,6 +73,11 @@
     "ready_label": "agent-ready",
     "poll_interval_seconds": 30
   },
+  // Enlaza cada proyecto Jira con una clave de repositories. También puede
+  // usarse component_repositories para elegir un repositorio por componente.
+  // "jira_projects": {
+  //   "PROJECT": {"repository": "mi-repositorio"}
+  // },
   "bitbucket": {
     // Si se omite, se usa BITBUCKET_URL del entorno o del .env local.
     "base_url": "https://bitbucket.example.com",

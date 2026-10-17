@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
+    JiraRepositoryResolver,
 )
 from app.web.server import create_app
 
@@ -111,7 +111,7 @@ class SetupApiTest(unittest.TestCase):
                 "REPOSITORY_GIT_TOKEN": "git-secret-value",
             },
         ):
-            repository = ConfiguredJiraRepositoryResolver(saved_config).for_issue(
+            repository = JiraRepositoryResolver(saved_config).for_issue(
                 "APP-123"
             )
         self.assertEqual(

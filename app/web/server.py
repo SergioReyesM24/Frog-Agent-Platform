@@ -23,7 +23,7 @@ from app.web.contracts import (
     WorkerStatus,
     WorkspaceActions,
 )
-from app.web.presentation import platform_page
+from app.web.presentation import frontend_page
 
 
 def _registry_run(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -334,6 +334,9 @@ def create_app(
         StaticFiles(directory=Path(__file__).with_name("ui")),
         name="platform-assets",
     )
+    frontend_assets = Path(__file__).with_name("static") / "assets"
+    if frontend_assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=frontend_assets), name="frontend-assets")
     if setup_path is not None:
         from app.web.setup import create_setup_router
 
@@ -409,18 +412,12 @@ def create_app(
             and (setup_mode or not setup_path.exists())
             and "issue" not in request.query_params
         ):
-            setup_index = Path(__file__).with_name("static") / "index.html"
-            if setup_index.is_file():
-                return platform_page(setup_index, section="setup")
+            return frontend_page(setup_available=True, section="setup")
         return run_monitor()
 
     @app.get("/runs", response_class=HTMLResponse)
     def run_monitor() -> HTMLResponse:
-        return platform_page(
-            Path(__file__).with_name("dashboard.html"),
-            section="runs",
-            setup_available=setup_path is not None,
-        )
+        return frontend_page(setup_available=setup_path is not None, section="runs")
 
     @app.get("/api/health")
     @app.get("/health")

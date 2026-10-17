@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
+    JiraRepositoryResolver,
 )
 from app.repositories.catalog import default_python_test_command
 from app.repositories.git.workspace import GitWorkspace
@@ -46,7 +46,7 @@ class RepositoryResolverTest(unittest.TestCase):
 
     def test_resolves_projects_without_running_git(self):
         with patch("subprocess.run", side_effect=AssertionError("Git was invoked")):
-            resolver = ConfiguredJiraRepositoryResolver(self.config)
+            resolver = JiraRepositoryResolver(self.config)
             backend = resolver.for_issue("IAGAVSEG-723")
             frontend = resolver.for_issue("WEB-5")
 
@@ -67,7 +67,7 @@ class RepositoryResolverTest(unittest.TestCase):
         del self.config["test_command"]
         path = self.root / "config.json"
         path.write_text(json.dumps(self.config), encoding="utf-8")
-        resolver = ConfiguredJiraRepositoryResolver(path)
+        resolver = JiraRepositoryResolver(path)
         self.assertEqual(
             resolver.for_issue("IAGAVSEG-1").test_command,
             default_python_test_command(),
@@ -75,7 +75,7 @@ class RepositoryResolverTest(unittest.TestCase):
         self.assertEqual(resolver.for_issue("WEB-1").test_command, ["npm", "test"])
 
     def test_rejects_unknown_project_and_invalid_issue_key(self):
-        resolver = ConfiguredJiraRepositoryResolver(self.config)
+        resolver = JiraRepositoryResolver(self.config)
         with self.assertRaisesRegex(
             ValueError, "No repository configured for Jira project: OTHER"
         ):
@@ -84,7 +84,7 @@ class RepositoryResolverTest(unittest.TestCase):
             resolver.for_issue("../IAGAVSEG-1")
 
     def test_routes_by_exactly_one_jira_component(self):
-        resolver = ConfiguredJiraRepositoryResolver(self.config)
+        resolver = JiraRepositoryResolver(self.config)
 
         backend = resolver.for_issue("DYNAMIC-1", ("Backend API",))
         frontend = resolver.for_issue("DYNAMIC-2", ("Web UI",))
@@ -94,7 +94,7 @@ class RepositoryResolverTest(unittest.TestCase):
         self.assertEqual(frontend.test_command, ["npm", "test"])
 
     def test_component_route_requires_one_known_component(self):
-        resolver = ConfiguredJiraRepositoryResolver(self.config)
+        resolver = JiraRepositoryResolver(self.config)
         for components, expected_message in (
             ((), "exactly one component"),
             (("Backend API", "Web UI"), "exactly one component"),
@@ -113,19 +113,19 @@ class RepositoryResolverTest(unittest.TestCase):
         with self.assertRaisesRegex(
             ValueError, "maps component Backend API to unknown repository: missing"
         ):
-            ConfiguredJiraRepositoryResolver(self.config)
+            JiraRepositoryResolver(self.config)
 
     def test_project_cannot_mix_static_and_component_routing(self):
         self.config["jira_projects"]["DYNAMIC"]["repository"] = "backend"
         with self.assertRaisesRegex(ValueError, "cannot define both repository"):
-            ConfiguredJiraRepositoryResolver(self.config)
+            JiraRepositoryResolver(self.config)
 
     def test_rejects_missing_mapped_repository(self):
         self.config["jira_projects"]["IAGAVSEG"]["repository"] = "missing"
         with self.assertRaisesRegex(
             ValueError, "IAGAVSEG refers to unknown repository: missing"
         ):
-            ConfiguredJiraRepositoryResolver(self.config)
+            JiraRepositoryResolver(self.config)
 
     def test_rejects_invalid_configuration(self):
         invalid_settings = (
@@ -139,14 +139,14 @@ class RepositoryResolverTest(unittest.TestCase):
             with self.subTest(field=field):
                 config = {**self.config, field: value}
                 with self.assertRaisesRegex(error_type, error):
-                    ConfiguredJiraRepositoryResolver(config)
+                    JiraRepositoryResolver(config)
 
         with self.assertRaisesRegex(TypeError, "Configuration must be a JSON object"):
-            ConfiguredJiraRepositoryResolver([])
+            JiraRepositoryResolver([])
         with self.assertRaisesRegex(
             TypeError, "repositories.backend must be an object"
         ):
-            ConfiguredJiraRepositoryResolver(
+            JiraRepositoryResolver(
                 {
                     **self.config,
                     "repositories": {**self.config["repositories"], "backend": []},
@@ -171,22 +171,22 @@ class RepositoryResolverTest(unittest.TestCase):
                 with self.assertRaisesRegex(
                     ValueError, f"repositories.backend.{field}"
                 ):
-                    ConfiguredJiraRepositoryResolver(config)
+                    JiraRepositoryResolver(config)
 
         self.config["jira_projects"]["IAGAVSEG"] = {"repository": ""}
         with self.assertRaisesRegex(ValueError, "jira_projects.IAGAVSEG.repository"):
-            ConfiguredJiraRepositoryResolver(self.config)
+            JiraRepositoryResolver(self.config)
 
     def test_rejects_conflicting_url_aliases_and_malformed_json(self):
         self.config["repositories"]["backend"]["remote_url"] = (
             "git@example.com:other.git"
         )
         with self.assertRaisesRegex(ValueError, "url and remote_url must match"):
-            ConfiguredJiraRepositoryResolver(self.config)
+            JiraRepositoryResolver(self.config)
         path = self.root / "config.json"
         path.write_text("{broken", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Expecting property name"):
-            ConfiguredJiraRepositoryResolver(path)
+            JiraRepositoryResolver(path)
 
 
 if __name__ == "__main__":

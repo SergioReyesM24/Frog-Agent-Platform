@@ -15,15 +15,12 @@ from app.agents.backend import FakeAgentBackend
 from app.domain import AgentResult, RunIdentity, WorkItem, WorkKind
 from app.evidence.elastic import ElasticEvidenceProvider
 from app.evidence.models import EvidenceBundle, EvidenceStatus, LogRecord
-from app.integrations.forges.bitbucket.client import BitbucketCredentials
 from app.integrations.trackers.jira.client import JiraClient, JiraIssue
 from app.integrations.trackers.jira.orchestrator import process_ready_issue, run
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
     JiraRepositoryResolver,
 )
 from app.repositories.catalog import (
-    Repository,
     default_python_test_command,
 )
 from app.repositories.git.workspace import GitError, GitWorkspace
@@ -76,7 +73,7 @@ class OrchestratorTest(unittest.TestCase):
             "-c",
             "from example import VALUE; assert VALUE == 2",
         ]
-        self.resolver = ConfiguredJiraRepositoryResolver(
+        self.resolver = JiraRepositoryResolver(
             {
                 "workspace_root": str(self.workspace_root),
                 "repositories": {
@@ -1589,7 +1586,7 @@ class OrchestratorTest(unittest.TestCase):
         git(self.seed, "push", "origin", "workflow-base")
         git(self.seed, "checkout", "main")
 
-        resolver = ConfiguredJiraRepositoryResolver(
+        resolver = JiraRepositoryResolver(
             {
                 "workspace_root": str(self.workspace_root),
                 "repositories": {
@@ -1788,47 +1785,6 @@ class OrchestratorTest(unittest.TestCase):
                 "DYNAMIC-3", source="jira", connection_id=JIRA.connection_id
             )["repository"],
             "frontend",
-        )
-
-    def test_dynamic_resolver_branch_is_used_for_worktree_commit_and_push(self):
-        branch = "feature/DYNAMIC-4-monitor"
-        git(self.seed, "checkout", "-b", branch)
-        git(self.seed, "push", "origin", branch)
-        configured = self.resolver.for_issue("DYNAMIC-4", ("Web UI",))
-        dynamic_resolver = JiraRepositoryResolver(
-            {"workspace_root": str(self.workspace_root)},
-            Mock(),
-            BitbucketCredentials("agent", "token"),
-        )
-
-        with patch.object(
-            dynamic_resolver,
-            "for_issue",
-            return_value=Repository(
-                configured.name,
-                configured.git,
-                configured.test_command,
-                branch,
-                branch_is_explicit=True,
-            ),
-        ):
-            result, comment = self.run_issue(
-                "DYNAMIC-4",
-                components=("Web UI",),
-                resolver=dynamic_resolver,
-                item_type="Task",
-            )
-
-        self.assertTrue(result)
-        self.assertIn(f"Branch: {branch}", comment)
-        self.assertEqual(
-            self.registry.get(
-                "DYNAMIC-4", source="jira", connection_id=JIRA.connection_id
-            )["branch"],
-            branch,
-        )
-        self.assertTrue(
-            git(self.remote, "show-ref", "--verify", f"refs/heads/{branch}")
         )
 
     def test_routes_jira_issue_type_to_configured_workflow(self):

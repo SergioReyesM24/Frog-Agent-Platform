@@ -1,37 +1,23 @@
-"""Shared document chrome for the monitor and configuration wizard."""
+"""HTML entry point for the shared React application."""
 
 from pathlib import Path
 from typing import Literal
 
 from fastapi.responses import HTMLResponse
 
-_WEB_ROOT = Path(__file__).parent
+_STATIC_ROOT = Path(__file__).with_name("static")
 
 
-def platform_page(
-    document: Path, *, section: Literal["runs", "setup", "repositories"], setup_available: bool = True
+def frontend_page(
+    *, setup_available: bool = True, section: Literal["runs", "setup", "repositories"] = "runs"
 ) -> HTMLResponse:
-    html = document.read_text(encoding="utf-8")
-    shell = (_WEB_ROOT / "shell.html").read_text(encoding="utf-8")
-    shell = shell.replace("{{runs_current}}", 'aria-current="page"' if section == "runs" else "")
-    shell = shell.replace("{{setup_current}}", 'aria-current="page"' if section == "setup" else "")
-    shell = shell.replace("{{repositories_current}}", 'aria-current="page"' if section == "repositories" else "")
-    shell = shell.replace(
-        "{{setup_link}}",
-        'href="/setup"' if setup_available else 'aria-disabled="true" title="Inicia la plataforma con una ruta de configuración"',
-    )
-    icon = '<link rel="icon" type="image/png" sizes="256x256" href="/ui-assets/frog-agent-mark.png">'
-    html = html.replace('<link rel="icon" href="data:,">', icon).replace(
-        '<link rel="icon" href="data:," />', icon
-    )
+    """Serve Vite's single entry for every page in the application."""
+    index = _STATIC_ROOT / "index.html"
+    if not index.is_file():
+        return HTMLResponse("Frontend is not built", status_code=503)
+    html = index.read_text(encoding="utf-8")
     html = html.replace(
-        "</head>", '<link rel="stylesheet" href="/ui-assets/platform.css"></head>'
+        '<div id="root">',
+        f'<div id="root" data-setup-available="{str(setup_available).lower()}" data-section="{section}">',
     )
-    html = html.replace("<head>", '<head><script src="/ui-assets/theme.js"></script>')
-    html = html.replace(
-        "<body>",
-        '<body class="platform-page">'
-        + shell
-        + '<div id="platform-content" class="platform-content" tabindex="-1">',
-    )
-    return HTMLResponse(html.replace("</body>", "</div></body>"))
+    return HTMLResponse(html)

@@ -40,7 +40,6 @@ from app.integrations.trackers.jira.orchestrator import (
     run,
 )
 from app.integrations.trackers.jira.repository_routing import (
-    ConfiguredJiraRepositoryResolver,
     JiraRepositoryResolver,
 )
 from app.integrations.trackers.jira.retention import (
@@ -120,21 +119,8 @@ def load_config(path: Path, name: str | None = None) -> tuple[GitWorkspace, list
 
 def load_jira_repository_resolver(
     config: dict,
-) -> JiraRepositoryResolver | ConfiguredJiraRepositoryResolver:
-    if "jira_projects" in config:
-        return ConfiguredJiraRepositoryResolver(config)
-    settings = config.get("bitbucket")
-    if settings is None:
-        raise ValueError(
-            "Configure bitbucket.base_url or BITBUCKET_URL to resolve Jira components"
-        )
-    base_url, _, _ = load_bitbucket_config(settings)
-    credentials = BitbucketCredentials.load(environment=os.environ.copy())
-    return JiraRepositoryResolver(
-        config,
-        BitbucketClient(base_url, credentials),
-        credentials,
-    )
+) -> JiraRepositoryResolver:
+    return JiraRepositoryResolver(config)
 
 
 def _require_agent_cli_availability(config: dict[str, Any]) -> None:
@@ -176,6 +162,14 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     from app.web.composition import create_composed_app as create_app
 
     config = load_configuration(config_path)
+    jira_resolver = None
+    if "jira" in config:
+        if repository_name is not None:
+            raise ValueError(
+                "--repository cannot override Jira project bindings in server mode; "
+                "configure jira_projects for each Jira project"
+            )
+        jira_resolver = load_jira_repository_resolver(config)
     server_port = _server_port(config)
     store = open_run_store(config, config_path.resolve().parent)
     jira_client = JiraClient.from_environment() if "jira" in config else None
@@ -373,11 +367,9 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
 
     if "jira" in config:
         assert jira_client is not None
-        git: GitWorkspace | ConfiguredJiraRepositoryResolver | JiraRepositoryResolver
-        if repository_name is None:
-            git, test_command = load_jira_repository_resolver(config), None
-        else:
-            git, test_command = load_config(config_path, repository_name)
+        assert jira_resolver is not None
+        git = jira_resolver
+        test_command = None
         interval, jql, ready_label = validate_poll_config(config)
         jira_poller = JiraPoller(
             interval,
@@ -588,6 +580,9 @@ def main() -> int:
             run_server(args.config, args.repository)
             return 0
         config = load_configuration(args.config)
+        jira_resolver = (
+            load_jira_repository_resolver(config) if args.source == "jira" else None
+        )
         store = open_run_store(config, args.config.resolve().parent)
         if args.source == "linear":
             from app.integrations.trackers.linear.composition import run_linear_issue
@@ -603,27 +598,18 @@ def main() -> int:
                                                  control_plane_url=f"http://host.docker.internal:{_server_port(config)}"),
             )
             return 0 if success else 1
+        assert jira_resolver is not None
         jira_client = JiraClient.from_environment()
-        if args.repository is None:
-            success = run(
-                args.issue_key,
-                load_jira_repository_resolver(config),
-                config_path=args.config,
-                store=store,
-                jira_client=jira_client,
-                agent_runner=create_agent_runner(config, args.config, input_store=store,
-                                                 control_plane_url=f"http://host.docker.internal:{_server_port(config)}"),
-            )
-        else:
-            success = run(
-                args.issue_key,
-                *load_config(args.config, args.repository),
-                config_path=args.config,
-                store=store,
-                jira_client=jira_client,
-                agent_runner=create_agent_runner(config, args.config, input_store=store,
-                                                 control_plane_url=f"http://host.docker.internal:{_server_port(config)}"),
-            )
+        success = run(
+            args.issue_key,
+            jira_resolver,
+            config_path=args.config,
+            store=store,
+            jira_client=jira_client,
+            repository_name=args.repository,
+            agent_runner=create_agent_runner(config, args.config, input_store=store,
+                                             control_plane_url=f"http://host.docker.internal:{_server_port(config)}"),
+        )
     except (
         ValueError,
         TypeError,

@@ -8,10 +8,8 @@ from unittest.mock import patch
 
 from app.__main__ import load_config, load_env, load_jira_repository_resolver, main
 from app.domain import RunIdentity
-from app.integrations.forges.bitbucket.client import BitbucketCredentials
 from app.integrations.trackers.jira.client import JiraClient, JiraIssue
 from app.integrations.trackers.jira.orchestrator import run
-from app.integrations.trackers.jira.repository_routing import JiraRepositoryResolver
 from app.repositories.catalog import default_python_test_command
 from app.repositories.git.workspace import GitError, GitWorkspace
 from app.repositories.namespace import scope_git_workspace
@@ -224,30 +222,36 @@ class GitFlowTest(unittest.TestCase):
         )
         self.assertIsNone(load_config(config)[0].url)
 
-    def test_jira_repository_resolver_uses_bitbucket_configuration(self):
-        credentials = BitbucketCredentials("agent", "token")
-        with (
-            patch(
-                "app.__main__.load_bitbucket_config",
-                return_value=("https://bitbucket.example", 60, self.root / "cache"),
-            ),
-            patch("app.__main__.BitbucketCredentials.load", return_value=credentials),
-        ):
-            resolver = load_jira_repository_resolver(
-                {
-                    "workspace_root": str(self.workspaces),
-                    "bitbucket": {"base_url": "https://bitbucket.example"},
+    def test_jira_resolver_requires_explicit_mapping_without_bitbucket_credentials(self):
+        config = {
+            "workspace_root": str(self.workspaces),
+            "repositories": {
+                "one": {
+                    "url": str(self.remote),
+                    "local_path": str(self.repo),
+                    "base_branch": "develop",
                 }
-            )
+            },
+            "bitbucket": {"base_url": "https://bitbucket.example"},
+        }
+        with patch("app.__main__.BitbucketCredentials.load", side_effect=AssertionError):
+            with self.assertRaisesRegex(TypeError, "jira_projects must be configured"):
+                load_jira_repository_resolver(config)
 
-        self.assertIsInstance(resolver, JiraRepositoryResolver)
-        with self.assertRaisesRegex(ValueError, "bitbucket.base_url"):
-            load_jira_repository_resolver({"workspace_root": str(self.workspaces)})
-
-    def test_main_uses_dynamic_resolver_without_repository_option(self):
+    def test_main_uses_neutral_resolver_without_repository_option(self):
         config_path = self.root / "config.json"
         config_path.write_text("{}", encoding="utf-8")
-        config = {"workspace_root": str(self.workspaces), "bitbucket": {}}
+        config = {
+            "workspace_root": str(self.workspaces),
+            "repositories": {
+                "one": {
+                    "url": str(self.remote),
+                    "local_path": str(self.repo),
+                    "base_branch": "develop",
+                }
+            },
+            "jira_projects": {"ABC": {"repository": "one"}},
+        }
         resolver = object()
         with (
             patch("sys.argv", ["app", "IAGAVSEG-706", "--config", str(config_path)]),

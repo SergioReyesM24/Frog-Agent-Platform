@@ -1,12 +1,10 @@
 """HTTP boundary for repository actions; execution stays in the domain service."""
 
-from pathlib import Path
-
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from app.repositories.actions import ActionTemplate, RepositoryActions
-from app.web.presentation import platform_page
+from app.web.presentation import frontend_page
 
 
 class LaunchAnalysis(BaseModel):
@@ -45,11 +43,7 @@ def repository_actions_router(
 
     @router.get("/repositories")
     def page():
-        return platform_page(
-            Path(__file__).with_name("repositories.html"),
-            section="repositories",
-            setup_available=setup_available,
-        )
+        return frontend_page(setup_available=setup_available, section="repositories")
 
     @router.get("/api/repository-actions")
     def options():

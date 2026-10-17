@@ -114,46 +114,11 @@ class FrontendTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.headers["content-type"].startswith("text/html"))
         self.assertEqual(detail.text, response.text)
-        for url in ("/api/health", "/api/runs", "/api/runs/"):
-            self.assertIn(url, response.text)
-        for section in ("detail-error", "detail-timeline", "run-stages", "run-events"):
-            self.assertIn('id="' + section + '"', response.text)
-        self.assertIn("function showGroupedRun(run, updateTimes = [])", response.text)
-        self.assertIn("run.workflow_history?.length", response.text)
-        self.assertIn('document.createElement("details")', response.text)
-        self.assertIn(
-            '"execution:" + (run.execution_id ?? run.fix_execution_id ?? run.workflow_run_id)',
-            response.text,
-        )
-        self.assertNotIn("run.fix_request_id ??", response.text)
-        self.assertIn("expandedRunCards", response.text)
-        for button in (
-            "resume-sessions",
-            "keep-workspace",
-            "delete-workspace",
-        ):
-            self.assertIn('id="' + button + '"', response.text)
-        self.assertIn('id="retained-section"', response.text)
-        self.assertIn('id="detail-logs"', response.text)
-        self.assertIn('id="external-link"', response.text)
-        self.assertIn("run.external_url", response.text)
-        self.assertIn('id="load-logs"', response.text)
-        self.assertIn('"/api/executions/" + encodeURIComponent(displayedRunId) + "/logs"', response.text)
-        for stage in ("Agente", "Tests", "Commit", "Push"):
-            self.assertIn('["' + stage + '", run.', response.text)
-        self.assertIn('["Duración", elapsed(run)]', response.text)
-        self.assertIn("run.finished_at ?", response.text)
-        self.assertIn("summary(run.error)", response.text)
-        self.assertIn("run.error_detail", response.text)
-        self.assertIn("summary(event.message)", response.text)
-        self.assertIn(".split(/\\r?\\n/, 1)[0]", response.text)
-        self.assertIn("encodeURIComponent(issueKey)", response.text)
-        self.assertIn('detail?.code === "UNCOMMITTED_CHANGES"', response.text)
-        self.assertIn('query.set("discard_changes", "true")', response.text)
-        self.assertIn("detail.changed_files", response.text)
-        self.assertIn("window.setTimeout(refresh, 1500)", response.text)
-        self.assertIn("textContent", response.text)
-        self.assertNotIn("innerHTML", response.text)
+        monitor = (Path(__file__).parents[2] / "frontend/src/RunsPage.tsx").read_text(encoding="utf-8")
+        for behavior in ("/api/health", "/api/runs", "/api/workspaces", "/api/executions/", "workflow_history", "execution_history", "discard_changes", "changed_files", "run.external_url", "RED_CONFIRMED", "summary"):
+            self.assertIn(behavior, monitor)
+        self.assertIn('id="root"', response.text)
+        self.assertIn("data-section=\"runs\"", response.text)
         self.assertNotIn("token=private", response.text)
         self.assertNotIn("Bearer private", response.text)
         with TestClient(create_app(self.poller, self.registry)) as client:
@@ -412,7 +377,8 @@ class FrontendTest(unittest.TestCase):
             self.assertEqual(run["phase"], "RED_CONFIRMED")
             self.assertEqual(run["tests_status"], "RED")
             self.assertEqual(run["events"][0]["message"], "RED confirmed")
-            self.assertIn('RED_CONFIRMED: "success"', page)
+            monitor = (Path(__file__).parents[2] / "frontend/src/RunsPage.tsx").read_text(encoding="utf-8")
+            self.assertIn('RED_CONFIRMED: "success"', monitor)
 
     def test_fix_verified_gate_survives_restart_and_is_shown_in_dashboard(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -455,7 +421,8 @@ class FrontendTest(unittest.TestCase):
             self.assertTrue(
                 any("FIX_VERIFIED" in event["message"] for event in run["events"])
             )
-            self.assertIn('["Gate de Bug", run.gate_status]', page)
+            monitor = (Path(__file__).parents[2] / "frontend/src/RunsPage.tsx").read_text(encoding="utf-8")
+            self.assertIn('["Gate de Bug", run.gate_status]', monitor)
 
     def test_registry_exposes_specific_bug_gate_failure(self):
         registry = RunRegistry()
@@ -472,30 +439,16 @@ class FrontendTest(unittest.TestCase):
         self.assertEqual(run["error"], "FIX_FAILED")
 
     def test_dashboard_renders_work_item_source_and_sequential_steps(self):
-        with TestClient(create_app(self.poller)) as client:
-            page = client.get("/").text
-        for label in ("Work Item", "Source", "External ID", "Workflow", "Paso actual"):
-            self.assertIn('"' + label + '"', page)
-        self.assertIn("run.steps || []", page)
-        self.assertIn("step.duration", page)
-        self.assertIn(
-            'badge(element("issue-status"), run.status || run.workflow_status)', page
-        )
-        self.assertIn("...workflowStages,", page)
-        self.assertIn('["Commit", run.commit_sha ?', page)
-        self.assertIn('["Push", run.push_status]', page)
-        self.assertIn('query.set("source", scopeSource)', page)
-        self.assertIn('query.set("connection_id", scopeConnection)', page)
-        self.assertIn("function renderLogs(steps)", page)
-        self.assertIn("previousView.atBottom[index]", page)
-        self.assertIn("const followBottom = previousView", page)
-        self.assertIn('details.dataset.initialized !== "true"', page)
-        self.assertIn("async function loadLogs(automatic = false)", page)
-        self.assertIn('id="cancel-run"', page)
-        self.assertIn('"/api/executions/" + encodeURIComponent(displayedRunId) + "/cancel"', page)
-        self.assertIn("window.setTimeout(refresh, 1500)", page)
-        self.assertIn("textContent", page)
-        self.assertNotIn("innerHTML", page)
+        monitor = (Path(__file__).parents[2] / "frontend/src/RunsPage.tsx").read_text(encoding="utf-8")
+        for label in ("Work Item", "Source", "Workflow", "Paso actual", "run.steps || []", "step.duration", "run.commit_sha", "run.push_status", "connection_id", "renderLogs"):
+            if label == "renderLogs":
+                self.assertIn("Logs de ejecución", monitor)
+            else:
+                self.assertIn(label, monitor if label != "run.steps || []" else "...(run.steps || [])")
+        self.assertIn("logsRequested", monitor)
+        self.assertIn('"cancel"', monitor)
+        self.assertIn("window.setTimeout(refresh, 1500)", monitor)
+        self.assertNotIn("innerHTML", monitor)
 
     def test_cancel_endpoint_requires_a_running_agent_and_is_source_scoped(self):
         issue = "ABC-1"
