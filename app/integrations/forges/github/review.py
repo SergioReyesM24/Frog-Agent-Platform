@@ -201,12 +201,39 @@ class GitHubReviewProvider:
                 pull = find()
                 if pull is None:
                     raise
-        if draft and pull.get("draft") is not True:
-            raise RuntimeError("Existing pull request is not a draft; refusing to silently change publication policy")
+            else:
+                if draft and pull.get("draft") is not True:
+                    raise RuntimeError("GitHub did not preserve draft publication policy")
+        if not draft and pull.get("draft") is True:
+            self._mark_pull_request_ready(pull)
+            pull = {**pull, "draft": False}
         number, url = pull.get("number"), pull.get("html_url")
         if type(number) is not int or not isinstance(url, str) or not url.startswith(("https://", "http://")):
             raise RuntimeError("GitHub returned invalid pull request identity")
         return PublishedPullRequest(PullRequestIdentity("github_pr", self.connection_id, repository, str(number)), url, bool(pull.get("draft")))
+
+    def _mark_pull_request_ready(self, pull: dict) -> None:
+        node_id = pull.get("node_id")
+        if not isinstance(node_id, str) or not node_id:
+            raise RuntimeError("GitHub draft pull request has no GraphQL identity")
+        # Enterprise exposes REST at /api/v3 and GraphQL at /api/graphql.
+        graphql_root = self._base_url.removesuffix("/v3") if self._base_url.endswith("/api/v3") else self._base_url
+        response = self._client.post(graphql_root + "/graphql", json={
+            "query": """mutation FrogMarkReady($id: ID!) {
+                markPullRequestReadyForReview(input: {pullRequestId: $id}) {
+                    pullRequest { id isDraft }
+                }
+            }""",
+            "variables": {"id": node_id},
+        })
+        if response.is_error:
+            raise GitHubApiError(response.status_code, "POST", "/graphql")
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("errors"):
+            raise RuntimeError("GitHub could not confirm pull request promotion")
+        updated = ((payload.get("data") or {}).get("markPullRequestReadyForReview") or {}).get("pullRequest")
+        if not isinstance(updated, dict) or updated.get("id") != node_id or updated.get("isDraft") is not False:
+            raise RuntimeError("GitHub did not confirm the pull request is ready for review")
 
     def current_user_login(self) -> str:
         login = self._json("GET", "/user").get("login")

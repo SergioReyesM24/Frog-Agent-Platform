@@ -601,7 +601,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
         return {"message": "Repositorio eliminado. Se conservan los informes y sus prompts personalizados."}
 
     @router.post("/api/setup/save")
-    def save_setup(body: dict[str, Any]) -> dict[str, str]:
+    def save_setup(body: dict[str, Any]) -> dict[str, Any]:
         cli = body.get("backend")
         if cli not in _CLI_COMMANDS or shutil.which(_CLI_COMMANDS[cli][0]) is None:
             raise HTTPException(status_code=400, detail="Selecciona un CLI instalado.")
@@ -1015,7 +1015,6 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 raise HTTPException(status_code=409, detail=str(error)) from error
         _write_configuration(config_path, configuration)
         _write_env(config_path.parent / ".env", env_values)
-        os.environ.update(env_values)
         if repository_actions is not None:
             repository_actions.reload_configuration(configuration)
         return {

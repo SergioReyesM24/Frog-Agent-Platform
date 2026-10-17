@@ -314,6 +314,122 @@ class SetupApiTest(unittest.TestCase):
         )
         self.assertIsNone(run.call_args.kwargs.get("shell"))
 
+    def test_repository_options_list_every_repository_without_exposing_credentials(self):
+        self.config_path.write_text(
+            json.dumps(
+                {
+                    "workspace_root": "./workspaces",
+                    "repositories": {
+                        "service": {
+                            "local_path": "./service",
+                            "url": "https://git.example.test/service.git",
+                            "base_branch": "main",
+                            "credentials": {
+                                "username_env": "SERVICE_USER",
+                                "password_env": "SERVICE_TOKEN",
+                            },
+                        },
+                        "frontend": {
+                            "local_path": "./frontend",
+                            "url": "https://git.example.test/frontend.git",
+                            "base_branch": "develop",
+                        },
+                    },
+                    "jira_projects": {"APP": {"repository": "frontend"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.config_path.parent / ".env").write_text(
+            "SERVICE_USER=git-user\nSERVICE_TOKEN=private-token\n",
+            encoding="utf-8",
+        )
+
+        response = self.client.get("/api/setup/options")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [repository["name"] for repository in response.json()["repositories"]],
+            ["service", "frontend"],
+        )
+        self.assertTrue(response.json()["repositories"][0]["credentials_configured"])
+        self.assertEqual(response.json()["jira"]["repository"], "frontend")
+        self.assertNotIn("private-token", response.text)
+
+    def test_repository_manager_saves_and_rejects_deletion_of_bound_or_last_repository(self):
+        self.config_path.write_text(
+            json.dumps(
+                {
+                    "workspace_root": "./workspaces",
+                    "repositories": {
+                        "service": {
+                            "local_path": "./service",
+                            "url": "https://git.example.test/service.git",
+                            "base_branch": "main",
+                        }
+                    },
+                    "jira_projects": {"APP": {"repository": "service"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        saved = self.client.put(
+            "/api/setup/repositories",
+            json={
+                "name": "frontend",
+                "local_path": "./frontend",
+                "url": "https://git.example.test/frontend.git",
+                "base_branch": "develop",
+                "verified": True,
+            },
+        )
+
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["repository"]["name"], "frontend")
+        self.assertIn("reinicia", saved.json()["message"].lower())
+        self.assertEqual(
+            self.client.delete("/api/setup/repositories/service").status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.delete("/api/setup/repositories/frontend").status_code,
+            200,
+        )
+        last_repository = self.client.delete("/api/setup/repositories/service")
+        self.assertEqual(last_repository.status_code, 409)
+        self.assertIn("al menos un repositorio", last_repository.json()["detail"])
+
+    def test_repository_manager_rejects_duplicate_local_paths(self):
+        self.config_path.write_text(
+            json.dumps(
+                {
+                    "workspace_root": "./workspaces",
+                    "repositories": {
+                        "service": {
+                            "local_path": "./service",
+                            "url": "https://git.example.test/service.git",
+                            "base_branch": "main",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        response = self.client.put(
+            "/api/setup/repositories",
+            json={
+                "name": "frontend",
+                "local_path": ".\\service",
+                "url": "https://git.example.test/frontend.git",
+                "base_branch": "main",
+                "verified": True,
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("carpeta local", response.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

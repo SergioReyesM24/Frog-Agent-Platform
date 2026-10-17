@@ -94,6 +94,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .field input { width: 100%; height: 39px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-inset); color: var(--ink); font-size: 12px; }
 .field input:focus { border-color: var(--accent); outline: 1px solid var(--accent-line); outline-offset: 2px; }
 .field input::placeholder { color: var(--muted); }
+.field-select { width: 100%; height: 39px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-inset); color: var(--ink); font-size: 12px; }
+.field-select:focus { border-color: var(--accent); outline: 1px solid var(--accent-line); outline-offset: 2px; }
 .field small { color: var(--muted); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
 .required { color: var(--danger); }
 .field-number { width: 210px; max-width: 100%; }
@@ -102,6 +104,16 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .number-input input { width: 80px; height: 36px; border: 0; background: transparent; }
 .number-input span { font-size: 10px; color: var(--muted); }
 .provider-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.repository-manager-list { display: grid; gap: 8px; }
+.repository-manager-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.repository-manager-copy { display: grid; gap: 4px; min-width: 0; }
+.repository-manager-copy strong { font-size: 12px; }
+.repository-manager-copy span, .repository-manager-copy small { overflow-wrap: anywhere; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.repository-manager-actions { display: flex; align-items: center; gap: 7px; flex: none; }
+.repository-editor { display: grid; gap: 16px; padding-top: 18px; border-top: 1px solid var(--line); }
+.repository-editor .section-title h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.repository-editor .section-title p { margin: 5px 0 0; color: var(--muted); font-size: 10px; }
+.repository-manager-message { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .help-text { color: var(--muted); font-size: 10px; }
 .compact-panel { grid-template-columns: 1fr auto; align-items: center; }
 .summary-strip { display: grid; grid-template-columns: 1fr 1fr 2fr; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-inset); }
@@ -147,6 +159,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   .field-grid, .compact-panel { grid-template-columns: 1fr; }
   .provider-panel { padding: 15px; }
   .provider-actions { flex-direction: column; align-items: flex-start; }
+  .repository-manager-row { align-items: flex-start; flex-direction: column; }
+  .repository-manager-actions { flex-wrap: wrap; }
   .integration-badge { display: none; }
   .integration-row { gap: 9px; padding: 15px 10px; }
   .section-title { align-items: flex-start; flex-wrap: wrap; }

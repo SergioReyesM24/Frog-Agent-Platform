@@ -560,8 +560,16 @@ class BitbucketClient:
                 pull = find()
                 if pull is None:
                     raise
-        if draft and pull.get("draft") is not True:
-            raise BitbucketError("Bitbucket did not preserve draft publication policy")
+            else:
+                if draft and pull.get("draft") is not True:
+                    raise BitbucketError("Bitbucket did not preserve draft publication policy")
+        if not draft and pull.get("draft") is True:
+            number, version = pull.get("id"), pull.get("version")
+            if type(number) is not int or type(version) is not int:
+                raise BitbucketError("Bitbucket draft pull request has no versioned identity")
+            pull = self._request_with_body(f"{path}/{number}", "PUT", {"version": version, "draft": False})
+            if pull.get("id") != number or pull.get("draft") is not False:
+                raise BitbucketError("Bitbucket did not confirm the pull request is ready for review")
         number = pull.get("id")
         links = pull.get("links", {}).get("self", [])
         url = links[0].get("href") if links else None

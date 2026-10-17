@@ -8,7 +8,7 @@ from app.reviews.publication import ensure_execution_pull_request, plan_pull_req
 
 def publish_configured_pull_request(configuration, store, execution_id):
     row = store.get_task_execution(execution_id)
-    if row is None or row.get("pull_request") or row["publication_status"] != "PUSHED":
+    if row is None:
         return
     if plan_pull_request(row) is None:
         return

@@ -30,12 +30,16 @@ class PullRequestPlan:
 
 
 def plan_pull_request(execution: dict) -> PullRequestPlan | None:
-    """Keep publication eligibility and validation policy in the core."""
+    """Plan eligible publication or promotion; an existing ready PR stays ready."""
     if execution["publication_status"] != "PUSHED":
         return None
     spec = execution["spec"]
     item = spec["work_item"]
     if item["kind"] == WorkKind.BUG.value and execution["validation_status"] != "PASS":
+        return None
+    previous = execution.get("pull_request")
+    draft = execution["validation_status"] != "PASS"
+    if previous and (not previous["draft"] or draft):
         return None
     head = execution["result_branch"] or spec.get("branch_name")
     if not head or not execution["result_commit_sha"]:
@@ -43,7 +47,7 @@ def plan_pull_request(execution: dict) -> PullRequestPlan | None:
     return PullRequestPlan(
         spec["base_branch"], head, f"{item['external_id']}: {item['title']}",
         f"{item['description']}\n\nValidation: {execution['validation_status']}\nCommit: {execution['result_commit_sha']}",
-        execution["validation_status"] != "PASS",
+        draft,
     )
 
 
@@ -53,11 +57,10 @@ def ensure_execution_pull_request(store: RunStore, execution_id: str,
     if execution is None:
         raise ValueError("Cannot publish a pull request for an unknown execution")
     previous = execution.get("pull_request")
-    if previous:
-        return PublishedPullRequest(PullRequestIdentity(**previous["identity"]), previous["url"], previous["draft"])
     plan = plan_pull_request(execution)
     if plan is None:
-        return None
+        return (PublishedPullRequest(PullRequestIdentity(**previous["identity"]), previous["url"], previous["draft"])
+                if previous else None)
     result = publisher.ensure_pull_request(
         repository, plan.base_branch, plan.head_branch, plan.title, plan.body, plan.draft,
     )

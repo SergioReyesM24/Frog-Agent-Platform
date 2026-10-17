@@ -1553,6 +1553,7 @@ class RunStore:
             ).values(runtime_cleaned_at=_now()))
 
     def save_execution_pull_request(self, execution_id: str, value: Mapping[str, Any]) -> None:
+        """Keep the publication identity immutable while allowing draft promotion."""
         with self._engine.begin() as connection:
             result = connection.execute(update(_task_executions).where(
                 _task_executions.c.execution_id == execution_id,
@@ -1562,7 +1563,11 @@ class RunStore:
                 existing = connection.execute(select(_task_executions.c.pull_request).where(
                     _task_executions.c.execution_id == execution_id
                 )).scalar_one_or_none()
-                if existing != dict(value):
+                if existing and existing.get("draft") is True and {**existing, "draft": False} == dict(value):
+                    connection.execute(update(_task_executions).where(
+                        _task_executions.c.execution_id == execution_id,
+                    ).values(pull_request=dict(value)))
+                elif existing != dict(value):
                     raise ValueError("Execution pull request identity cannot be replaced")
 
     def mark_tracker_finalized(self, identity: RunIdentity) -> None:

@@ -24,8 +24,8 @@ def publication_store(tmp_path):
     store.close()
 
 
-def outcome(store, validation, publication):
-    store.apply_runner_event(RunnerEvent(execution_id="exec", sequence=1, type="registry", payload={
+def outcome(store, validation, publication, sequence=1):
+    store.apply_runner_event(RunnerEvent(execution_id="exec", sequence=sequence, type="registry", payload={
         "operation": "update", "fields": {"tests_status": validation, "push_status": publication,
                                            "branch": "agent/TASK-1", "commit_sha": "b" * 40},
     }).model_dump(mode="json"))
@@ -108,3 +108,92 @@ def test_bitbucket_ensures_draft_and_adopts_existing_branch_pair(monkeypatch):
     assert first == second
     assert len(posts) == 1
     assert first.draft
+
+
+def test_persisted_draft_is_promoted_once_when_validation_passes(publication_store):
+    from dataclasses import replace
+    from app.reviews.contracts import PullRequestIdentity
+    from app.reviews.publication import PublishedPullRequest
+
+    outcome(publication_store, "FAILED", "SUCCESS")
+    draft = PublishedPullRequest(PullRequestIdentity("github_pr", "test", "owner/repo", "7"),
+                                 "https://github.test/pull/7", True)
+    publisher = Mock()
+    publisher.ensure_pull_request.return_value = draft
+    assert ensure_execution_pull_request(publication_store, "exec", publisher, "owner/repo") == draft
+    outcome(publication_store, "PASS", "SUCCESS", sequence=2)
+    publisher.ensure_pull_request.return_value = replace(draft, draft=False)
+    ready = ensure_execution_pull_request(publication_store, "exec", publisher, "owner/repo")
+    assert not ready.draft
+    assert publisher.ensure_pull_request.call_args.args[-1] is False
+    assert publication_store.get_task_execution("exec")["pull_request"]["draft"] is False
+    assert ensure_execution_pull_request(publication_store, "exec", publisher, "owner/repo") == ready
+    outcome(publication_store, "FAILED", "SUCCESS", sequence=3)
+    assert ensure_execution_pull_request(publication_store, "exec", publisher, "owner/repo") == ready
+    assert publisher.ensure_pull_request.call_count == 2
+
+
+@pytest.mark.parametrize("base_url,graphql_path", [
+    ("https://api.github.test", "/graphql"),
+    ("https://github.test/api/v3", "/api/graphql"),
+])
+@pytest.mark.parametrize("lost_confirmation", [False, True])
+def test_github_promotes_existing_draft_and_adopts_ready_after_retry(base_url, graphql_path, lost_confirmation):
+    pull = {"number": 7, "node_id": "PR_node_7", "draft": True, "html_url": "https://github.test/pull/7",
+            "head": {"ref": "agent/TASK-1", "repo": {"full_name": "owner/repo"}}, "base": {"ref": "main"}}
+    promotions = []
+
+    def api(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=[pull])
+        assert request.url.path == graphql_path
+        assert json.loads(request.content)["variables"] == {"id": "PR_node_7"}
+        promotions.append(request)
+        pull["draft"] = False
+        if lost_confirmation:
+            raise httpx.ReadError("Response lost", request=request)
+        return httpx.Response(200, json={"data": {"markPullRequestReadyForReview": {
+            "pullRequest": {"id": "PR_node_7", "isDraft": False}}}})
+
+    with GitHubReviewProvider("owner", "repo", "test-token", base_url=base_url,
+                              transport=httpx.MockTransport(api)) as publisher:
+        if lost_confirmation:
+            with pytest.raises(httpx.ReadError):
+                publisher.ensure_pull_request("owner/repo", "main", "agent/TASK-1", "Fix", "Details", False)
+        ready = publisher.ensure_pull_request("owner/repo", "main", "agent/TASK-1", "Fix", "Details", False)
+        assert not ready.draft
+        # A subsequent failed validation preserves a PR already marked ready.
+        assert publisher.ensure_pull_request("owner/repo", "main", "agent/TASK-1", "Fix", "Details", True) == ready
+    assert len(promotions) == 1
+
+
+@pytest.mark.parametrize("lost_confirmation", [False, True])
+def test_bitbucket_promotes_same_pr_with_version_and_preserves_ready(monkeypatch, lost_confirmation):
+    pull = {"id": 7, "version": 3, "draft": True,
+            "fromRef": {"id": "refs/heads/agent/TASK-1"}, "toRef": {"id": "refs/heads/main"},
+            "links": {"self": [{"href": "https://bitbucket.test/pull/7"}]}}
+    promotions = []
+    real_client = httpx.Client
+
+    def api(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"values": [pull], "isLastPage": True})
+        assert request.method == "PUT"
+        assert request.url.path.endswith("/pull-requests/7")
+        assert json.loads(request.content) == {"version": 3, "draft": False}
+        promotions.append(request)
+        pull.update(draft=False, version=4)
+        if lost_confirmation:
+            raise httpx.ReadError("Response lost", request=request)
+        return httpx.Response(200, json=pull)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(api), **kwargs))
+    publisher = BitbucketClient("https://bitbucket.test", BitbucketCredentials("user", "test-token"))
+    if lost_confirmation:
+        from app.integrations.forges.bitbucket.client import BitbucketError
+        with pytest.raises(BitbucketError, match="Response lost"):
+            publisher.ensure_pull_request("APP/repo", "main", "agent/TASK-1", "Fix", "Details", False)
+    ready = publisher.ensure_pull_request("APP/repo", "main", "agent/TASK-1", "Fix", "Details", False)
+    assert not ready.draft
+    assert publisher.ensure_pull_request("APP/repo", "main", "agent/TASK-1", "Fix", "Details", True) == ready
+    assert len(promotions) == 1
