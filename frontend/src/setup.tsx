@@ -27,6 +27,7 @@ type Options = {
     base_branch: string;
     credentials_configured: boolean;
   };
+  repositories: RepositoryOption[];
   selected_cli: Backend;
   codex_cli: {
     provider: CodexProvider;
@@ -39,6 +40,7 @@ type Options = {
     enabled: boolean;
     base_url: string;
     project_key: string;
+    repository: string;
     jql: string;
     ready_label: string;
     poll_interval_seconds: number;
@@ -56,6 +58,7 @@ type Options = {
     endpoint: string;
     team_id: string;
     project_id: string;
+    repository: string;
     ready_label: string;
     poll_interval_seconds: number;
     credentials_configured: boolean;
@@ -69,6 +72,23 @@ type Options = {
     credentials_configured: boolean;
   };
   capabilities: Record<string, string>;
+};
+
+type RepositoryOption = {
+  name: string;
+  local_path: string;
+  url: string;
+  base_branch: string;
+  credentials_configured: boolean;
+};
+
+type RepositoryDraft = {
+  name: string;
+  local_path: string;
+  url: string;
+  base_branch: string;
+  git_username: string;
+  git_token: string;
 };
 
 const steps = [
@@ -92,16 +112,11 @@ const initialForm = {
   jiraBaseUrl: "https://your-domain.atlassian.net",
   jiraToken: "",
   jiraProjectKey: "PROJECT",
+  jiraRepositoryName: "",
   jiraJql: "project = PROJECT",
   jiraReadyLabel: "agent-ready",
   jiraInterval: 30,
   repositoryName: "my-repository",
-  repositoryLocalPath: "./repositories/my-repository",
-  repositoryUrl: "https://github.com/company/repository.git",
-  gitUsername: "",
-  gitToken: "",
-  repositoryVerified: false,
-  baseBranch: "main",
   workspaceRoot: "./workspaces",
   bitbucketBaseUrl: "https://bitbucket.example.com",
   bitbucketUsername: "",
@@ -111,6 +126,7 @@ const initialForm = {
   linearToken: "",
   linearTeamId: "",
   linearProjectId: "",
+  linearRepositoryName: "",
   linearReadyLabel: "agent-ready",
   linearInterval: 30,
   githubApiUrl: "https://api.github.com",
@@ -122,9 +138,22 @@ const initialForm = {
 
 type Form = typeof initialForm;
 
-async function request<T>(url: string, body?: unknown): Promise<T> {
+const emptyRepositoryDraft = (): RepositoryDraft => ({
+  name: "",
+  local_path: "",
+  url: "",
+  base_branch: "main",
+  git_username: "",
+  git_token: "",
+});
+
+async function request<T>(
+  url: string,
+  body?: unknown,
+  method: "GET" | "POST" | "PUT" | "DELETE" = body ? "POST" : "GET",
+): Promise<T> {
   const response = await fetch(url, {
-    method: body ? "POST" : "GET",
+    method,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -142,6 +171,7 @@ function TextField({
   placeholder,
   required,
   hint,
+  disabled,
 }: {
   label: string;
   value: string | number;
@@ -150,6 +180,7 @@ function TextField({
   placeholder?: string;
   required?: boolean;
   hint?: string;
+  disabled?: boolean;
 }) {
   return (
     <label className="field">
@@ -162,6 +193,7 @@ function TextField({
         value={value}
         placeholder={placeholder}
         required={required}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
       />
       {hint && <small>{hint}</small>}
@@ -220,8 +252,46 @@ function Notice({
   );
 }
 
+function RepositoryPicker({
+  label,
+  value,
+  repositories,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  repositories: RepositoryOption[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="field">
+      <span>{label}<b className="required"> *</b></span>
+      <select
+        className="field-select"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        required
+        disabled={repositories.length === 0}
+      >
+        {repositories.length === 0 && <option value="">Añade un repositorio primero</option>}
+        {repositories.map((repository) => (
+          <option key={repository.name} value={repository.name}>
+            {repository.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function Setup() {
   const [options, setOptions] = useState<Options | null>(null);
+  const [repositories, setRepositories] = useState<RepositoryOption[]>([]);
+  const [repositoryDraft, setRepositoryDraft] = useState<RepositoryDraft>(emptyRepositoryDraft);
+  const [editingRepository, setEditingRepository] = useState<string | null>(null);
+  const [repositoryEditorOpen, setRepositoryEditorOpen] = useState(false);
+  const [repositoryVerified, setRepositoryVerified] = useState(false);
+  const [repositoryMessage, setRepositoryMessage] = useState("");
   const [form, setForm] = useState<Form>(initialForm);
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -250,22 +320,13 @@ export function Setup() {
       setChecks((current) => ({ ...current, linear: "" }));
     if (String(key).startsWith("github"))
       setChecks((current) => ({ ...current, github: "" }));
-    if (
-      [
-        "repositoryName",
-        "repositoryLocalPath",
-        "repositoryUrl",
-        "gitUsername",
-        "gitToken",
-      ].includes(String(key))
-    )
-      setForm((current) => ({ ...current, repositoryVerified: false }));
   };
 
   useEffect(() => {
     request<Options>("/api/setup/options")
       .then((data) => {
         setOptions(data);
+        setRepositories(data.repositories);
         setForm((current) => ({
           ...current,
           backend: data.selected_cli,
@@ -274,15 +335,13 @@ export function Setup() {
           codexModel: data.codex_cli.model,
           workspaceRoot: data.workspace_root,
           repositoryName: data.repository.name,
-          repositoryLocalPath: data.repository.local_path,
-          repositoryUrl: data.repository.url,
-          baseBranch: data.repository.base_branch,
           jiraEnabled: data.jira.enabled,
           bitbucketEnabled: data.bitbucket.enabled,
           linearEnabled: data.linear.enabled,
           githubEnabled: data.github.enabled,
           jiraBaseUrl: data.jira.base_url,
           jiraProjectKey: data.jira.project_key,
+          jiraRepositoryName: data.jira.repository || data.repository.name,
           jiraJql: data.jira.jql,
           jiraReadyLabel: data.jira.ready_label,
           jiraInterval: data.jira.poll_interval_seconds,
@@ -291,6 +350,7 @@ export function Setup() {
           linearEndpoint: data.linear.endpoint,
           linearTeamId: data.linear.team_id,
           linearProjectId: data.linear.project_id,
+          linearRepositoryName: data.linear.repository || data.repository.name,
           linearReadyLabel: data.linear.ready_label,
           linearInterval: data.linear.poll_interval_seconds,
           githubApiUrl: data.github.api_url,
@@ -372,23 +432,122 @@ export function Setup() {
     }
   }
 
-  async function checkRepository() {
+  function editRepository(repository?: RepositoryOption) {
+    setEditingRepository(repository?.name ?? null);
+    setRepositoryEditorOpen(true);
+    setRepositoryVerified(false);
+    setRepositoryMessage("");
+    setRepositoryDraft(
+      repository
+        ? {
+            name: repository.name,
+            local_path: repository.local_path,
+            url: repository.url,
+            base_branch: repository.base_branch,
+            git_username: "",
+            git_token: "",
+          }
+        : emptyRepositoryDraft(),
+    );
+  }
+
+  async function checkRepositoryDraft() {
     setBusy(true);
     setError("");
-    update("repositoryVerified", false);
+    setRepositoryVerified(false);
+    setRepositoryMessage("");
     try {
       const result = await request<{ message: string }>(
         "/api/setup/check-repository",
         {
-          url: form.repositoryUrl,
-          username: form.gitUsername,
-          token: form.gitToken,
+          url: repositoryDraft.url,
+          username: repositoryDraft.git_username,
+          token: repositoryDraft.git_token,
+          repository_name: editingRepository ?? repositoryDraft.name,
         },
       );
-      update("repositoryVerified", true);
-      setSaved(result.message);
+      setRepositoryVerified(true);
+      setRepositoryMessage(result.message);
     } catch (reason) {
-      setError((reason as Error).message);
+      setRepositoryMessage((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveRepository() {
+    if (!repositoryVerified) {
+      setRepositoryMessage("Comprueba primero el acceso al remoto Git.");
+      return;
+    }
+    setBusy(true);
+    setRepositoryMessage("");
+    try {
+      const result = await request<{
+        repository: RepositoryOption;
+        message: string;
+      }>(
+        "/api/setup/repositories",
+        { ...repositoryDraft, verified: true, workspace_root: form.workspaceRoot },
+        "PUT",
+      );
+      setRepositories((current) => {
+        const next = current.filter((item) => item.name !== result.repository.name);
+        next.push(result.repository);
+        return next.sort((left, right) => left.name.localeCompare(right.name));
+      });
+      setForm((current) => ({
+        ...current,
+        repositoryName: repositories.some((item) => item.name === current.repositoryName)
+          ? current.repositoryName
+          : result.repository.name,
+        jiraRepositoryName: repositories.some((item) => item.name === current.jiraRepositoryName)
+          ? current.jiraRepositoryName
+          : result.repository.name,
+        linearRepositoryName: repositories.some((item) => item.name === current.linearRepositoryName)
+          ? current.linearRepositoryName
+          : result.repository.name,
+      }));
+      setRepositoryMessage(result.message);
+      setRepositoryDraft(emptyRepositoryDraft());
+      setEditingRepository(null);
+      setRepositoryEditorOpen(false);
+      setRepositoryVerified(false);
+    } catch (reason) {
+      setRepositoryMessage((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteRepository(name: string) {
+    if (!window.confirm(`¿Eliminar la configuración de ${name}? Se conservarán los informes y sus prompts.`))
+      return;
+    setBusy(true);
+    setRepositoryMessage("");
+    try {
+      const result = await request<{ message: string }>(
+        `/api/setup/repositories/${encodeURIComponent(name)}`,
+        undefined,
+        "DELETE",
+      );
+      const next = repositories.filter((repository) => repository.name !== name);
+      setRepositories(next);
+      const fallback = next[0]?.name ?? "";
+      setForm((current) => ({
+        ...current,
+        repositoryName: current.repositoryName === name ? fallback : current.repositoryName,
+        jiraRepositoryName: current.jiraRepositoryName === name ? fallback : current.jiraRepositoryName,
+        linearRepositoryName: current.linearRepositoryName === name ? fallback : current.linearRepositoryName,
+      }));
+      if (editingRepository === name) {
+        setRepositoryDraft(emptyRepositoryDraft());
+        setEditingRepository(null);
+        setRepositoryEditorOpen(false);
+      }
+      setRepositoryMessage(result.message);
+    } catch (reason) {
+      setRepositoryMessage((reason as Error).message);
     } finally {
       setBusy(false);
     }
@@ -410,13 +569,12 @@ export function Setup() {
       jira_base_url: form.jiraBaseUrl,
       jira_token: form.jiraToken,
       jira_project_key: form.jiraProjectKey,
+      jira_repository_name: form.jiraRepositoryName,
       jira_jql: form.jiraJql,
       jira_ready_label: form.jiraReadyLabel,
       jira_poll_interval_seconds: form.jiraInterval,
-      repository_name: form.repositoryName,
-      repository_local_path: form.repositoryLocalPath,
-      repository_url: form.repositoryUrl,
-      base_branch: form.baseBranch,
+      repository_name: repositories[0]?.name ?? "",
+      repositories_managed: true,
       workspace_root: form.workspaceRoot,
       bitbucket_enabled: form.bitbucketEnabled,
       bitbucket_verified: Boolean(checks.bitbucket),
@@ -430,6 +588,7 @@ export function Setup() {
       linear_token: form.linearToken,
       linear_team_id: form.linearTeamId,
       linear_project_id: form.linearProjectId,
+      linear_repository_name: form.linearRepositoryName,
       linear_ready_label: form.linearReadyLabel,
       linear_poll_interval_seconds: form.linearInterval,
       github_enabled: form.githubEnabled,
@@ -438,17 +597,19 @@ export function Setup() {
       github_token: form.githubToken,
       github_owner: form.githubOwner,
       github_repository: form.githubRepository,
+      github_repository_name: repositories[0]?.name ?? "",
       github_poll_interval_seconds: form.githubInterval,
-      git_username: form.gitUsername,
-      git_token: form.gitToken,
-      repository_verified: form.repositoryVerified,
+      repository_verified: true,
     };
     try {
-      const result = await request<{ message: string; next_command: string }>(
-        "/api/setup/save",
-        body,
+      const result = await request<{
+        message: string;
+        next_command: string;
+        restart_required: boolean;
+      }>("/api/setup/save", body);
+      setSaved(
+        `${result.message} Reinicia la plataforma para aplicar las conexiones y asociaciones de Jira/Linear. Comando: ${result.next_command}`,
       );
-      setSaved(`${result.message} Para arrancar: ${result.next_command}`);
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -977,6 +1138,12 @@ export function Setup() {
                     </div>
                   </div>
                   <div className="field-grid">
+                    <RepositoryPicker
+                      label="Repositorio para este proyecto"
+                      value={form.jiraRepositoryName}
+                      repositories={repositories}
+                      onChange={(value) => update("jiraRepositoryName", value)}
+                    />
                     <TextField
                       label="Clave del proyecto"
                       value={form.jiraProjectKey}
@@ -1018,6 +1185,12 @@ export function Setup() {
                     </div>
                   </div>
                   <div className="field-grid">
+                    <RepositoryPicker
+                      label="Repositorio para este equipo/proyecto"
+                      value={form.linearRepositoryName}
+                      repositories={repositories}
+                      onChange={(value) => update("linearRepositoryName", value)}
+                    />
                     <TextField label="ID del team" value={form.linearTeamId} onChange={(value) => update("linearTeamId", value)} placeholder="UUID del team" required hint="Copia el UUID desde Linear (menú de comandos, Copiar UUID)." />
                     <TextField label="ID del proyecto (opcional)" value={form.linearProjectId} onChange={(value) => update("linearProjectId", value)} placeholder="UUID del proyecto" hint="Vacío = todo el team." />
                     <TextField label="Etiqueta de activación" value={form.linearReadyLabel} onChange={(value) => update("linearReadyLabel", value)} placeholder="agent-ready" required />
@@ -1025,100 +1198,66 @@ export function Setup() {
                   </div>
                 </div>
               )}
-              {(form.jiraEnabled || form.linearEnabled || form.githubEnabled) && (
-                <div className="provider-panel">
-                  <div className="provider-heading">
-                    <div className="provider-icon repo">
-                      <GitPullRequest size={17} />
-                    </div>
-                    <div>
-                      <strong>Repositorio de tareas</strong>
-                      <span>
-                        La URL Git es independiente del host de la API del
-                        tablero.
-                      </span>
-                    </div>
+              <div className="provider-panel repository-manager">
+                <div className="provider-heading">
+                  <div className="provider-icon repo"><GitPullRequest size={17} /></div>
+                  <div>
+                    <strong>Repositorios</strong>
+                    <span>Configura los repos que podrán usar los agentes y vincúlalos a Jira o Linear.</span>
                   </div>
-                  <div className="field-grid">
-                    <TextField
-                      label="Nombre interno"
-                      value={form.repositoryName}
-                      onChange={(value) => update("repositoryName", value)}
-                      placeholder="backend"
-                      required
-                    />
-                    <TextField
-                      label="URL Git del repositorio"
-                      value={form.repositoryUrl}
-                      onChange={(value) => update("repositoryUrl", value)}
-                      placeholder="https://github.com/empresa/repo.git"
-                      required
-                      hint="Admite GitHub, GitHub Enterprise, Bitbucket, GitLab y URLs SSH."
-                    />
-                    <TextField
-                      label="Rama base"
-                      value={form.baseBranch}
-                      onChange={(value) => update("baseBranch", value)}
-                      placeholder="main"
-                      required
-                    />
-                    <TextField
-                      label="Carpeta de trabajo"
-                      value={form.workspaceRoot}
-                      onChange={(value) => update("workspaceRoot", value)}
-                      placeholder="C:/AgentWorkspaces"
-                      required
-                    />
-                    <TextField
-                      label="Carpeta local del repositorio"
-                      value={form.repositoryLocalPath}
-                      onChange={(value) => update("repositoryLocalPath", value)}
-                      placeholder="C:/AgentRepos/service"
-                      required
-                      hint="Frog clonará o actualizará aquí el remoto configurado."
-                    />
-                    <TextField
-                      label="Usuario Git (opcional)"
-                      value={form.gitUsername}
-                      onChange={(value) => update("gitUsername", value)}
-                      placeholder={
-                        options.repository.credentials_configured
-                          ? "Credencial local disponible; opcional"
-                          : "Solo si el repositorio es privado"
-                      }
-                      hint={
-                        options.repository.credentials_configured
-                          ? "Se reutilizan las credenciales locales si dejas estos campos vacíos."
-                          : undefined
-                      }
-                    />
-                    <TextField
-                      label="Token Git (opcional)"
-                      value={form.gitToken}
-                      onChange={(value) => update("gitToken", value)}
-                      type="password"
-                      placeholder="Permiso de lectura y escritura"
-                    />
-                  </div>
-                  <div className="provider-actions">
-                    <span className="help-text">
-                      Se comprueba acceso de lectura; el token se mantiene
-                      local.
-                    </span>
-                    <button
-                      className="button secondary"
-                      onClick={checkRepository}
-                      disabled={busy || !form.repositoryUrl}
-                    >
-                      <ShieldCheck size={16} />
-                      Probar remoto Git
-                    </button>
-                  </div>
-                  {form.repositoryVerified && (
-                    <Notice kind="success">Remoto Git accesible.</Notice>
-                  )}
+                  <button className="button secondary" onClick={() => editRepository()} disabled={busy}>
+                    Añadir repositorio
+                  </button>
                 </div>
-              )}
+                <TextField
+                  label="Carpeta de trabajo compartida"
+                  value={form.workspaceRoot}
+                  onChange={(value) => update("workspaceRoot", value)}
+                  placeholder="C:/AgentWorkspaces"
+                  required
+                  hint="Cada repositorio mantiene su carpeta local y rama base."
+                />
+                <div className="repository-manager-list">
+                  {repositories.map((repository) => (
+                    <div className="repository-manager-row" key={repository.name}>
+                      <div className="repository-manager-copy">
+                        <strong>{repository.name}</strong>
+                        <span>{repository.url}</span>
+                        <small>Rama {repository.base_branch} · {repository.local_path}{repository.credentials_configured ? " · credenciales guardadas" : ""}</small>
+                      </div>
+                      <div className="repository-manager-actions">
+                        <button className="button secondary" onClick={() => editRepository(repository)} disabled={busy}>Editar</button>
+                        <button className="button ghost" onClick={() => deleteRepository(repository.name)} disabled={busy || repositories.length < 2}>Eliminar</button>
+                      </div>
+                    </div>
+                  ))}
+                  {repositories.length === 0 && <p className="repository-muted">Aún no hay repositorios configurados.</p>}
+                </div>
+                {repositoryEditorOpen && (
+                  <div className="repository-editor">
+                    <div className="section-title">
+                      <div><h3>{editingRepository ? `Editar ${editingRepository}` : "Nuevo repositorio"}</h3><p>El nombre interno se mantiene estable para conservar asociaciones y prompts.</p></div>
+                      <button className="button ghost" onClick={() => editRepository()}>Cancelar</button>
+                    </div>
+                    <div className="field-grid">
+                      <TextField label="Nombre interno" value={repositoryDraft.name} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, name: value })); }} placeholder="backend" required disabled={Boolean(editingRepository)} />
+                      <TextField label="URL Git del repositorio" value={repositoryDraft.url} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, url: value })); }} placeholder="https://github.com/empresa/repo.git" required hint="Admite HTTPS y SSH; no incluyas el token en la URL." />
+                      <TextField label="Rama base" value={repositoryDraft.base_branch} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, base_branch: value })); }} placeholder="main" required />
+                      <TextField label="Carpeta local del repositorio" value={repositoryDraft.local_path} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, local_path: value })); }} placeholder="C:/AgentRepos/backend" required hint="Frog clonará o actualizará aquí el remoto." />
+                      <TextField label="Usuario Git (opcional)" value={repositoryDraft.git_username} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, git_username: value })); }} placeholder={repositories.find((item) => item.name === editingRepository)?.credentials_configured ? "Credencial guardada; opcional" : "Solo para un repositorio privado"} />
+                      <TextField label="Token Git (opcional)" value={repositoryDraft.git_token} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, git_token: value })); }} type="password" placeholder="Se guarda localmente en .env" />
+                    </div>
+                    <div className="provider-actions">
+                      <span className="help-text">Las credenciales se guardan por repositorio en el archivo local .env.</span>
+                      <div className="repository-manager-actions">
+                        <button className="button secondary" onClick={checkRepositoryDraft} disabled={busy || !repositoryDraft.url}>Probar remoto Git</button>
+                        <button className="button primary" onClick={saveRepository} disabled={busy || !repositoryDraft.name || !repositoryDraft.local_path || !repositoryDraft.url || !repositoryDraft.base_branch || !repositoryVerified}>Guardar repositorio</button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {repositoryMessage && <p className="repository-manager-message" role="status">{repositoryMessage}</p>}
+              </div>
               {form.bitbucketEnabled && (
                 <div className="provider-panel compact-panel">
                   <div className="provider-heading">
@@ -1220,7 +1359,9 @@ export function Setup() {
                     (form.bitbucketEnabled && !checks.bitbucket) ||
                     (form.linearEnabled && !checks.linear) ||
                     (form.githubEnabled && !checks.github) ||
-                    ((form.jiraEnabled || form.linearEnabled || form.githubEnabled) && !form.repositoryVerified)
+                    (form.jiraEnabled && !repositories.some((item) => item.name === form.jiraRepositoryName)) ||
+                    (form.linearEnabled && !repositories.some((item) => item.name === form.linearRepositoryName)) ||
+                    (form.githubEnabled && repositories.length === 0)
                   }
                 >
                   {busy && <LoaderCircle className="spin" size={16} />}

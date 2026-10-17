@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -33,7 +34,7 @@ _DEFAULT_LINEAR_URL = "https://api.linear.app/graphql"
 _DEFAULT_GITHUB_API_URL = "https://api.github.com"
 
 
-def create_setup_router(config_path: Path) -> APIRouter:
+def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter:
     router = APIRouter()
     static_dir = Path(__file__).with_name("static")
     if static_dir.is_dir():
@@ -56,6 +57,7 @@ def create_setup_router(config_path: Path) -> APIRouter:
         linear = configuration.get("linear", {})
         github = configuration.get("github", {})
         repositories = configuration.get("repositories", {})
+        repository_items = _repository_items(config_path, configuration)
         repository_name = (
             next(iter(repositories), "my-repository")
             if isinstance(repositories, dict)
@@ -101,6 +103,7 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     config_path, repository
                 ),
             },
+            "repositories": repository_items,
             "cli": {
                 name: {"installed": shutil.which(executable) is not None}
                 for name, (executable, _) in _CLI_COMMANDS.items()
@@ -121,6 +124,7 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     _DEFAULT_JIRA_URL,
                 ),
                 "project_key": _first_jira_project(configuration),
+                "repository": _jira_repository(configuration),
                 "jql": jira.get("jql", "project = PROJECT")
                 if isinstance(jira, dict)
                 else "project = PROJECT",
@@ -169,6 +173,7 @@ def create_setup_router(config_path: Path) -> APIRouter:
                 "project_id": linear.get("project_id", "")
                 if isinstance(linear, dict)
                 else "",
+                "repository": _linear_repository(linear),
                 "ready_label": linear.get("ready_label", "agent-ready")
                 if isinstance(linear, dict)
                 else "agent-ready",
@@ -409,6 +414,26 @@ def create_setup_router(config_path: Path) -> APIRouter:
         repository_url = _validate_git_url(body.get("url"))
         username = body.get("username")
         token = body.get("token")
+        repository_name = body.get("repository_name")
+        configuration = _existing_configuration(config_path)
+        repositories = configuration.get("repositories")
+        selected = (
+            repositories.get(repository_name)
+            if isinstance(repositories, dict) and isinstance(repository_name, str)
+            else None
+        )
+        credentials = selected.get("credentials") if isinstance(selected, dict) else None
+        if not isinstance(credentials, dict):
+            credentials = {
+                "username_env": "REPOSITORY_GIT_USER",
+                "password_env": "REPOSITORY_GIT_TOKEN",
+            }
+        if not username:
+            env_name = credentials.get("username_env")
+            username = _existing_env(config_path, env_name) if isinstance(env_name, str) else None
+        if not token:
+            env_name = credentials.get("password_env")
+            token = _existing_env(config_path, env_name) if isinstance(env_name, str) else None
         if bool(username) != bool(token):
             raise HTTPException(
                 status_code=400,
@@ -458,6 +483,116 @@ def create_setup_router(config_path: Path) -> APIRouter:
                 detail="No se pudo leer el remoto. Comprueba la URL y los permisos Git.",
             )
         return {"message": "Remoto Git accesible."}
+
+    @router.put("/api/setup/repositories")
+    def save_repository(body: dict[str, Any]) -> dict[str, Any]:
+        name = _required_identifier(body.get("name"), "name")
+        url = _validate_git_url(body.get("url"))
+        local_path = _required_text(body.get("local_path"), "local_path")
+        base_branch = _required_branch(body.get("base_branch", "main"))
+        if not body.get("verified"):
+            raise HTTPException(
+                status_code=400, detail="Comprueba el acceso al remoto antes de guardar."
+            )
+
+        configuration = _existing_configuration(config_path)
+        repositories = configuration.get("repositories")
+        if not isinstance(repositories, dict):
+            repositories = {}
+        if any(key.casefold() == name.casefold() and key != name for key in repositories):
+            raise HTTPException(status_code=400, detail="Ya existe un repositorio con ese nombre.")
+        path_key = os.path.normcase(os.path.normpath(local_path))
+        for existing_name, settings in repositories.items():
+            if existing_name != name and isinstance(settings, dict):
+                existing_path = settings.get("local_path")
+                if isinstance(existing_path, str) and os.path.normcase(
+                    os.path.normpath(existing_path)
+                ) == path_key:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"La carpeta local ya está asignada a {existing_name}.",
+                    )
+
+        current = repositories.get(name, {})
+        if not isinstance(current, dict):
+            current = {}
+        updated = {
+            **configuration,
+            "workspace_root": _required_text(
+                body.get("workspace_root", configuration.get("workspace_root", "./workspaces")),
+                "workspace_root",
+            ),
+            "repositories": {
+                **repositories,
+                name: {
+                    **current,
+                    "local_path": local_path,
+                    "url": url,
+                    "base_branch": base_branch,
+                },
+            },
+        }
+        username, token = body.get("git_username"), body.get("git_token")
+        env_values: dict[str, str] = {}
+        if username or token:
+            if not username or not token:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Para repositorios privados, configura usuario y token juntos.",
+                )
+            digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12].upper()
+            username_env, token_env = f"FROG_REPO_{digest}_GIT_USER", f"FROG_REPO_{digest}_GIT_TOKEN"
+            env_values[username_env] = _required_secret(username, "git_username")
+            env_values[token_env] = _required_secret(token, "git_token")
+            updated["repositories"][name]["credentials"] = {
+                "username_env": username_env,
+                "password_env": token_env,
+            }
+        if repository_actions is not None:
+            try:
+                repository_actions.validate_configuration_change(updated)
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+        _write_configuration(config_path, updated)
+        if env_values:
+            _write_env(config_path.parent / ".env", env_values)
+        if repository_actions is not None:
+            repository_actions.reload_configuration(updated)
+        return {
+            "repository": next(
+                item
+                for item in _repository_items(config_path, updated)
+                if item["name"] == name
+            ),
+            "message": (
+                "Repositorio guardado. Las acciones del catálogo ya están actualizadas."
+                if repository_actions is not None
+                else "Repositorio guardado. Reinicia la plataforma para cargarlo."
+            ),
+        }
+
+    @router.delete("/api/setup/repositories/{name}")
+    def delete_repository(name: str) -> dict[str, str]:
+        configuration = _existing_configuration(config_path)
+        repositories = configuration.get("repositories")
+        if not isinstance(repositories, dict) or name not in repositories:
+            raise HTTPException(status_code=404, detail="Repositorio no encontrado.")
+        references = _repository_bindings(configuration, name)
+        if references:
+            raise HTTPException(
+                status_code=409,
+                detail="Desvincula primero este repositorio de " + ", ".join(references) + ".",
+            )
+        updated = {**configuration, "repositories": {key: value for key, value in repositories.items() if key != name}}
+        if repository_actions is not None:
+            try:
+                repository_actions.validate_configuration_change(updated)
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+        _write_configuration(config_path, updated)
+        if repository_actions is not None:
+            repository_actions.reload_configuration(updated)
+        return {"message": "Repositorio eliminado. Se conservan los informes y sus prompts personalizados."}
 
     @router.post("/api/setup/save")
     def save_setup(body: dict[str, Any]) -> dict[str, str]:
@@ -529,47 +664,63 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     detail=f"Prueba la conexión {provider_name} antes de guardar.",
                 )
         repository_name = None
+        managed_repositories = bool(body.get("repositories_managed"))
         if (
             body.get("jira_enabled")
             or body.get("linear_enabled")
             or body.get("github_enabled")
         ):
-            repository_url = _validate_git_url(body.get("repository_url"))
-            if not body.get("repository_verified"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Prueba el acceso al repositorio Git antes de guardar.",
-                )
-            repository_name = _required_identifier(
-                body.get("repository_name"), "repository_name"
-            )
-            repository_local_path = _required_text(
-                body.get("repository_local_path"), "repository_local_path"
-            )
-            base_branch = _required_branch(body.get("base_branch", "main"))
-            workspace_root = _required_text(
-                body.get("workspace_root"), "workspace_root"
-            )
             repositories = configuration.get("repositories")
-            current = (
-                repositories.get(repository_name, {})
-                if isinstance(repositories, dict)
-                else {}
-            )
-            configuration.update(
-                {
-                    "workspace_root": workspace_root,
-                    "repositories": {
-                        **(repositories if isinstance(repositories, dict) else {}),
-                        repository_name: {
-                            **(current if isinstance(current, dict) else {}),
-                            "local_path": repository_local_path,
-                            "url": repository_url,
-                            "base_branch": base_branch,
+            if managed_repositories:
+                candidate = (
+                    body.get("jira_repository_name")
+                    if body.get("jira_enabled")
+                    else body.get("linear_repository_name")
+                    if body.get("linear_enabled")
+                    else body.get("repository_name")
+                )
+                repository_name = _required_identifier(candidate, "repository_name")
+                if not isinstance(repositories, dict) or repository_name not in repositories:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Selecciona un repositorio configurado para las tareas.",
+                    )
+            else:
+                repository_url = _validate_git_url(body.get("repository_url"))
+                if not body.get("repository_verified"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Prueba el acceso al repositorio Git antes de guardar.",
+                    )
+                repository_name = _required_identifier(
+                    body.get("repository_name"), "repository_name"
+                )
+                repository_local_path = _required_text(
+                    body.get("repository_local_path"), "repository_local_path"
+                )
+                base_branch = _required_branch(body.get("base_branch", "main"))
+                workspace_root = _required_text(
+                    body.get("workspace_root"), "workspace_root"
+                )
+                current = (
+                    repositories.get(repository_name, {})
+                    if isinstance(repositories, dict)
+                    else {}
+                )
+                configuration.update(
+                    {
+                        "workspace_root": workspace_root,
+                        "repositories": {
+                            **(repositories if isinstance(repositories, dict) else {}),
+                            repository_name: {
+                                **(current if isinstance(current, dict) else {}),
+                                "local_path": repository_local_path,
+                                "url": repository_url,
+                                "base_branch": base_branch,
+                            },
                         },
-                    },
-                }
-            )
+                    }
+                )
 
         if body.get("jira_enabled"):
             if not body.get("jira_verified"):
@@ -614,7 +765,11 @@ def create_setup_router(config_path: Path) -> APIRouter:
                             if isinstance(configuration.get("jira_projects"), dict)
                             else {}
                         ),
-                        project_key: {"repository": repository_name},
+                        project_key: {
+                            "repository": (
+                                body.get("jira_repository_name") or repository_name
+                            )
+                        },
                     },
                     "jira": {
                         **(
@@ -731,7 +886,9 @@ def create_setup_router(config_path: Path) -> APIRouter:
                 {
                     "team_id": team_id,
                     "project_id": project_id,
-                    "repository": repository_name,
+                    "repository": (
+                        body.get("linear_repository_name") or repository_name
+                    ),
                 }
             )
             configuration["linear"] = {
@@ -834,16 +991,20 @@ def create_setup_router(config_path: Path) -> APIRouter:
                     "username_env": "REPOSITORY_GIT_USER",
                     "password_env": "REPOSITORY_GIT_TOKEN",
                 }
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(
-            json.dumps(configuration, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        if repository_actions is not None:
+            try:
+                repository_actions.validate_configuration_change(configuration)
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+        _write_configuration(config_path, configuration)
         _write_env(config_path.parent / ".env", env_values)
+        if repository_actions is not None:
+            repository_actions.reload_configuration(configuration)
         return {
             "message": "Configuración guardada.",
             "config_path": str(config_path),
             "next_command": f'python -m app run --config "{config_path}"',
+            "restart_required": True,
         }
 
     return router
@@ -1002,6 +1163,97 @@ def _required_branch(value: Any) -> str:
 def _first_jira_project(configuration: dict[str, Any]) -> str:
     projects = configuration.get("jira_projects")
     return next(iter(projects), "PROJECT") if isinstance(projects, dict) else "PROJECT"
+
+
+def _repository_items(config_path: Path, configuration: dict[str, Any]) -> list[dict[str, Any]]:
+    repositories = configuration.get("repositories")
+    if not isinstance(repositories, dict):
+        return []
+    return [
+        {
+            "name": name,
+            "local_path": settings.get("local_path", ""),
+            "url": settings.get("url", settings.get("remote_url", "")),
+            "base_branch": settings.get("base_branch", "main"),
+            "credentials_configured": _repository_credentials_configured(
+                config_path, settings
+            ),
+        }
+        for name, settings in repositories.items()
+        if isinstance(name, str) and isinstance(settings, dict)
+    ]
+
+
+def _jira_repository(configuration: dict[str, Any]) -> str:
+    project_key = _first_jira_project(configuration)
+    projects = configuration.get("jira_projects")
+    project = projects.get(project_key) if isinstance(projects, dict) else None
+    if isinstance(project, dict) and isinstance(project.get("repository"), str):
+        return project["repository"]
+    repositories = configuration.get("repositories")
+    return next(iter(repositories), "") if isinstance(repositories, dict) else ""
+
+
+def _linear_repository(settings: Any) -> str:
+    if not isinstance(settings, dict):
+        return ""
+    bindings = settings.get("repositories")
+    if isinstance(bindings, list):
+        team_id, project_id = settings.get("team_id"), settings.get("project_id")
+        selected = next(
+            (
+                item
+                for item in bindings
+                if isinstance(item, dict)
+                and item.get("team_id") == team_id
+                and item.get("project_id") == project_id
+            ),
+            None,
+        )
+        if selected is None:
+            selected = next((item for item in bindings if isinstance(item, dict)), None)
+        if isinstance(selected, dict) and isinstance(selected.get("repository"), str):
+            return selected["repository"]
+    return ""
+
+
+def _repository_bindings(configuration: dict[str, Any], name: str) -> list[str]:
+    references = []
+    projects = configuration.get("jira_projects")
+    if isinstance(projects, dict):
+        for key, settings in projects.items():
+            if not isinstance(settings, dict):
+                continue
+            if settings.get("repository") == name or name in (
+                settings.get("component_repositories", {}).values()
+                if isinstance(settings.get("component_repositories"), dict)
+                else ()
+            ):
+                references.append(f"el proyecto Jira {key}")
+    linear = configuration.get("linear")
+    bindings = linear.get("repositories") if isinstance(linear, dict) else None
+    if isinstance(bindings, list):
+        for binding in bindings:
+            if isinstance(binding, dict) and binding.get("repository") == name:
+                references.append(
+                    "el binding de Linear "
+                    + "/".join(
+                        str(value)
+                        for value in (binding.get("team_id"), binding.get("project_id"))
+                        if value
+                    )
+                )
+    return references
+
+
+def _write_configuration(path: Path, configuration: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps(configuration, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
 
 
 def _clean_url(value: str, fallback: str) -> str:

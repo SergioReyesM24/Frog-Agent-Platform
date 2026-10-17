@@ -333,7 +333,7 @@ def create_app(
     if setup_path is not None:
         from app.web.setup import create_setup_router
 
-        app.include_router(create_setup_router(setup_path))
+        app.include_router(create_setup_router(setup_path, repository_actions))
     for router in routers:
         app.include_router(router)
 

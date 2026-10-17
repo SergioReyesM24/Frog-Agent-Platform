@@ -200,6 +200,33 @@ class RepositoryActions:
             )
         return ActionTemplate.model_validate(common).model_dump()
 
+    def validate_configuration_change(self, configuration):
+        """Build the next catalog and reject changes that would disrupt active jobs."""
+        catalog = RepositoryCatalog(configuration)
+        with self._lock:
+            current = self.configuration.get("repositories", {})
+            updated = configuration.get("repositories", {})
+            for job in self._jobs.values():
+                name = job.get("repository")
+                if job.get("status") in ACTIVE_STATUSES and (
+                    not isinstance(updated, dict)
+                    or name not in updated
+                    or not isinstance(current, dict)
+                    or current.get(name) != updated.get(name)
+                ):
+                    raise ValueError(
+                        f"No se puede modificar {name} mientras tenga acciones en curso"
+                    )
+        return catalog
+
+    def reload_configuration(self, configuration=None):
+        """Refresh repository actions after setup writes a validated configuration."""
+        configuration = configuration or load_configuration(self.config_path)
+        catalog = self.validate_configuration_change(configuration)
+        with self._lock:
+            self.configuration = configuration
+            self.catalog = catalog
+
     def describe(self):
         with self._lock:
             repositories = []

@@ -23,7 +23,7 @@
   --info: #35618a;
   --info-soft: #edf5fc;
   --info-line: #c3d7e9;
-  --texture: #00000009;
+  --texture: #00000026;
   --blue: var(--accent);
   --green: var(--accent);
 }
@@ -50,11 +50,11 @@
   --info: #a0c8ec;
   --info-soft: #1e2832;
   --info-line: #3b5368;
-  --texture: #ffffff09;
+  --texture: #ffffff24;
 }
 * { box-sizing: border-box; }
 body.platform-page { margin: 0; min-width: 320px; min-height: 100vh; border: 0; color: var(--ink); background: var(--canvas); font-size: 14px; line-height: 1.5; }
-body.platform-page::before { content: ""; position: fixed; inset: 72px 0 0 232px; z-index: -1; pointer-events: none; background: radial-gradient(var(--texture) 1px, transparent 1px); background-size: 24px 24px; }
+body.platform-page::before { content: ""; position: fixed; inset: 72px 0 0 232px; z-index: -1; pointer-events: none; background: radial-gradient(var(--texture) 1.25px, transparent 1.5px); background-size: 24px 24px; }
 a { color: inherit; }
 button, input { font: inherit; }
 button, a, input, summary { -webkit-tap-highlight-color: transparent; }
@@ -73,16 +73,11 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
 .platform-local { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; font-size: 11px; color: var(--muted); }
 .platform-local > span { width: 6px; height: 6px; border: 1px solid var(--muted); border-radius: 50%; }
 .platform-sidebar { position: fixed; z-index: 10; inset: 72px auto 0 0; width: 232px; display: flex; flex-direction: column; padding: 28px 16px 20px; background: var(--surface); border-right: 1px solid var(--line); }
-.platform-workspace { display: flex; align-items: center; gap: 11px; margin: 0 8px 38px; }
-.platform-workspace-icon { width: 33px; height: 33px; display: grid; place-items: center; flex: none; }
-.platform-workspace-icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.platform-workspace strong { display: block; font-size: 12px; font-weight: 600; }
-.platform-workspace small { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; }
 .platform-nav-label { padding: 0 12px; margin: 0 0 12px; }
 .platform-nav { display: grid; gap: 6px; }
 .platform-nav a { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid transparent; border-radius: 8px; text-decoration: none; color: var(--muted); font-size: 12px; }
 .platform-nav a:hover { background: var(--surface-raised); color: var(--ink); }
-.platform-nav a[aria-current] { background: var(--surface-raised); border-color: var(--line); color: var(--ink); box-shadow: inset 3px 0 var(--accent); }
+.platform-nav a[aria-current] { background: var(--surface-raised); border-color: var(--accent); color: var(--ink); }
 .platform-nav a[aria-disabled] { opacity: .45; cursor: not-allowed; }
 .platform-nav svg { width: 17px; height: 17px; flex: none; }
 .platform-nav-arrow { margin-left: auto; opacity: .6; }
@@ -92,7 +87,7 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
 .platform-version { font-size: 8px; }
 .platform-orbit { width: 100px; height: 100px; border: 1px solid var(--line); border-radius: 50%; position: relative; display: grid; place-items: center; background: var(--surface-inset); }
 .platform-orbit::before { content: ""; position: absolute; inset: 13px; border: 1px dashed var(--line-strong); border-radius: 50%; animation: orbit 40s linear infinite; }
-.platform-orbit::after { content: ""; position: absolute; top: -3px; width: 5px; height: 5px; background: var(--accent); border-radius: 50%; box-shadow: 0 0 15px #00000018; }
+.platform-orbit::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: radial-gradient(circle at 50% 4px, var(--accent) 3px, transparent 3.5px); animation: orbit 12s linear infinite; }
 .platform-orbit span { color: var(--ink); font-size: 36px; }
 .platform-content { margin: 72px 0 0 232px; min-height: calc(100vh - 72px); padding: 38px 44px 55px; max-width: 1680px; }
 .platform-content > .shell, .platform-content #root > .shell { max-width: none; min-height: auto; padding: 0; margin: 0; }
@@ -111,7 +106,7 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
   .platform-brand-name { font-size: 18px; }
   .platform-brand-secondary { font-size: 12px; }
   .platform-sidebar { position: sticky; top: 0; width: 100%; padding: 8px 15px; border-right: 0; border-bottom: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(16px); }
-  .platform-workspace, .platform-nav-label, .platform-sidebar-bottom { display: none; }
+  .platform-nav-label, .platform-sidebar-bottom { display: none; }
   .platform-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
   .platform-nav a { padding: 10px 4px; justify-content: center; gap: 6px; font-size: 11px; }
   .platform-nav-arrow { display: none; }
