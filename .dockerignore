@@ -3,6 +3,7 @@
 !Dockerfile.runner
 !.dockerignore
 !requirements.txt
+!requirements-runner.txt
 !requirements-docker.lock
 !config.example.json
 !app/

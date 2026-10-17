@@ -28,7 +28,7 @@ RUN apt-get update \
     && chown runner:runner /home/runner /home/runner/.codex \
         /home/runner/.claude /workspace
 
-COPY requirements.txt /opt/runner-requirements.txt
+COPY requirements-runner.txt /opt/runner-requirements.txt
 COPY requirements-docker.lock /opt/runner-constraints.txt
 RUN python -m venv /opt/runner-venv \
     && /opt/runner-venv/bin/python -m pip --disable-pip-version-check \

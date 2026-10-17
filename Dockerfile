@@ -9,6 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /opt/test-requirements.txt
+COPY requirements-runner.txt /opt/requirements-runner.txt
 COPY requirements-docker.lock /opt/test-constraints.txt
 RUN python -m venv /opt/test-venv \
     && /opt/test-venv/bin/python -m pip --disable-pip-version-check install --no-cache-dir -c /opt/test-constraints.txt -r /opt/test-requirements.txt

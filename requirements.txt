@@ -1,12 +1,3 @@
-fastapi
-uvicorn
-httpx
-pytest
+-r requirements-runner.txt
 mypy
-pydantic>=2
-PyYAML>=6
 types-PyYAML
-SQLAlchemy>=2
-psycopg[binary]>=3.2,<4
-mcp>=1.30,<2
-uv>=0.12,<0.13
