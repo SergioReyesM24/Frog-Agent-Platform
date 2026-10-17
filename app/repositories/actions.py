@@ -58,7 +58,22 @@ DEFAULT_TEMPLATES = {
     "dead-code": (
         "Detección de código muerto",
         "reviewer",
-        "Inspect the entire repository for unreachable code, unused exports, obsolete modules and redundant dependencies. Check entry points, public APIs, reflection, dynamic imports and build configuration before claiming code is unused. Report file and line, reference evidence, confidence, removal risks and suggested changes. State coverage and limitations.",
+        "Audit the entire repository for unreachable code, unused exports, obsolete modules and redundant dependencies. Trace indirect references through entry points, public APIs, enums, constants, wrappers, aliases, schemas, reflection, dynamic imports and build configuration. Check git history, tests, overlapping work and available runtime or production evidence before claiming code is unused. Preserve compatibility paths, fallbacks, kill switches and operational safeguards unless evidence proves they are safe to remove. Do not infer non-use from a missing static reference. Group verified candidates by file or owner, and report exact locations, evidence, confidence, impact, removal risks and validation steps. Mark anything needing external telemetry or human confirmation as unverified. Do not edit files. State inspected scope and limitations.",
+    ),
+    "stale-experiments": (
+        "Detección de experimentos obsoletos",
+        "investigator",
+        "Audit the entire repository for stale, constant, abandoned or fully shipped feature flags, experiments, gates, configurations and layers. Trace indirect use through dependent flags, enums, constants, wrappers, aliases, schemas, dynamically assembled names and cross-service consumers. Reconcile repository references with available live configuration, git history, tests, telemetry and overlapping changes. Preserve kill switches, incident mitigations, SDK fallbacks, local overrides and other operational safeguards. Never claim a remote flag is stale when its current configuration or production use cannot be verified; list the missing evidence and require human review. Rank verified candidates by evidence, production impact and estimated benefit only when measurements support it. Produce a Markdown report with exact callsites, owners if discoverable, dependencies, evidence, risks and validation steps. Do not edit files or live services. State inspected scope and limitations.",
+    ),
+    "flaky-tests": (
+        "Investigación de tests inestables",
+        "investigator",
+        "Inspect available CI history, test reports, logs and repository test code to identify flaky tests. If CI history is not available in this workspace, say so and use only evidence present in the repository; do not label a test flaky based on a single failure. For each candidate, include repeated outcomes, failure signatures, environment or ordering dependencies, exact test locations, confidence and a simple reproducible cause. Focus on clear fixes for simple issues rather than attempting an exhaustive cleanup. Recommend the smallest fix and a validation plan, and distinguish confirmed flakiness from suspicious tests. Do not edit files. State inspected CI sources, scope and limitations.",
+    ),
+    "ci-optimization": (
+        "Optimización de CI",
+        "investigator",
+        "Inspect this repository's CI workflows, build and test configuration, caches, scripts and any available CI run history. Identify practical changes that could reduce CI runtime or resource use while keeping coverage and validation intact. Rank ideas by estimated CI minutes saved per day only when run frequency and duration data support the estimate; otherwise rank qualitatively and state what data is missing. For each idea, cite the workflow or command, explain the likely bottleneck, expected benefit, confidence, risks and a way to measure the result. Prefer small changes with measurable outcomes; do not trade away tests, checks or reliability for speed. Do not edit files. State inspected history, scope and limitations.",
     ),
     "corrections": (
         "Correcciones desde un informe",

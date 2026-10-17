@@ -196,6 +196,16 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     agent_runner = create_agent_runner(
         config, config_path, shutdown_event=cancellation.event
     )
+    from app.runtime.recovery import RuntimeRecoveryWorker
+    from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
+    from app.integrations.trackers.recovery import recovered_tracker_services
+
+    recovery_settings = DockerRunnerSettings.from_configuration(config) if config.get("agent_runner", {}).get("backend") == "docker" else DockerRunnerSettings()
+    runtime_recovery_worker = RuntimeRecoveryWorker(
+        store, registry, config_path,
+        lambda stop: DockerAgentRunner(config, config_path.resolve().parent, settings=recovery_settings, shutdown_event=stop),
+        lambda execution: recovered_tracker_services(config, execution, store),
+    )
     _require_agent_cli_availability(config)
 
     jira_poller = None
@@ -459,6 +469,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             workspace_retention=workspace_retention,
             setup_path=config_path.resolve(),
             repository_actions=repository_actions,
+            runtime_recovery_worker=runtime_recovery_worker,
         ),
         host=_server_host(),
         port=server_port,

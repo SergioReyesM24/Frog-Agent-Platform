@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from app.runtime.task_runtime import ObservationPaused
+
 from app.agents.configuration import (
     configured_agent_planner,
     create_configured_agents,
@@ -215,6 +217,7 @@ def run_linear_issue(
             store=run_store,
         )
         fallback_reporter = LinearTaskReporter(client)
+        from app.integrations.forges.publication import publish_configured_pull_request
         try:
             return run_persisted_execution(
                 agent_runner,
@@ -222,10 +225,14 @@ def run_linear_issue(
                 local,
                 run_store,
                 registry=registry,
+                reporter=fallback_reporter,
+                pull_request_publisher=lambda execution_id: publish_configured_pull_request(config, run_store, execution_id),
                 failure_reporter=lambda details: fallback_reporter.failed(
                     item, "runner", "RUNNER_FAILED", details
                 ),
             )
+        except ObservationPaused:
+            raise
         except Exception:
             if registry is not None:
                 identity = RunIdentity(item.source, item.connection_id, item.external_id)

@@ -1,6 +1,6 @@
 """Durable work-item and workflow history for supported SQL databases."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -22,6 +22,7 @@ from sqlalchemy import (
     create_engine,
     delete,
     event,
+    false,
     func,
     insert,
     select,
@@ -77,6 +78,14 @@ _task_executions = Table(
     Column("error", String),
     Column("runtime_backend", String),
     Column("runtime_id", String),
+    Column("runtime_metadata", JSON),
+    Column("runtime_cleaned_at", String),
+    Column("tracker_finalized_at", String),
+    Column("pull_request", JSON),
+    Column("validation_status", String, nullable=False, default="NOT_RUN"),
+    Column("publication_status", String, nullable=False, default="NOT_PUSHED"),
+    Column("result_branch", String),
+    Column("result_commit_sha", String),
     Column("created_at", String, nullable=False),
     Column("started_at", String),
     Column("finished_at", String),
@@ -95,6 +104,21 @@ _runner_events = Table(
     Column("payload", JSON, nullable=False),
     Column("payload_hash", String, nullable=False),
     Column("received_at", String, nullable=False),
+)
+_runner_entities = Table(
+    "runner_entities",
+    _metadata,
+    Column("execution_id", ForeignKey("task_executions.execution_id", ondelete="CASCADE"), primary_key=True),
+    Column("entity", String, primary_key=True),
+    Column("runner_id", Integer, primary_key=True),
+    Column("host_id", Integer, nullable=False),
+)
+_runner_report_deliveries = Table(
+    "runner_report_deliveries",
+    _metadata,
+    Column("execution_id", ForeignKey("task_executions.execution_id", ondelete="CASCADE"), primary_key=True),
+    Column("sequence", Integer, primary_key=True),
+    Column("published_at", String, nullable=False),
 )
 Index(
     "uq_task_executions_work_item_attempt",
@@ -787,8 +811,10 @@ class RunStore:
             )
 
     def __init__(
-        self, database: Path | str | URL, *, initialize_schema: bool = True
+        self, database: Path | str | URL, *, initialize_schema: bool = True,
+        on_event: Callable[[int], None] | None = None,
     ):
+        self._on_event = on_event
         database_url: str | URL
         if isinstance(database, URL) or isinstance(database, str) and "://" in database:
             database_url = database
@@ -872,7 +898,15 @@ class RunStore:
                 for name, sql_type in (
                     ("runtime_backend", "VARCHAR"),
                     ("runtime_id", "VARCHAR"),
+                    ("runtime_metadata", "JSON"),
+                    ("runtime_cleaned_at", "VARCHAR"),
+                    ("tracker_finalized_at", "VARCHAR"),
+                    ("pull_request", "JSON"),
                     ("work_item_db_id", "INTEGER"),
+                    ("validation_status", "VARCHAR NOT NULL DEFAULT 'UNKNOWN'"),
+                    ("publication_status", "VARCHAR NOT NULL DEFAULT 'UNKNOWN'"),
+                    ("result_branch", "VARCHAR"),
+                    ("result_commit_sha", "VARCHAR"),
                 ):
                     if name not in execution_columns:
                         connection.exec_driver_sql(
@@ -1050,11 +1084,11 @@ class RunStore:
         self, execution_id: str, status: str, error: str | None = None
     ) -> None:
         """Close the execution and any child workflow/step left running atomically."""
-        if status not in {"SUCCESS", "FAILED", "CANCELLED"}:
+        if status not in {"SUCCESS", "FAILED", "CANCELLED", "INTERRUPTED"}:
             raise ValueError("Unsupported terminal task execution status")
         safe_error = redact_output(error)[-4000:] if error else None
         timestamp = _now()
-        child_status = "INTERRUPTED" if status == "CANCELLED" else "FAILED"
+        child_status = "INTERRUPTED" if status in {"CANCELLED", "INTERRUPTED"} else "FAILED"
         child_error = safe_error or (
             "Runner terminated before workflow state was finalized"
         )
@@ -1062,11 +1096,15 @@ class RunStore:
             result = connection.execute(
                 update(_task_executions)
                 .where(_task_executions.c.execution_id == execution_id)
-                .where(_task_executions.c.status == "RUNNING")
+                .where(_task_executions.c.status.in_(("QUEUED", "RUNNING")))
                 .values(status=status, error=safe_error, finished_at=timestamp)
             )
             if result.rowcount != 1:
-                raise ValueError("Task execution status transition is invalid")
+                existing = connection.execute(select(_task_executions.c.status).where(
+                    _task_executions.c.execution_id == execution_id
+                )).scalar_one_or_none()
+                if existing != status:
+                    raise ValueError("Task execution status transition is invalid")
             running_workflows = select(_workflow_runs.c.id).where(
                 _workflow_runs.c.execution_id == execution_id,
                 _workflow_runs.c.status == "RUNNING",
@@ -1093,11 +1131,15 @@ class RunStore:
             )
 
     def apply_runner_event(self, value: Mapping[str, Any]) -> bool:
-        """Persist one ordered runtime event and import its terminal history once."""
+        """Atomically persist a runtime event and update its durable projections."""
         from app.runtime.events import RunnerEvent
 
         event = RunnerEvent.model_validate(dict(value))
         payload = _redact_json(event.payload)
+        if event.type == "task_report":
+            from app.runtime.reporting import task_report
+
+            task_report.validate_python(payload)
         canonical = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         )
@@ -1139,29 +1181,146 @@ class RunStore:
                 self._import_runner_history(
                     connection, event.execution_id, payload
                 )
+            elif event.type == "execution_history_end":
+                self._import_runner_history(
+                    connection, event.execution_id, self._assemble_runner_history(connection, event)
+                )
+            elif event.type == "registry" and payload.get("operation") == "update":
+                self._project_runner_outcome(connection, event.execution_id, payload.get("fields", {}))
         return True
+
+    def _project_runner_outcome(
+        self, connection: Connection, execution_id: str, fields: Mapping[str, Any]
+    ) -> None:
+        values: dict[str, Any] = {}
+        tests = fields.get("tests_status")
+        if tests in {"RUNNING", "PASS", "FAILED"}:
+            values["validation_status"] = tests
+        push = fields.get("push_status")
+        if push in {"RUNNING", "SUCCESS", "FAILED"}:
+            values["publication_status"] = {
+                "RUNNING": "PUSHING", "SUCCESS": "PUSHED", "FAILED": "FAILED",
+            }[push]
+        for source, target in (("branch", "result_branch"), ("commit_sha", "result_commit_sha")):
+            if isinstance(fields.get(source), str):
+                values[target] = fields[source]
+        if values:
+            connection.execute(update(_task_executions)
+                               .where(_task_executions.c.execution_id == execution_id).values(**values))
+
+    def _assemble_runner_history(self, connection: Connection, event) -> Mapping[str, Any]:
+        """Assemble committed frames; an incomplete transfer cannot commit its end."""
+        header = connection.execute(
+            select(_runner_events)
+            .where(_runner_events.c.execution_id == event.execution_id)
+            .where(_runner_events.c.type == "execution_history_start")
+            .where(_runner_events.c.sequence < event.sequence)
+            .order_by(_runner_events.c.sequence.desc()).limit(1)
+        ).mappings().first()
+        if header is None:
+            raise ValueError("Runner history has no header")
+        count = header["payload"].get("chunks")
+        if isinstance(count, bool) or not isinstance(count, int) or not 0 < count <= 100_000:
+            raise ValueError("Runner history chunk count is invalid")
+        rows = connection.execute(
+            select(_runner_events.c.payload)
+            .where(_runner_events.c.execution_id == event.execution_id)
+            .where(_runner_events.c.type == "execution_history_chunk")
+            .where(_runner_events.c.sequence > header["sequence"])
+            .where(_runner_events.c.sequence < event.sequence)
+            .order_by(_runner_events.c.sequence)
+        ).scalars().all()
+        if len(rows) != count or type(event.payload.get("chunks")) is not int or event.payload["chunks"] != count:
+            raise ValueError("Runner history is incomplete")
+        for index, row in enumerate(rows):
+            if type(row.get("index")) is not int or row["index"] != index or not isinstance(row.get("data"), str):
+                raise ValueError("Runner history chunk is invalid")
+        encoded = "".join(row["data"] for row in rows)
+        if hashlib.sha256(encoded.encode("utf-8")).hexdigest() != header["payload"].get("sha256"):
+            raise ValueError("Runner history checksum mismatch")
+        return _require_mapping(json.loads(encoded), "history")
+
+    def runner_report_published(self, execution_id: str, sequence: int) -> bool:
+        with self._engine.connect() as connection:
+            return connection.execute(select(_runner_report_deliveries.c.sequence).where(
+                _runner_report_deliveries.c.execution_id == execution_id,
+                _runner_report_deliveries.c.sequence == sequence,
+            )).scalar_one_or_none() is not None
+
+    def runner_failure_reported(self, execution_id: str) -> bool:
+        if self.runner_report_published(execution_id, 0):
+            return True
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(_runner_events.c.payload).join(
+                _runner_report_deliveries,
+                (_runner_events.c.execution_id == _runner_report_deliveries.c.execution_id)
+                & (_runner_events.c.sequence == _runner_report_deliveries.c.sequence),
+            ).where(_runner_events.c.execution_id == execution_id,
+                    _runner_events.c.type == "task_report")).scalars()
+            return any(row.get("operation") == "failed" for row in rows)
+
+    def mark_runner_report_published(self, execution_id: str, sequence: int) -> None:
+        with self._engine.begin() as connection:
+            _upsert(connection, _runner_report_deliveries, {
+                "execution_id": execution_id, "sequence": sequence, "published_at": _now(),
+            }, ["execution_id", "sequence"])
+
+    def runner_workflow_id(self, execution_id: str, runner_id: int) -> int | None:
+        with self._engine.connect() as connection:
+            return connection.execute(select(_runner_entities.c.host_id).where(
+                _runner_entities.c.execution_id == execution_id,
+                _runner_entities.c.entity == "workflow",
+                _runner_entities.c.runner_id == runner_id,
+            )).scalar_one_or_none()
 
     def export_execution_history(
         self, execution_id: str
     ) -> dict[str, Any]:
         """Return only workflow rows belonging to one disposable worker execution."""
+        return self._export_runner_history(execution_id)
+
+    def export_runner_change(self, execution_id: str, event_id: int) -> dict[str, Any]:
+        """Export the event and affected rows, without resending previous output."""
         with self._engine.connect() as connection:
-            runs = connection.execute(
+            change = connection.execute(
+                select(_events).where(_events.c.id == event_id)
+            ).mappings().one()
+        return self._export_runner_history(execution_id, dict(change))
+
+    def _export_runner_history(
+        self, execution_id: str, change: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        with self._engine.connect() as connection:
+            run_query = (
                 select(_workflow_runs)
                 .where(_workflow_runs.c.execution_id == execution_id)
                 .order_by(_workflow_runs.c.id)
-            ).mappings()
+            )
+            if change is not None:
+                run_query = run_query.where(
+                    _workflow_runs.c.id == change["payload"].get("run_id")
+                )
+            runs = connection.execute(run_query).mappings()
             snapshots: list[dict[str, Any]] = []
             local_work_item_ids: set[int] = set()
             for row in runs:
                 run = dict(row)
                 local_run_id = run["id"]
                 local_work_item_ids.add(run["work_item_id"])
-                steps = connection.execute(
+                step_query = (
                     select(_step_runs)
                     .where(_step_runs.c.workflow_run_id == local_run_id)
                     .order_by(_step_runs.c.id)
-                ).mappings()
+                )
+                if change is not None:
+                    payload = change["payload"]
+                    if "step_run_id" in payload:
+                        step_query = step_query.where(_step_runs.c.id == payload["step_run_id"])
+                    elif "step_id" in payload:
+                        step_query = step_query.where(_step_runs.c.step_id == payload["step_id"])
+                    else:
+                        step_query = step_query.where(false())
+                steps = connection.execute(step_query).mappings()
                 run["steps"] = []
                 run["agent_runs"] = []
                 for step_row in steps:
@@ -1176,10 +1335,15 @@ class RunStore:
                 snapshots.append(run)
             event_rows: list[dict[str, Any]] = []
             for work_item_id in sorted(local_work_item_ids):
-                rows = connection.execute(
+                event_query = (
                     select(_events)
                     .where(_events.c.work_item_id == work_item_id)
                     .order_by(_events.c.id)
+                )
+                if change is not None:
+                    event_query = event_query.where(_events.c.id == change["id"])
+                rows = connection.execute(
+                    event_query
                 ).mappings()
                 event_rows.extend(dict(row) for row in rows)
         return {
@@ -1201,19 +1365,39 @@ class RunStore:
         ).scalar_one_or_none()
         if isinstance(work_item_db_id, bool) or not isinstance(work_item_db_id, int):
             raise ValueError("Execution has no durable work item record")
+        existing_entities = connection.execute(
+            select(_runner_entities).where(_runner_entities.c.execution_id == execution_id)
+        ).mappings().all()
         if connection.execute(
             select(_work_items.c.id).where(_work_items.c.id == work_item_db_id)
         ).scalar_one_or_none() is None:
             raise ValueError("Runner history refers to an unknown work item")
-        if connection.execute(
+        if not existing_entities and connection.execute(
             select(_workflow_runs.c.id)
             .where(_workflow_runs.c.execution_id == execution_id)
             .limit(1)
         ).scalar_one_or_none() is not None:
             return
 
-        run_ids: dict[int, int] = {}
-        step_ids: dict[int, int] = {}
+        entity_ids = {
+            (row["entity"], row["runner_id"]): row["host_id"] for row in existing_entities
+        }
+
+        def merge(entity: str, table: Table, runner_id: int, **values: Any) -> int:
+            key = (entity, runner_id)
+            host_id = entity_ids.get(key)
+            if host_id is None:
+                host_id = _insert_id(connection, table, **values)
+                connection.execute(insert(_runner_entities).values(
+                    execution_id=execution_id, entity=entity, runner_id=runner_id, host_id=host_id
+                ))
+                entity_ids[key] = host_id
+            else:
+                connection.execute(update(table).where(table.c.id == host_id).values(**values))
+            return host_id
+
+        run_ids = {key[1]: value for key, value in entity_ids.items() if key[0] == "workflow"}
+        step_ids = {key[1]: value for key, value in entity_ids.items() if key[0] == "step"}
         for raw_run in runs:
             run = _require_mapping(raw_run, "workflow run")
             old_id = _required_int(run.get("id"), "workflow run id")
@@ -1234,7 +1418,7 @@ class RunStore:
                 if isinstance(run.get("error"), str)
                 else None,
             }
-            run_ids[old_id] = _insert_id(connection, _workflow_runs, **values)
+            run_ids[old_id] = merge("workflow", _workflow_runs, old_id, **values)
 
         for raw_run in runs:
             run = _require_mapping(raw_run, "workflow run")
@@ -1246,9 +1430,10 @@ class RunStore:
             for raw_step in raw_steps:
                 step = _require_mapping(raw_step, "step run")
                 old_id = _required_int(step.get("id"), "step run id")
-                step_ids[old_id] = _insert_id(
-                    connection,
+                step_ids[old_id] = merge(
+                    "step",
                     _step_runs,
+                    old_id,
                     workflow_run_id=new_run_id,
                     step_id=_required_string(step.get("step_id"), "step id"),
                     step_type=_required_string(step.get("step_type"), "step type"),
@@ -1268,9 +1453,10 @@ class RunStore:
                 local_step_id = _required_int(agent.get("step_run_id"), "agent step id")
                 if local_step_id not in step_ids:
                     raise ValueError("Agent run refers to an unknown step")
-                _insert_id(
-                    connection,
+                merge(
+                    "agent",
                     _agent_runs,
+                    _required_int(agent.get("id"), "agent run id"),
                     step_run_id=step_ids[local_step_id],
                     backend=_required_string(agent.get("backend"), "agent backend"),
                     role=_required_string(agent.get("role"), "agent role"),
@@ -1297,9 +1483,19 @@ class RunStore:
             event_payload = _remap_runner_ids(
                 event_row.get("payload"), run_ids, step_ids
             )
-            _insert_id(
-                connection,
+            event_type = _required_string(event_row.get("type"), "event type")
+            facts = {
+                "tests_completed": {"tests_status": "PASS"},
+                "tests_failed": {"tests_status": "FAILED"},
+                "push_completed": {"push_status": "SUCCESS"},
+                "push_failed": {"push_status": "FAILED"},
+                "commit_created": {"commit_sha": event_payload.get("sha")},
+            }
+            self._project_runner_outcome(connection, execution_id, facts.get(event_type, {}))
+            merge(
+                "event",
                 _events,
+                _required_int(event_row.get("id"), "event id"),
                 work_item_id=work_item_db_id,
                 type=_required_string(event_row.get("type"), "event type"),
                 payload=_redact_json(event_payload),
@@ -1321,11 +1517,62 @@ class RunStore:
             result = connection.execute(
                 update(_task_executions)
                 .where(_task_executions.c.execution_id == execution_id)
-                .where(_task_executions.c.status == "RUNNING")
+                .where(_task_executions.c.status.in_(("QUEUED", "RUNNING")))
                 .values(runtime_backend=backend, runtime_id=runtime_id)
             )
             if result.rowcount != 1:
                 raise ValueError("Task execution runtime can only change while running")
+
+    def attach_task_runtime(self, execution_id: str, backend: str, runtime_id: str, metadata: Mapping[str, Any]) -> None:
+        """Make runtime identity durable before starting or observing any work."""
+        if backend != "docker" or not runtime_id.strip():
+            raise ValueError("Invalid task runtime identity")
+        with self._engine.begin() as connection:
+            result = connection.execute(update(_task_executions).where(
+                _task_executions.c.execution_id == execution_id,
+                _task_executions.c.status.in_(("QUEUED", "RUNNING")),
+            ).values(runtime_backend=backend, runtime_id=runtime_id, runtime_metadata=dict(metadata),
+                     status="RUNNING", started_at=func.coalesce(_task_executions.c.started_at, _now())))
+            if result.rowcount != 1:
+                raise ValueError("Cannot attach a runtime to a terminal execution")
+
+    def recoverable_task_runtimes(self) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(_task_executions).where(
+                _task_executions.c.runtime_backend == "docker",
+                (_task_executions.c.runtime_cleaned_at.is_(None)
+                 | _task_executions.c.tracker_finalized_at.is_(None)),
+            )).mappings()
+            return [dict(row) for row in rows]
+
+    def mark_runtime_cleaned(self, execution_id: str) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(update(_task_executions).where(
+                _task_executions.c.execution_id == execution_id,
+                _task_executions.c.status.not_in(("QUEUED", "RUNNING")),
+            ).values(runtime_cleaned_at=_now()))
+
+    def save_execution_pull_request(self, execution_id: str, value: Mapping[str, Any]) -> None:
+        with self._engine.begin() as connection:
+            result = connection.execute(update(_task_executions).where(
+                _task_executions.c.execution_id == execution_id,
+                _task_executions.c.pull_request.is_(None),
+            ).values(pull_request=dict(value)))
+            if result.rowcount != 1:
+                existing = connection.execute(select(_task_executions.c.pull_request).where(
+                    _task_executions.c.execution_id == execution_id
+                )).scalar_one_or_none()
+                if existing != dict(value):
+                    raise ValueError("Execution pull request identity cannot be replaced")
+
+    def mark_tracker_finalized(self, identity: RunIdentity) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(update(_task_executions).where(
+                _task_executions.c.source == identity.source,
+                _task_executions.c.connection_id == identity.connection_id,
+                _task_executions.c.work_item_id == identity.external_id,
+                _task_executions.c.status.not_in(("QUEUED", "RUNNING")),
+            ).values(tracker_finalized_at=_now()))
 
     def get_task_execution(self, execution_id: str) -> dict[str, Any] | None:
         with self._engine.connect() as connection:
@@ -1342,6 +1589,7 @@ class RunStore:
             result = connection.execute(
                 update(_task_executions)
                 .where(_task_executions.c.status.in_(("QUEUED", "RUNNING")))
+                .where((_task_executions.c.runtime_backend != "docker") | _task_executions.c.runtime_backend.is_(None))
                 .values(
                     status="INTERRUPTED",
                     error="Control process stopped before execution completed",
@@ -1510,7 +1758,7 @@ class RunStore:
 
     def record_event(self, work_item_id: int, type: str, payload: dict) -> int:
         with self._engine.begin() as connection:
-            return _insert_id(
+            event_id = _insert_id(
                 connection,
                 _events,
                 work_item_id=work_item_id,
@@ -1518,6 +1766,9 @@ class RunStore:
                 payload=_redact_json(payload),
                 created_at=_now(),
             )
+        if self._on_event is not None:
+            self._on_event(event_id)
+        return event_id
 
     def enqueue_bug_followup(
         self,
@@ -1869,6 +2120,11 @@ class RunStore:
             if run is None:
                 return None
             snapshot = dict(run._mapping)
+            if snapshot.get("execution_id"):
+                execution = connection.execute(select(_task_executions).where(
+                    _task_executions.c.execution_id == snapshot["execution_id"]
+                )).mappings().first()
+                snapshot["execution"] = dict(execution) if execution is not None else None
             steps = connection.execute(
                 select(
                     _step_runs.c.id,
@@ -2345,6 +2601,7 @@ def open_run_store(
     *,
     recover: bool = True,
     initialize_schema: bool = True,
+    on_event: Callable[[int], None] | None = None,
 ) -> RunStore:
     """Open configured history, optionally recovering workflows left by a stopped process.
 
@@ -2370,7 +2627,7 @@ def open_run_store(
     if database_url is not None:
         if not isinstance(database_url, str) or not database_url.strip():
             raise ValueError("database_url must be a nonempty SQLAlchemy URL")
-        store = RunStore(make_url(database_url), initialize_schema=initialize_schema)
+        store = RunStore(make_url(database_url), initialize_schema=initialize_schema, on_event=on_event)
     else:
         database_path = config.get("database_path", "data/orchestrator.db")
         if not isinstance(database_path, str) or not database_path.strip():
@@ -2379,6 +2636,7 @@ def open_run_store(
         store = RunStore(
             path if path.is_absolute() else config_root / path,
             initialize_schema=initialize_schema,
+            on_event=on_event,
         )
 
     if recover:

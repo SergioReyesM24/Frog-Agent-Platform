@@ -9,12 +9,14 @@ import sys
 import tempfile
 import threading
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from app.agents.configuration import configured_agent_planner, create_configured_agents
 from app.configuration import load_configuration
-from app.domain import RunIdentity
+from app.domain import RunIdentity, WorkItem
 from app.integrations.trackers.jira.agent_planning import jira_agent_planner
 from app.integrations.trackers.jira.client import JiraClient
 from app.integrations.trackers.jira.task_reporting import JiraTaskReporter
@@ -33,12 +35,13 @@ from app.runtime.agent_runner import (
     require_shared_database,
 )
 from app.runtime.events import RunnerEventEmitter
+from app.runtime.reporting import EventTaskReporter
 from app.runtime.process_runner import RunCancelled
 from app.runtime.redaction import redact_output
 from app.storage.persistence import RunStore, open_run_store
 from app.testing.configuration import create_repository_test_profile
 from app.workflows.engine import generic_agent_plan
-from app.workflows.tasks import TaskExecutionContext, execute_task
+from app.workflows.tasks import TaskExecutionContext, TaskExecutionPlan, execute_task
 
 LOGGER = logging.getLogger(__name__)
 
@@ -125,14 +128,6 @@ def _prepare_cli_home_directories() -> None:
             Path(value).mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def _acquire_workspace(git, retention, item, execution, docker: bool):
-    if docker:
-        if execution.followup_workspace is not None:
-            raise ValueError("Docker runner cannot bind a retained follow-up workspace")
-        return git, execution.branch_name
-    return LocalWorkspaceProvider().acquire(git, retention, item, execution)
-
-
 class _WorkerCancellation:
     def __init__(self, event: threading.Event) -> None:
         self.event = event
@@ -172,9 +167,69 @@ class _CancellationFileWatcher:
                 return
 
 
+def _run_container_task(
+    execution: AgentExecutionSpec,
+    local: DockerRunnerContext,
+    registry: RunRegistry,
+    store: RunStore,
+    git: GitWorkspace,
+    item: WorkItem,
+    plan: TaskExecutionPlan,
+    config: Mapping[str, Any],
+    emitter: RunnerEventEmitter,
+) -> bool:
+    """Execute an isolated task using snapshots and semantic reporting only."""
+    if execution.followup_workspace is not None:
+        raise ValueError("Docker runner cannot bind a retained follow-up workspace")
+    cancellation = registry.cancellation_event(
+        RunIdentity(item.source, item.connection_id, item.external_id)
+    )
+    if cancellation is None:
+        raise ValueError("Container task must have an active run")
+    if item.source == "jira":
+        from app.integrations.trackers.jira.orchestrator import (
+            _jira_agent_failure, _jira_agents_factory,
+        )
+
+        planner = jira_agent_planner
+        failure_classifier = _jira_agent_failure
+
+        def agents_factory(runner, configuration):
+            return _jira_agents_factory(runner, configuration, externally_sandboxed=True)
+    else:
+        from app.integrations.trackers.linear.composition import (
+            _agent_failure, _linear_bug_agent_plan,
+        )
+
+        planner = _linear_bug_agent_plan if item.kind.value == "bug" else generic_agent_plan
+        failure_classifier = _agent_failure
+
+        def agents_factory(runner, configuration):
+            return create_configured_agents(runner, configuration, {}, externally_sandboxed=True)
+
+    context = TaskExecutionContext(
+        configuration=pin_agent_providers(config, execution),
+        config_root=Path(local.config_root),
+        store=store,
+        retention=_EphemeralWorkspaceRetention(item.source, item.connection_id),
+        reporter=EventTaskReporter(emitter),
+        agent_planner=configured_agent_planner(planner, config),
+        agents_factory=agents_factory,
+        agent_failure_classifier=failure_classifier,
+        test_profile_factory=create_repository_test_profile,
+        runtime_environment=os.environ.copy(),
+        registry=registry,
+        execution_id=execution.execution_id,
+        base_commit_sha=execution.base_commit_sha,
+        protected_regression_tests=tuple(execution.protected_regression_tests),
+        cancellation=_WorkerCancellation(cancellation),
+    )
+    return execute_task(item, plan, git, context)
+
+
 def _run_linear(
     execution: AgentExecutionSpec,
-    local: LocalRunnerContext | DockerRunnerContext,
+    local: LocalRunnerContext,
     registry,
     store,
     control_store,
@@ -217,26 +272,20 @@ def _run_linear(
             f"The configured Linear credential environment variable {token_env!r} is empty"
         )
     environment = os.environ.copy()
-    if isinstance(local, DockerRunnerContext):
-        retention = _EphemeralWorkspaceRetention("linear", connection_id)
-    else:
-        resume_backends, resume_environment = create_resume_configuration(environment)
-        retention = WorkspaceRetention(
-            control_store or store,
-            WorkspaceRetentionPolicy.from_config(config),
-            source="linear",
-            connection_id=connection_id,
-            resume_backends=resume_backends,
-            resume_environment_factory=resume_environment,
-        )
-    git, branch = _acquire_workspace(
-        git, retention, item, execution, isinstance(local, DockerRunnerContext)
+    resume_backends, resume_environment = create_resume_configuration(environment)
+    retention = WorkspaceRetention(
+        control_store or store,
+        WorkspaceRetentionPolicy.from_config(config),
+        source="linear",
+        connection_id=connection_id,
+        resume_backends=resume_backends,
+        resume_environment_factory=resume_environment,
     )
+    git, branch = LocalWorkspaceProvider().acquire(git, retention, item, execution)
     item.workspace = git.workspace_root / item.external_id
     if branch is not None:
         item.branch = branch
     plan = replace(plan, branch_name=branch or plan.branch_name)
-    externally_sandboxed = isinstance(local, DockerRunnerContext)
     agent_configuration = pin_agent_providers(config, execution)
     planner = configured_agent_planner(
         _linear_bug_agent_plan if item.kind.value == "bug" else generic_agent_plan,
@@ -259,7 +308,7 @@ def _run_linear(
                 runner,
                 agent_configuration,
                 {},
-                externally_sandboxed=externally_sandboxed,
+                externally_sandboxed=False,
             ),
             agent_failure_classifier=_agent_failure,
             test_profile_factory=create_repository_test_profile,
@@ -284,7 +333,7 @@ def _run_linear(
 
 def _run_jira(
     execution: AgentExecutionSpec,
-    local: LocalRunnerContext | DockerRunnerContext,
+    local: LocalRunnerContext,
     registry,
     store,
     control_store,
@@ -305,23 +354,17 @@ def _run_jira(
     from app.runtime.redaction import redactions
 
     redactions.register_secret(client.token, purpose="Jira API authentication")
-    if isinstance(local, DockerRunnerContext):
-        retention = _EphemeralWorkspaceRetention("jira", item.connection_id)
-    else:
-        retention = _jira_workspace_retention(
-            control_store or store,
-            config,
-            client,
-            orchestrator_url=local.control_plane_url or "http://127.0.0.1:8000",
-        )
-    git, branch = _acquire_workspace(
-        git, retention, item, execution, isinstance(local, DockerRunnerContext)
+    retention = _jira_workspace_retention(
+        control_store or store,
+        config,
+        client,
+        orchestrator_url=local.control_plane_url or "http://127.0.0.1:8000",
     )
+    git, branch = LocalWorkspaceProvider().acquire(git, retention, item, execution)
     item.workspace = git.workspace_root / item.external_id
     if branch is not None:
         item.branch = branch
     plan = replace(plan, branch_name=branch or plan.branch_name)
-    externally_sandboxed = isinstance(local, DockerRunnerContext)
     agent_configuration = pin_agent_providers(config, execution)
     context = TaskExecutionContext(
         configuration=config,
@@ -333,7 +376,7 @@ def _run_jira(
         agents_factory=lambda runner, _configuration: _jira_agents_factory(
             runner,
             agent_configuration,
-            externally_sandboxed=externally_sandboxed,
+            externally_sandboxed=False,
         ),
         agent_failure_classifier=_jira_agent_failure,
         test_profile_factory=create_repository_test_profile,
@@ -360,17 +403,16 @@ def execute_input(
     emitter: RunnerEventEmitter,
     cancel_file: Path,
 ) -> bool:
-    docker_context = isinstance(local, DockerRunnerContext)
     config = (
         local.configuration
-        if docker_context
+        if isinstance(local, DockerRunnerContext)
         else load_configuration(local.config_path)
     )
     config_root = Path(local.config_root)
     require_shared_database(config)
     plan = execution.to_task_plan()
     environment = os.environ.copy()
-    if docker_context:
+    if isinstance(local, DockerRunnerContext):
         os.environ.update(
             {
                 "GIT_AUTHOR_NAME": local.git_author_name,
@@ -429,28 +471,40 @@ def execute_input(
         Path(local.workspace_root)
     )
     repository_source = (
-        execution.repository_url if docker_context else local.repository_source
+        execution.repository_url if isinstance(local, DockerRunnerContext) else local.repository_source
     )
     command_timeout = local.command_timeout
     default_branch_prefix = local.default_branch_prefix
     ticket_env_source = (
-        Path("/workspace/.env.agent") if docker_context else local.ticket_env_source
+        Path("/workspace/.env.agent") if isinstance(local, DockerRunnerContext) else local.ticket_env_source
     )
     control_store = (
         None
-        if docker_context
+        if isinstance(local, DockerRunnerContext)
         else open_run_store(config, config_root, recover=False, initialize_schema=False)
     )
     local_state_directory = (
         None
-        if docker_context
+        if isinstance(local, DockerRunnerContext)
         else tempfile.TemporaryDirectory(prefix="frog-runner-state-")
     )
-    store = (
-        open_run_store(config, config_root, recover=False, initialize_schema=True)
-        if docker_context
-        else RunStore(Path(local_state_directory.name) / "orchestrator.db")
-    )
+
+    def publish_change(event_id: int) -> None:
+        history = store.export_runner_change(execution.execution_id, event_id)
+        if not history["runs"]:
+            return
+        if isinstance(local, LocalRunnerContext):
+            history = _sanitize_history_paths(history, (
+                local.config_path, local.config_root, local.repository_path,
+                local.workspace_root, local.ticket_env_source,
+            ))
+        emitter.emit_history(history)
+
+    if isinstance(local, DockerRunnerContext):
+        store = open_run_store(config, config_root, recover=False, initialize_schema=True, on_event=publish_change)
+    else:
+        assert local_state_directory is not None
+        store = RunStore(Path(local_state_directory.name) / "orchestrator.db", on_event=publish_change)
     if store.get_task_execution(execution.execution_id) is None:
         store.create_task_execution(
             execution.execution_id,
@@ -461,7 +515,7 @@ def execute_input(
         )
         store.update_task_execution(execution.execution_id, "RUNNING")
         store.update_task_execution_runtime(
-            execution.execution_id, "docker" if docker_context else "local"
+            execution.execution_id, "docker" if isinstance(local, DockerRunnerContext) else "local"
         )
     git = GitWorkspace(
         repository_path,
@@ -481,7 +535,11 @@ def execute_input(
         branch=execution.branch_name or git.default_branch(execution.work_item.external_id),
     )
     try:
-        if item.source == "jira":
+        if isinstance(local, DockerRunnerContext):
+            succeeded = _run_container_task(
+                execution, local, registry, store, git, item, plan, config, emitter
+            )
+        elif item.source == "jira":
             succeeded = _run_jira(
                 execution, local, registry, store, control_store, git, item, plan, config
             )
@@ -501,7 +559,7 @@ def execute_input(
 
                 retention = (
                     _EphemeralWorkspaceRetention("linear", item.connection_id)
-                    if docker_context
+                    if isinstance(local, DockerRunnerContext)
                     else WorkspaceRetention(
                         control_store or store,
                         WorkspaceRetentionPolicy.from_config(config),
@@ -515,7 +573,7 @@ def execute_input(
                     _jira_workspace_retention,
                 )
 
-                if docker_context:
+                if isinstance(local, DockerRunnerContext):
                     retention = _EphemeralWorkspaceRetention(
                         "jira", item.connection_id
                     )
@@ -543,7 +601,7 @@ def execute_input(
     finally:
         try:
             history = store.export_execution_history(execution.execution_id)
-            if not docker_context:
+            if isinstance(local, LocalRunnerContext):
                 history = _sanitize_history_paths(
                     history,
                     (
@@ -569,10 +627,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-token", required=True)
     parser.add_argument("--cancel-file", required=True, type=Path)
+    parser.add_argument("--input-environment")
     args = parser.parse_args(argv)
     emitter = None
     try:
-        raw = sys.stdin.read()
+        raw = os.environ.pop(args.input_environment) if args.input_environment else sys.stdin.read()
         payload = json.loads(raw)
         request = (
             DockerAgentRunnerRequest.model_validate_json(raw)

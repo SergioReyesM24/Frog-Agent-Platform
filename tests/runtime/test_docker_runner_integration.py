@@ -8,19 +8,23 @@ no third-party credentials or services are contacted.
 from __future__ import annotations
 
 import json
+import asyncio
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
 from app.domain import RunIdentity, WorkItem, WorkKind
-from app.repositories.git.workspace import GitWorkspace
+from .github_publication_server import GitHubHandler
+from app.repositories.git.workspace import GitError, GitWorkspace
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
@@ -28,6 +32,7 @@ from app.runtime.agent_runner import (
     run_persisted_execution,
 )
 from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
+from app.runtime.process_runner import ProcessRunner
 from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
 from app.workflows.tasks import TaskExecutionPlan
@@ -39,9 +44,20 @@ class _LinearHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length))
-        comment = payload["variables"]["input"]
-        self.comments.append(comment)
-        response = {
+        if "FrogReportComments" in payload.get("query", ""):
+            response = {"data": {"issue": {"comments": {"nodes": [
+                {"id": str(index), "body": row["body"]} for index, row in enumerate(self.comments)
+            ], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}
+        elif "AgentIssueLabels" in payload.get("query", ""):
+            response = {"data": {"issue": {"labels": {"nodes": [{"id": "processing", "name": "agent-processing"}]}}}}
+        elif "AgentFindLabel" in payload.get("query", ""):
+            response = {"data": {"issueLabels": {"nodes": [{"id": "done", "name": payload["variables"]["name"], "team": {"id": "team"}}]}}}
+        elif "AgentUpdateIssueLabels" in payload.get("query", ""):
+            response = {"data": {"issueUpdate": {"success": True}}}
+        else:
+            comment = payload["variables"]["input"]
+            self.comments.append(comment)
+            response = {
             "data": {
                 "commentCreate": {
                     "success": True,
@@ -66,6 +82,24 @@ class _LinearHandler(BaseHTTPRequestHandler):
 )
 class DockerRunnerIntegrationTest(unittest.TestCase):
     def test_full_workflow_runs_from_remote_sha_and_reports_to_control_plane_state(self):
+        self._exercise_workflow("success")
+
+    def test_killed_container_keeps_received_history_and_reports_failure(self):
+        self._exercise_workflow("killed")
+
+    def test_server_restart_reattaches_live_container_without_duplicate_effects(self):
+        self._exercise_workflow("server-restart")
+
+    def test_server_recovers_container_that_finished_while_offline(self):
+        self._exercise_workflow("finished-offline")
+
+    def test_server_adopts_pr_created_before_database_confirmation(self):
+        self._exercise_workflow("pr-confirmation-lost")
+
+    def test_server_adopts_comment_published_before_database_confirmation(self):
+        self._exercise_workflow("report-confirmation-lost")
+
+    def _exercise_workflow(self, outcome):
         temporary = tempfile.TemporaryDirectory(prefix="frog-docker-e2e-")
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -122,6 +156,26 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
         self.addCleanup(store.close)
         environment = dict(os.environ)
         environment["LINEAR_DOCKER_TEST_TOKEN"] = "fake-linear-token"
+        environment["GITHUB_TOKEN"] = "fake-github-token"
+        GitHubHandler.remote = remote
+        GitHubHandler.pulls = []
+        GitHubHandler.comments = []
+        github_server = ThreadingHTTPServer(("127.0.0.1", 0), GitHubHandler)
+        github_thread = threading.Thread(target=github_server.serve_forever, daemon=True)
+        github_thread.start()
+        self.addCleanup(_stop_http_server, github_server, github_thread)
+        github_settings = {"provider": "github", "owner": "owner", "repository": "repo",
+                           "api_url": f"http://127.0.0.1:{github_server.server_port}",
+                           "connection_id": "github-integration"}
+        agent_program = (
+            "from pathlib import Path; "
+            "Path('container-only.txt').write_text('created in Linux container'); "
+            "print('Commit summary: Docker integration')"
+        )
+        if outcome == "killed":
+            agent_program = "import time; time.sleep(120); " + agent_program
+        elif outcome in {"server-restart", "finished-offline"}:
+            agent_program = "import time; time.sleep(7); " + agent_program
         workflow = Workflow(
             name="docker-portability",
             steps=[AgentStep(id="implement", type="agent", agent="implementer")],
@@ -135,12 +189,7 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                     "argv": [
                         "python",
                         "-c",
-                        (
-                            "from pathlib import Path; "
-                            "Path('container-only.txt').write_text("
-                            "'created in Linux container'); "
-                            "print('Commit summary: Docker integration')"
-                        ),
+                        agent_program,
                     ],
                     "credential_environment": [],
                 }
@@ -150,8 +199,14 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                 "token_env": "LINEAR_DOCKER_TEST_TOKEN",
                 "endpoint": f"http://{host_name}:{linear_port}/graphql",
                 "auth_scheme": "bearer",
+                "team_id": "team",
             },
         }
+        configuration["repositories"] = {"backend": {"pull_request": github_settings}}
+        configuration["agents"]["reviewer"] = {"backend": "synthetic_review"}
+        review_workflow = Path(__file__).resolve().parents[2] / "workflows/pr-review.yaml"
+        (root / "pr-review.yaml").write_text(review_workflow.read_text(encoding="utf-8"), encoding="utf-8")
+        configuration["routing"] = {"default": "pr-review.yaml"}
         item = WorkItem(
             source="linear",
             connection_id="docker-integration",
@@ -191,6 +246,7 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                 RunIdentity(item.source, item.connection_id, item.external_id)
             ),
         )
+        self.addCleanup(_cleanup_execution, execution.execution_id)
         local = LocalRunnerContext.from_task(
             git,
             item.repository,
@@ -199,6 +255,68 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             root / "private-config.json",
             root,
         )
+        local.config_path.write_text(json.dumps(configuration), encoding="utf-8")
+        if outcome in {"server-restart", "finished-offline", "pr-confirmation-lost", "report-confirmation-lost"}:
+            configuration["linear"]["endpoint"] = f"http://127.0.0.1:{linear_port}/graphql"
+            configuration["agent_runner"] = {"backend": "docker", "image": os.environ["FROG_AGENT_RUNNER_IMAGE"]}
+            fixture = root / "restart-request.json"
+            fixture.write_text(json.dumps({"configuration": configuration,
+                                          "execution": execution.model_dump(mode="json"),
+                                          "local": local.model_dump(mode="json"), "fault": outcome}), encoding="utf-8")
+            server_log = (root / "server.log").open("w", encoding="utf-8")
+            self.addCleanup(server_log.close)
+
+            def server(mode):
+                process = subprocess.Popen([
+                    sys.executable, str(Path(__file__).with_name("docker_restart_server.py")),
+                    mode, str(fixture), str(_free_port()),
+                ], env=environment, stdout=server_log, stderr=server_log)
+                self.addCleanup(_stop_process, process)
+                return process
+
+            first = server("launch")
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                row = store.get_task_execution(execution.execution_id)
+                runs = store.list_runs()
+                if outcome.endswith("confirmation-lost") and first.poll() in {87, 88}:
+                    break
+                if not outcome.endswith("confirmation-lost") and row and row["runtime_id"] and runs and store.get_run(runs[0]["id"])["steps"]:
+                    break
+                self.assertIsNone(first.poll(), (root / "server.log").read_text(encoding="utf-8"))
+                time.sleep(0.1)
+            else:
+                self.fail("Server did not persist its active runtime: " + (root / "server.log").read_text())
+            runtime_id = row["runtime_id"]
+            self.assertEqual(row["status"], "RUNNING")
+            if not outcome.endswith("confirmation-lost"):
+                first.kill()
+                first.wait(timeout=10)
+                self.assertEqual(subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}", runtime_id], text=True).strip(), "true")
+            if outcome == "finished-offline":
+                time.sleep(9)
+            second = server("recover")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                row = store.get_task_execution(execution.execution_id)
+                if row["runtime_cleaned_at"] and row["tracker_finalized_at"]:
+                    break
+                self.assertIsNone(second.poll(), (root / "server.log").read_text(encoding="utf-8"))
+                time.sleep(0.1)
+            else:
+                self.fail("Recovery did not complete: " + (root / "server.log").read_text())
+            self.assertEqual(row["runtime_id"], runtime_id)
+            self.assertEqual(row["status"], "SUCCESS")
+            self.assertEqual(len(store.list_runs()), 1)
+            self.assertEqual(store.incomplete_runs(), [])
+            self.assertEqual(len(_LinearHandler.comments), 1)
+            remaining = subprocess.check_output(["docker", "ps", "-aq", "--filter", f"label=frog-agent.execution={execution.execution_id}"], text=True)
+            self.assertEqual(remaining.strip(), "")
+            self.assertEqual(len(store.recoverable_task_runtimes()), 0)
+            self._assert_automatic_review(store, registry=RunRegistry(), configuration=configuration,
+                                          config_path=local.config_path, remote=remote, root=root,
+                                          github_settings=github_settings)
+            return
         runner = DockerAgentRunner(
             configuration,
             root,
@@ -206,18 +324,48 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
                 backend="docker",
                 image=os.environ["FROG_AGENT_RUNNER_IMAGE"],
                 executable="docker",
+                timeout_seconds=30,
             ),
             environment=environment,
+            process_runner=_KillActiveContainer(store) if outcome == "killed" else None,
         )
         registry = RunRegistry()
         identity = RunIdentity(item.source, item.connection_id, item.external_id)
         registry.start(identity)
 
-        self.assertTrue(
-            run_persisted_execution(
-                runner, execution, local, store, registry=registry
-            )
-        )
+        from app.integrations.trackers.linear.client import LinearClient
+        from app.integrations.trackers.linear.task_reporting import LinearTaskReporter
+
+        with LinearClient(
+            "fake-linear-token", connection_id=item.connection_id,
+            endpoint=f"http://127.0.0.1:{linear_port}/graphql", auth_scheme="bearer",
+        ) as client:
+            reporter = LinearTaskReporter(client)
+
+            def execute():
+                from app.integrations.forges.publication import publish_configured_pull_request
+                from unittest.mock import patch
+
+                with patch.dict(os.environ, {"GITHUB_TOKEN": "fake-github-token"}):
+                    return run_persisted_execution(
+                        runner, execution, local, store, registry=registry, reporter=reporter,
+                        pull_request_publisher=lambda execution_id: publish_configured_pull_request(configuration, store, execution_id),
+                        failure_reporter=lambda details: reporter.failed(item, "runner", "RUNNER_FAILED", details),
+                    )
+
+            if outcome == "killed":
+                self.assertFalse(execute())
+                snapshot = store.get_run(store.list_runs()[0]["id"])
+                self.assertEqual(snapshot["status"], "FAILED")
+                self.assertEqual(snapshot["steps"][0]["status"], "FAILED")
+                self.assertEqual(snapshot["steps"][0]["step_id"], "implement")
+                self.assertEqual(snapshot["execution"]["status"], "FAILED")
+                self.assertEqual(registry.get(identity)["status"], "FAILED")
+                self.assertEqual(len(_LinearHandler.comments), 1)
+                self.assertIn("RUNNER_FAILED", _LinearHandler.comments[0]["body"])
+                self.assertEqual(store.incomplete_runs(), [])
+                return
+            self.assertTrue(execute())
 
         pushed = _git(
             [
@@ -239,6 +387,78 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
         self.assertEqual(store.get_task_execution(execution.execution_id)["status"], "SUCCESS")
         self.assertEqual(registry.get(identity)["status"], "SUCCESS")
         self.assertEqual(list(host_workspace.iterdir()), [])
+        self._assert_automatic_review(store, registry=registry, configuration=configuration,
+                                      config_path=local.config_path, remote=remote, root=root,
+                                      github_settings=github_settings)
+
+    def _assert_automatic_review(self, store, *, registry, configuration, config_path, remote, root, github_settings):
+        from app.domain import AgentResult
+        from app.integrations.forges.github.review import GitHubReviewProvider
+        from app.integrations.forges.github.poller import GitHubPoller
+        from app.integrations.forges.github.processor import GitHubReviewProcessor
+
+        class LocalReviewWorkspace:
+            def prepare(self, number, base_sha, head_sha):
+                path = root / "review-checkout"
+                if not path.exists():
+                    _git(["clone", "--no-checkout", str(remote), str(path)])
+                _git(["checkout", "--detach", head_sha], cwd=path)
+                return path
+
+            def remove(self, number):
+                pass  # The enclosing test owns and removes this temporary checkout.
+
+        class Reviewer:
+            name = "synthetic_review"
+            calls = 0
+
+            async def execute(self, request):
+                self.calls += 1
+                return AgentResult(True, 0, "Reviewed", "", "Reviewed", parsed_output={
+                    "kind": "review", "payload": {"summary": "Change verified", "findings": [], "responses": []},
+                })
+
+        self.assertEqual(len(GitHubHandler.pulls), 1)
+        reviewer = Reviewer()
+        with GitHubReviewProvider("owner", "repo", "fake-token", base_url=github_settings["api_url"],
+                                  connection_id=github_settings["connection_id"]) as provider:
+            workspace = LocalReviewWorkspace()
+            processor = GitHubReviewProcessor(provider, workspace, config_path, store, registry, {reviewer.name: reviewer})
+            poller = GitHubPoller(60, provider, store, processor)
+            asyncio.run(poller._poll_once())
+            asyncio.run(poller._poll_once())
+        self.assertEqual(reviewer.calls, 1)
+        self.assertEqual(len(GitHubHandler.comments), 2)
+        self.assertEqual(store.incomplete_runs(), [])
+
+
+class _KillActiveContainer(ProcessRunner):
+    """Kill only this test's container after the host commits its running step."""
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.killed = False
+
+    async def run(self, request):
+        if request.args[0] != "logs":
+            if request.args[0] == "create":
+                self.container_name = request.args[request.args.index("--name") + 1]
+            return await super().run(request)
+        original = request.on_output
+
+        def observe(stream, text):
+            original(stream, text)
+            if self.killed:
+                return
+            runs = self.store.list_runs()
+            snapshot = self.store.get_run(runs[0]["id"]) if runs else None
+            if snapshot and any(step["status"] == "RUNNING" for step in snapshot["steps"]):
+                self.killed = True
+                subprocess.run(["docker", "kill", self.container_name], check=True,
+                               capture_output=True, text=True, timeout=10)
+
+        return await super().run(replace(request, on_output=observe))
 
 
 def _git(arguments: list[str], *, cwd: Path | None = None) -> str:
@@ -251,6 +471,14 @@ def _git(arguments: list[str], *, cwd: Path | None = None) -> str:
         timeout=30,
     )
     return result.stdout.strip()
+
+
+def _cleanup_execution(execution_id):
+    identifiers = subprocess.check_output([
+        "docker", "ps", "-aq", "--filter", f"label=frog-agent.execution={execution_id}",
+    ], text=True).split()
+    for identifier in identifiers:
+        subprocess.run(["docker", "rm", "--force", identifier], capture_output=True, timeout=15)
 
 
 def _free_port() -> int:

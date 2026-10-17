@@ -145,6 +145,9 @@ def _stored_run(
         "error_detail": None,
         "error": gate_status if gate_status in gate_failures else None,
     }
+    execution = snapshot.get("execution")
+    if isinstance(execution, dict):
+        run.update(_execution_details(execution))
     if "steps" in snapshot:
         backends = {
             agent["step_run_id"]: agent["backend"]
@@ -254,6 +257,18 @@ def _stored_run(
     return run
 
 
+def _execution_details(execution: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "execution_id": execution["execution_id"],
+        "execution_status": execution["status"],
+        "pull_request": execution.get("pull_request"),
+        **{key: execution.get(key) for key in (
+            "validation_status", "publication_status", "runtime_backend", "runtime_id",
+            "base_commit_sha",
+        )},
+    }
+
+
 def create_app(
     registry: RunRegistry | None = None,
     store: RunStore | None = None,
@@ -327,6 +342,10 @@ def create_app(
         connection_id = str(run.get("connection_id", "default"))
         presenter = presenters.get((source, connection_id))
         presented = {**run, **dict(presenter.present(run))} if presenter else run
+        if store is not None and presented.get("execution_id"):
+            execution = store.get_task_execution(presented["execution_id"])
+            if execution is not None:
+                presented.update(_execution_details(execution))
         if repository_actions is not None:
             presented.update(repository_actions.present_run(presented))
         identity = identity_for(

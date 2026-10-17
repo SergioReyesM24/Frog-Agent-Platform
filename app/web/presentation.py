@@ -20,7 +20,13 @@ def platform_page(
         "{{setup_link}}",
         'href="/setup"' if setup_available else 'aria-disabled="true" title="Inicia la plataforma con una ruta de configuración"',
     )
-    html = html.replace("</head>", '<link rel="stylesheet" href="/ui-assets/platform.css"></head>')
+    icon = '<link rel="icon" type="image/png" sizes="256x256" href="/ui-assets/frog-agent-mark.png">'
+    html = html.replace('<link rel="icon" href="data:,">', icon).replace(
+        '<link rel="icon" href="data:," />', icon
+    )
+    html = html.replace(
+        "</head>", '<link rel="stylesheet" href="/ui-assets/platform.css"></head>'
+    )
     html = html.replace("<head>", '<head><script src="/ui-assets/theme.js"></script>')
     html = html.replace(
         "<body>",

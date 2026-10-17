@@ -13,7 +13,6 @@ from app.agents.submission import BugReviewSubmission, IssueCommentSubmission
 from app.domain import AgentResult, RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle, EvidenceStatus
 from app.repositories.git.workspace import GitError, GitWorkspace, WorktreeSnapshot
-from app.repositories.retention import WorkspaceRetention
 from app.repositories.runtime import create_repository_runtime
 from app.run_registry import RunRegistry
 from app.runtime.async_bridge import run_coroutine_sync
@@ -88,7 +87,7 @@ class TaskExecutionContext:
     configuration: Mapping[str, Any]
     config_root: Path
     store: RunStore
-    retention: WorkspaceRetention
+    retention: "TaskWorkspaceRetention"
     reporter: TaskReporter
     agent_planner: Callable[..., Any] | None
     agents_factory: Callable[[ProcessRunner, Mapping[str, Any]], dict]
@@ -103,6 +102,14 @@ class TaskExecutionContext:
     protected_regression_tests: tuple[Mapping[str, str], ...] | None = None
     runtime_factory: Callable[..., Any] = create_repository_runtime
     runner_factory: Callable[..., ProcessRunner] = ProcessRunner
+
+
+class TaskWorkspaceRetention(Protocol):
+    """Workspace lifecycle needed by a task, including disposable runtimes."""
+
+    def register(self, git: GitWorkspace, task_id: str, branch: str) -> None: ...
+
+    def retain(self, task_id: str, outcome: str) -> bool: ...
 
 
 def _advance(

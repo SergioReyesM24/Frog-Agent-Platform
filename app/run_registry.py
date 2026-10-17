@@ -18,6 +18,7 @@ class RunRegistry:
 
     _FIELDS = frozenset(
         {
+            "execution_id",
             "repository",
             "base_branch",
             "branch",
@@ -156,6 +157,7 @@ class RunRegistry:
             "SUCCESS",
             "FAILED",
             "CANCELLED",
+            "INTERRUPTED",
             "NEEDS_EVIDENCE",
             "RED_CONFIRMED",
             "PROTECTED_TEST_MODIFIED",
@@ -240,6 +242,7 @@ class RunRegistry:
         if kind not in {
             "workflow_started",
             "step_started",
+            "agent_finished",
             "step_finished",
             "workflow_finished",
         }:
@@ -280,6 +283,8 @@ class RunRegistry:
                 return
             if change["run_id"] != run.get("workflow_run_id"):
                 raise ValueError("Workflow event belongs to another run")
+            if kind == "agent_finished":
+                return
             if kind == "step_started":
                 run["current_step"] = change["step_id"]
                 run["steps"].append(

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Frog · Ejecuciones</title>
   <link rel="stylesheet" href="/ui-assets/dashboard.css">
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/png" sizes="256x256" href="/ui-assets/frog-agent-mark.png">
 </head>
 <body>
   <main class="shell">
@@ -481,6 +481,13 @@
         ? "Cancelando..." : "Cancelar agente";
       const fields = [
         ["Work Item", run.external_id || run.issue_key],
+        ["Execution", run.execution_status],
+        ["Validation", run.validation_status],
+        ["Publication", run.publication_status],
+        ["Runtime", run.runtime_backend],
+        ["Runtime ID", run.runtime_id],
+        ["Pull request", run.pull_request?.url],
+        ["Base SHA", run.base_commit_sha],
         ["Source", run.source || "default"],
         ["External ID", run.external_id || run.issue_key],
         ["Workflow", run.workflow_name],

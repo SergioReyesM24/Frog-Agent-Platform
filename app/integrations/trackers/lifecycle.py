@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Generic, Protocol, TypeVar
 
+from app.runtime.task_runtime import ObservationPaused
+
 from app.domain import RunIdentity
 
 LOGGER = logging.getLogger(__name__)
@@ -60,6 +62,7 @@ class LifecycleExecution(Generic[ResultT]):
     claimed: bool
     result: ResultT | None = None
     state: TrackerState | None = None
+    finalized: bool = False
 
 
 class TrackerLifecycleService:
@@ -86,6 +89,8 @@ class TrackerLifecycleService:
 
         try:
             result = await operation()
+        except ObservationPaused:
+            raise
         except asyncio.CancelledError:
             await self._finish(item, TrackerState.CANCELLED)
             raise
@@ -109,8 +114,8 @@ class TrackerLifecycleService:
             await self._finish(item, TrackerState.FAILED)
             raise
 
-        await self._finish(item, state)
-        return LifecycleExecution(claimed=True, result=result, state=state)
+        finalized = await self._finish(item, state)
+        return LifecycleExecution(claimed=True, result=result, state=state, finalized=finalized)
 
     async def execution_started(self, item: RunIdentity) -> bool:
         claimed = await self._tracker.transition(
@@ -130,7 +135,7 @@ class TrackerLifecycleService:
         self._validate_terminal_state(state)
         return await self._tracker.transition(item, TrackerState.PROCESSING, state)
 
-    async def _finish(self, item: RunIdentity, state: TrackerState) -> None:
+    async def _finish(self, item: RunIdentity, state: TrackerState) -> bool:
         try:
             changed = await self.execution_finished(item, state)
         except Exception:
@@ -139,7 +144,7 @@ class TrackerLifecycleService:
                 item.external_id,
                 state.value,
             )
-            return
+            return False
         if not changed:
             LOGGER.warning(
                 "Tracker item %s no longer has lifecycle state %s; not changing it",
@@ -152,6 +157,7 @@ class TrackerLifecycleService:
                 item.external_id,
                 state.value,
             )
+        return changed
 
     @staticmethod
     def _validate_terminal_state(state: TrackerState) -> None:

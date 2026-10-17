@@ -185,6 +185,9 @@ class WorkflowEngine:
         step_run_id: int,
         backend: AgentBackend,
         on_output: Callable[[str, str], None],
+        *,
+        run_id: int,
+        work_item_id: int,
     ) -> tuple[AgentResult, PreparedAgentStep]:
         profile = self._repository_test_profile
         command = (
@@ -239,6 +242,14 @@ class WorkflowEngine:
                 started_at,
                 _now(),
                 result.session_id if result is not None else None,
+            )
+            self._emit(
+                work_item_id,
+                "agent_finished",
+                run_id=run_id,
+                step_id=step.id,
+                step_run_id=step_run_id,
+                backend=backend.name,
             )
 
     _generic_agent_plan = staticmethod(generic_agent_plan)
@@ -359,7 +370,8 @@ class WorkflowEngine:
                     if backend is None:
                         raise ValueError("Agent role is not configured")
                     agent_result, prepared_agent_step = await self._run_agent(
-                        work_item, step, step_run_id, backend, capture_output
+                        work_item, step, step_run_id, backend, capture_output,
+                        run_id=run_id, work_item_id=work_item_id,
                     )
                     agent_results[step.id] = agent_result
                     exit_code = agent_result.exit_code

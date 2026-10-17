@@ -17,6 +17,7 @@ from app.runtime.agent_runner import (
 from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
 from app.runtime.process_runner import ProcessResult, RunCancelled
 from app.runtime.events import RunnerEvent
+from app.runtime.task_runtime import ObservationPaused
 from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
 
@@ -29,41 +30,35 @@ class _RecordingDockerRunner:
 
     async def run(self, request):
         self.requests.append(request)
-        if self.error is not None:
-            raise self.error
-        if "--cidfile" in request.args:
-            cidfile = Path(request.args[request.args.index("--cidfile") + 1])
-            cidfile.write_text("a" * 64, encoding="ascii")
-        if request.stdin is not None:
-            request_data = DockerAgentRunnerRequest.model_validate_json(request.stdin)
-            token = next(
-                argument.removeprefix("--event-token=")
-                for argument in request.args
-                if argument.startswith("--event-token=")
-            )
+        command = request.args[0]
+        if command == "create":
+            self.request_data = DockerAgentRunnerRequest.model_validate_json(request.env["FROG_AGENT_RUNNER_INPUT"])
+            self.token = next(arg.split("=", 1)[1] for arg in request.args if arg.startswith("--event-token="))
+            self.state = "created"
+            return ProcessResult(0, "a" * 64, "", 0.01)
+        if command == "inspect":
+            return ProcessResult(0, json.dumps([{"Id": "a" * 64, "Created": "2026-10-17T00:00:00Z",
+                "State": {"Status": self.state, "Running": self.state == "running", "ExitCode": self.result.exit_code},
+                "Config": {"Labels": {"frog-agent.execution": self.request_data.execution.execution_id,
+                                       "frog-agent.attempt": "1", "frog-agent.event-token": self.token}}}]), "", 0.01)
+        if command == "start":
+            self.state = "running"
+            return ProcessResult(0, "a" * 64, "", 0.01)
+        if command == "logs":
+            self.state = "exited"
+            if self.error is not None:
+                raise self.error
+            item = self.request_data.execution.work_item
             update = RunnerEvent(
-                execution_id=request_data.execution.execution_id,
-                sequence=1,
-                type="registry",
-                payload={
-                    "operation": "update",
-                    "identity": {
-                        "source": request_data.execution.work_item.source,
-                        "connection_id": request_data.execution.work_item.connection_id,
-                        "external_id": request_data.execution.work_item.external_id,
-                    },
-                    "phase": "RUNNING_AGENT",
-                    "fields": {
-                        "current_agent": "synthetic",
-                        "workspace": "/workspace/worktrees/TASK-1",
-                    },
-                },
-            ).model_dump(mode="json")
-            request.on_output(
-                "stdout",
-                "\x1eFROG_AGENT_RUNNER:" + token + ":" + json.dumps(update) + "\n",
+                execution_id=self.request_data.execution.execution_id, sequence=1, type="registry",
+                payload={"operation": "update", "identity": {"source": item.source,
+                         "connection_id": item.connection_id, "external_id": item.external_id},
+                         "phase": "RUNNING_AGENT", "fields": {"current_agent": "synthetic",
+                         "workspace": "/workspace/worktrees/TASK-1"}},
             )
-        return self.result
+            request.on_output("stdout", "\x1eFROG_AGENT_RUNNER:" + self.token + ":" + update.model_dump_json() + "\n")
+            return self.result
+        return ProcessResult(0, "", "", 0.01)
 
 
 class DockerAgentRunnerTest(unittest.TestCase):
@@ -189,14 +184,15 @@ class DockerAgentRunnerTest(unittest.TestCase):
         request = process_runner.requests[0]
         self.assertEqual(runner.runtime_backend, "docker")
         self.assertEqual(runner.runtime_id, "a" * 64)
-        docker_request = DockerAgentRunnerRequest.model_validate_json(request.stdin)
-        encoded_input = request.stdin
+        docker_request = DockerAgentRunnerRequest.model_validate_json(request.env["FROG_AGENT_RUNNER_INPUT"])
+        encoded_input = request.env["FROG_AGENT_RUNNER_INPUT"]
         self.assertNotIn(str(self.root), encoded_input)
         self.assertNotIn(self.secret, encoded_input)
         self.assertNotIn(self.secret, " ".join(request.args))
         self.assertIn("--event-token=-event-token", request.args)
-        self.assertEqual(request.env["LINEAR_TEST_TOKEN"], self.secret)
-        self.assertEqual(docker_request.docker.credential_environment, ["LINEAR_TEST_TOKEN"])
+        self.assertEqual(docker_request.docker.credential_environment, [])
+        self.assertNotIn("linear", docker_request.docker.configuration)
+        self.assertNotIn("jira", docker_request.docker.configuration)
         self.assertEqual(
             docker_request.docker.configuration["database_path"],
             "/tmp/orchestrator.db",
@@ -209,11 +205,11 @@ class DockerAgentRunnerTest(unittest.TestCase):
             {"credentials", "test_command"},
         )
         self.assertIsNone(registry.get(identity)["workspace"])
-        self.assertEqual(cleanup_runner.requests[0].args[:2], ["rm", "--force"])
+        self.assertEqual(process_runner.requests[-1].args, ["rm", "a" * 64])
         self.assertNotIn("--mount", request.args)
         self.assertNotIn(str(self.data), request.args)
         self.assertEqual(request.args[request.args.index("--env") + 1], "PYTHONDONTWRITEBYTECODE=1")
-        self.assertIn("LINEAR_TEST_TOKEN", request.args)
+        self.assertNotIn("LINEAR_TEST_TOKEN", request.args)
         self.assertIn("--read-only", request.args)
         self.assertEqual(request.args.count("--tmpfs"), 3)
         self.assertIn(
@@ -301,6 +297,30 @@ class DockerAgentRunnerTest(unittest.TestCase):
         )
         self.assertEqual(runner._database_environment, [])
 
+    def test_tracker_credentials_are_not_required_for_container_launch(self):
+        runner = DockerAgentRunner(self.configuration, self.root, environment={})
+        self.assertEqual(runner.validate(self.execution, self.local), [])
+
+    def test_explicit_environment_cannot_bypass_control_plane_boundary(self):
+        for name in ("LINEAR_TEST_TOKEN", "JIRA_TOKEN", "DATABASE_URL"):
+            for option in ("environment", "ticket_environment"):
+                with self.subTest(name=name, option=option):
+                    runner = DockerAgentRunner(
+                        self.configuration, self.root,
+                        settings=DockerRunnerSettings(**{option: [name]}),
+                        environment={name: "secret"},
+                    )
+                    with self.assertRaisesRegex(ValueError, "control-plane credentials"):
+                        runner.validate(self.execution, self.local)
+
+    def test_log_read_failure_preserves_exited_container_for_recovery(self):
+        process_runner = _RecordingDockerRunner(result=ProcessResult(1, "", "logs unavailable", 0.01))
+        runner = self._runner(process_runner)
+        handle = runner.launch(self.execution, self.local)
+        with self.assertRaisesRegex(ObservationPaused, "Docker logs unavailable"):
+            runner.observe(handle, lambda stream, text: None)
+        self.assertFalse(any(request.args[0] == "rm" for request in process_runner.requests))
+
     def test_cancellation_force_removes_container_and_finishes_registry(self):
         process_runner = _RecordingDockerRunner(error=RunCancelled("cancelled"))
         cleanup_runner = _RecordingDockerRunner(
@@ -314,7 +334,7 @@ class DockerAgentRunnerTest(unittest.TestCase):
         with patch("app.runtime.docker_runner.ProcessRunner", return_value=cleanup_runner):
             self.assertFalse(runner.run(self.execution, self.local, registry=registry))
 
-        self.assertEqual(cleanup_runner.requests[0].args[:2], ["rm", "--force"])
+        self.assertEqual(process_runner.requests[-1].args, ["rm", "a" * 64])
         self.assertEqual(registry.get(identity)["status"], "CANCELLED")
 
     def test_azure_codex_key_is_injected_by_name_and_config_is_serializable(self):
@@ -346,8 +366,8 @@ class DockerAgentRunnerTest(unittest.TestCase):
             self.assertTrue(runner.run(execution, self.local))
 
         request = process_runner.requests[0]
-        docker_request = DockerAgentRunnerRequest.model_validate_json(request.stdin)
-        self.assertNotIn(secret, request.stdin)
+        docker_request = DockerAgentRunnerRequest.model_validate_json(request.env["FROG_AGENT_RUNNER_INPUT"])
+        self.assertNotIn(secret, request.env["FROG_AGENT_RUNNER_INPUT"])
         self.assertIn("AZURE_OPENAI_API_KEY", request.args)
         self.assertIn(
             "AZURE_OPENAI_API_KEY", docker_request.docker.credential_environment

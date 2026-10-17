@@ -10,14 +10,21 @@ from app.integrations.trackers.linear.client import LinearClient
 class LinearTaskReporter:
     """TaskReporter-compatible outcome adapter for Linear issues."""
 
-    def __init__(self, client: LinearClient) -> None:
+    def __init__(self, client: LinearClient, *, delivery_key: str | None = None) -> None:
         self._client = client
+        self._delivery_key = delivery_key
+
+    def for_delivery(self, key: str) -> "LinearTaskReporter":
+        return LinearTaskReporter(self._client, delivery_key=key)
 
     def comment(self, item: WorkItem, body: str) -> None:
         issue_id = (item.source_metadata.get("linear") or {}).get("issue_id")
         if not isinstance(issue_id, str) or not issue_id:
             raise ValueError("Work item is missing its Linear issue UUID")
-        self._client.create_comment(issue_id, body)
+        if self._delivery_key is None:
+            self._client.create_comment(issue_id, body)
+        else:
+            self._client.ensure_comment(issue_id, body, self._delivery_key)
 
     def failed(
         self,

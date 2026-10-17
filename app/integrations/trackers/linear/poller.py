@@ -8,6 +8,8 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from app.runtime.task_runtime import ObservationPaused
+
 from app.domain import RunIdentity
 from app.integrations.trackers.linear.client import LinearClient
 from app.integrations.trackers.linear.lifecycle import (
@@ -96,6 +98,8 @@ class LinearPoller:
                 async def process_issue() -> bool | None:
                     try:
                         return await self.process(issue_id)
+                    except ObservationPaused:
+                        raise
                     except Exception:
                         LOGGER.exception("Could not process Linear issue %s", issue_id)
                         return False
@@ -109,6 +113,8 @@ class LinearPoller:
                 LOGGER.exception("Could not claim Linear issue %s", issue_id)
             else:
                 if execution.claimed:
+                    if execution.finalized:
+                        self.store.mark_tracker_finalized(RunIdentity("linear", self.connection_id, issue_id))
                     # Failed attempts stay visible for manual recovery, not replay.
                     self.store.set_poll_cursor(
                         "linear_issue",

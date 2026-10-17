@@ -211,6 +211,21 @@ class JiraClient:
                 return tuple(comments)
             start_at += len(values)
 
+    def ensure_comment(self, issue_key: str, body: str, delivery_key: str) -> None:
+        from app.runtime.reporting import delivery_marker
+
+        marker = delivery_marker(delivery_key)
+        start = 0
+        while True:
+            page = self._request(f"issue/{quote(issue_key, safe='')}/comment?startAt={start}&maxResults=100")
+            comments = page.get("comments", [])
+            if any(marker in str(comment.get("body", "")) for comment in comments):
+                return
+            start += len(comments)
+            if not comments or start >= page.get("total", start):
+                break
+        self.comment_on_issue(issue_key, body + "\n" + marker)
+
     def comment_on_issue(self, issue_key: str, comment: str) -> None:
         body = (
             comment

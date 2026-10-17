@@ -173,6 +173,41 @@ class GitHubReviewProvider:
             rereview_occurrence=latest_comment,
         )
 
+    def ensure_pull_request(self, repository: str, base_branch: str, head_branch: str,
+                            title: str, body: str, draft: bool):
+        from app.reviews.publication import PublishedPullRequest
+        from urllib.parse import urlencode
+
+        if repository != f"{self.owner}/{self.repository}":
+            raise ValueError("Pull request target does not match the configured GitHub repository")
+        query = urlencode({"state": "open", "head": f"{self.owner}:{head_branch}", "base": base_branch})
+
+        def find():
+            matches = [row for row in self._list(self._repo_path + "/pulls?" + query)
+                       if row.get("head", {}).get("ref") == head_branch
+                       and row.get("base", {}).get("ref") == base_branch
+                       and row.get("head", {}).get("repo", {}).get("full_name", repository).casefold() == repository.casefold()]
+            if len(matches) > 1:
+                raise RuntimeError("More than one pull request matches this branch pair")
+            return matches[0] if matches else None
+
+        pull = find()
+        if pull is None:
+            try:
+                pull = self._json("POST", self._repo_path + "/pulls", json={
+                    "title": title, "body": body, "base": base_branch, "head": head_branch, "draft": draft,
+                })
+            except (GitHubApiError, httpx.HTTPError):
+                pull = find()
+                if pull is None:
+                    raise
+        if draft and pull.get("draft") is not True:
+            raise RuntimeError("Existing pull request is not a draft; refusing to silently change publication policy")
+        number, url = pull.get("number"), pull.get("html_url")
+        if type(number) is not int or not isinstance(url, str) or not url.startswith(("https://", "http://")):
+            raise RuntimeError("GitHub returned invalid pull request identity")
+        return PublishedPullRequest(PullRequestIdentity("github_pr", self.connection_id, repository, str(number)), url, bool(pull.get("draft")))
+
     def current_user_login(self) -> str:
         login = self._json("GET", "/user").get("login")
         if not isinstance(login, str) or not login:

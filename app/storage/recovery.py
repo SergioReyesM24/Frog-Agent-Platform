@@ -11,6 +11,8 @@ class RecoveryStore(Protocol):
 
     def get_run(self, run_id: int) -> dict | None: ...
 
+    def get_task_execution(self, execution_id: str) -> dict | None: ...
+
     def interrupt_incomplete_task_executions(self) -> int: ...
 
 LOGGER = logging.getLogger(__name__)
@@ -23,6 +25,9 @@ def detect_interrupted_runs(
     active_logger = logger if logger is not None else LOGGER
     interrupted = []
     for run in store.incomplete_runs():
+        execution = store.get_task_execution(run["execution_id"]) if run.get("execution_id") else None
+        if execution is not None and execution.get("runtime_backend") == "docker":
+            continue
         store.finish_workflow(run["id"], "INTERRUPTED")
         active_logger.info(
             "Interrupted workflow run id=%s work_item_id=%s source=%s external_id=%s current_step=%s",

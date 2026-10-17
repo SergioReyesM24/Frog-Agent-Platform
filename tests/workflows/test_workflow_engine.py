@@ -141,6 +141,7 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
             [
                 "workflow_started",
                 "step_started",
+                "agent_finished",
                 "step_finished",
                 "step_started",
                 "step_finished",
@@ -148,10 +149,10 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(
-            [event["run_id"] for event in self.events], [result.run_id] * 6
+            [event["run_id"] for event in self.events], [result.run_id] * 7
         )
         self.assertEqual(self.events[2]["backend"], "fake")
-        self.assertEqual(self.events[4]["exit_code"], 0)
+        self.assertEqual(self.events[5]["exit_code"], 0)
         self.assertTrue(all("timestamp" in event for event in self.events))
         self.assertEqual(result.agent_results["implement"], agent.result)
 

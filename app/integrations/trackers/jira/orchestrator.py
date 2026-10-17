@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from app.runtime.task_runtime import ObservationPaused
+
 from app.agents.configuration import (
     configured_agent_planner,
     create_configured_agents,
@@ -570,12 +572,15 @@ def execute_issue(
             followup_workspace=followup_workspace,
         )
         fallback_reporter = JiraTaskReporter(jira_client)
+        from app.integrations.forges.publication import publish_configured_pull_request
         return run_persisted_execution(
             agent_runner,
             execution,
             local,
             run_store,
             registry=registry,
+            reporter=fallback_reporter,
+            pull_request_publisher=lambda execution_id: publish_configured_pull_request(configuration, run_store, execution_id),
             failure_reporter=lambda details: fallback_reporter.failed(
                 item, "runner", "RUNNER_FAILED", details
             ),
@@ -623,6 +628,8 @@ async def process_ready_issue(
             return await asyncio.to_thread(
                 run, issue_key, git, test_command, registry, **run_options
             )
+        except ObservationPaused:
+            raise
         except Exception:
             LOGGER.exception("Unexpected error processing %s", issue_key)
             if workspace_retention is not None:
@@ -660,3 +667,5 @@ async def process_ready_issue(
     if not execution.claimed:
         LOGGER.info("%s is no longer ready; skipping", issue_key)
         return
+    if store is not None and execution.finalized:
+        store.mark_tracker_finalized(RunIdentity("jira", connection_id, issue_key))

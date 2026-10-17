@@ -11,6 +11,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 EVENT_MARKER = "\x1eFROG_AGENT_RUNNER:"
+RunnerEventType = Literal[
+    "registry", "execution_history", "execution_history_start",
+    "execution_history_chunk", "execution_history_end", "runner_error", "task_report",
+]
 
 
 class RunnerEvent(BaseModel):
@@ -21,14 +25,7 @@ class RunnerEvent(BaseModel):
     schema_version: Literal[1] = 1
     execution_id: str = Field(min_length=1)
     sequence: int = Field(ge=1)
-    type: Literal[
-        "registry",
-        "execution_history",
-        "execution_history_start",
-        "execution_history_chunk",
-        "execution_history_end",
-        "runner_error",
-    ]
+    type: RunnerEventType
     payload: dict[str, Any]
 
 
@@ -42,7 +39,7 @@ class RunnerEventEmitter:
         self._execution_id = execution_id
         self._sequence = 0
 
-    def emit(self, event_type: str, payload: Mapping[str, Any]) -> RunnerEvent:
+    def emit(self, event_type: RunnerEventType, payload: Mapping[str, Any]) -> RunnerEvent:
         self._sequence += 1
         event = RunnerEvent(
             execution_id=self._execution_id,

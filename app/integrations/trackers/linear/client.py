@@ -324,6 +324,30 @@ class LinearClient:
             )
         return label_id
 
+    def ensure_comment(self, issue_id: str, body: str, delivery_key: str) -> None:
+        from app.runtime.reporting import delivery_marker
+
+        marker = delivery_marker(delivery_key)
+        cursor = None
+        seen = set()
+        while True:
+            data = self._graphql("""query FrogReportComments($id: String!, $cursor: String) {
+                issue(id: $id) { comments(first: 100, after: $cursor) {
+                    nodes { id body } pageInfo { hasNextPage endCursor }
+                } }
+            }""", {"id": issue_id, "cursor": cursor})
+            comments = data["issue"]["comments"]
+            if any(marker in row.get("body", "") for row in comments["nodes"]):
+                return
+            page = comments["pageInfo"]
+            if not page["hasNextPage"]:
+                break
+            cursor = page["endCursor"]
+            if not cursor or cursor in seen:
+                raise LinearApiError("Invalid comment pagination during report recovery")
+            seen.add(cursor)
+        self.create_comment(issue_id, body + "\n" + marker)
+
     def create_comment(self, issue_id: str, body: str) -> LinearComment:
         if not issue_id or not isinstance(issue_id, str):
             raise ValueError("Linear issue UUID must be a nonempty string")

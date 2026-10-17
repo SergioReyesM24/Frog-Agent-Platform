@@ -524,6 +524,51 @@ class BitbucketClient:
             f"{self.base_url}/projects/{quoted_project}/repos/{quoted_repo}/pull-requests/{pr_id}",
         )
 
+    def ensure_pull_request(self, repository: str, base_branch: str, head_branch: str,
+                            title: str, body: str, draft: bool):
+        from app.reviews.contracts import PullRequestIdentity
+        from app.reviews.publication import PublishedPullRequest
+
+        project, slug = repository.split("/", 1)
+        path = f"/rest/api/1.0/projects/{urllib.parse.quote(project, safe='')}/repos/{urllib.parse.quote(slug, safe='')}/pull-requests"
+
+        def find():
+            matches = [row for row in self._paged(path + "?state=OPEN")
+                       if row.get("fromRef", {}).get("id") == "refs/heads/" + head_branch
+                       and row.get("toRef", {}).get("id") == "refs/heads/" + base_branch
+                       and row.get("fromRef", {}).get("repository", {}).get("slug", slug) == slug
+                       and row.get("fromRef", {}).get("repository", {}).get("project", {}).get("key", project).casefold() == project.casefold()]
+            if len(matches) > 1:
+                raise BitbucketError("More than one pull request matches this branch pair")
+            return matches[0] if matches else None
+
+        pull = find()
+        if pull is None:
+            if draft:
+                version = self._request("/rest/api/1.0/application-properties").get("version", "")
+                parts = re.match(r"(\d+)\.(\d+)", version)
+                if parts is None or tuple(map(int, parts.groups())) < (8, 19):
+                    raise BitbucketError("Draft PR publication requires a verified Bitbucket API version (8.19+)")
+            repository_ref = {"slug": slug, "project": {"key": project}}
+            try:
+                pull = self._request_with_body(path, "POST", {
+                    "title": title, "description": body, "draft": draft,
+                    "fromRef": {"id": "refs/heads/" + head_branch, "repository": repository_ref},
+                    "toRef": {"id": "refs/heads/" + base_branch, "repository": repository_ref},
+                })
+            except (BitbucketError, httpx.HTTPError):
+                pull = find()
+                if pull is None:
+                    raise
+        if draft and pull.get("draft") is not True:
+            raise BitbucketError("Bitbucket did not preserve draft publication policy")
+        number = pull.get("id")
+        links = pull.get("links", {}).get("self", [])
+        url = links[0].get("href") if links else None
+        if type(number) is not int or not isinstance(url, str) or not url.startswith(("https://", "http://")):
+            raise BitbucketError("Bitbucket returned invalid pull request identity")
+        return PublishedPullRequest(PullRequestIdentity("bitbucket_pr", self.base_url, repository, str(number)), url, bool(pull.get("draft")))
+
     def _pr_path(self, ref: PullRequestRef) -> str:
         project = urllib.parse.quote(ref.project_key, safe="")
         repository = urllib.parse.quote(ref.repository_slug, safe="")

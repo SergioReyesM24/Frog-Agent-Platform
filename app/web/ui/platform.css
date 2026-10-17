@@ -64,16 +64,18 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
 .platform-skip { position: fixed; top: -80px; left: 20px; z-index: 100; background: var(--ink); color: var(--canvas); padding: 12px; border-radius: 8px; }
 .platform-skip:focus { top: 10px; }
 .platform-header { position: fixed; inset: 0 0 auto; z-index: 20; height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 0 30px; border-bottom: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(20px); }
-.platform-brand { display: flex; align-items: center; gap: 11px; text-decoration: none; font-size: 24px; font-weight: 750; letter-spacing: -1px; }
-.platform-brand-light { color: var(--muted); font-weight: 400; font-size: 17px; letter-spacing: -.5px; }
-.platform-logo { width: 33px; height: 38px; color: var(--accent); display: grid; place-items: center; }
-.platform-logo svg { width: 33px; }
+.platform-brand { display: flex; align-items: center; flex: none; gap: 10px; text-decoration: none; }
+.platform-brand-image { display: block; flex: none; width: 38px; height: 38px; }
+.platform-brand-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.platform-brand-name { color: var(--ink); font-size: 21px; font-weight: 750; letter-spacing: -.8px; }
+.platform-brand-secondary { color: var(--muted); font-size: 15px; font-weight: 400; letter-spacing: -.3px; }
 .platform-header-label, .platform-nav-label, .platform-version { font: 10px/1.5 ui-monospace, Consolas, monospace; letter-spacing: .14em; color: var(--muted); }
 .platform-local { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; font-size: 11px; color: var(--muted); }
 .platform-local > span { width: 6px; height: 6px; border: 1px solid var(--muted); border-radius: 50%; }
 .platform-sidebar { position: fixed; z-index: 10; inset: 72px auto 0 0; width: 232px; display: flex; flex-direction: column; padding: 28px 16px 20px; background: var(--surface); border-right: 1px solid var(--line); }
 .platform-workspace { display: flex; align-items: center; gap: 11px; margin: 0 8px 38px; }
-.platform-workspace-icon { width: 33px; height: 33px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-raised); color: var(--accent); font: 600 15px ui-monospace, monospace; }
+.platform-workspace-icon { width: 33px; height: 33px; display: grid; place-items: center; flex: none; }
+.platform-workspace-icon img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .platform-workspace strong { display: block; font-size: 12px; font-weight: 600; }
 .platform-workspace small { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; }
 .platform-nav-label { padding: 0 12px; margin: 0 0 12px; }
@@ -105,8 +107,9 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
 @media (max-width: 760px) {
   .platform-header { position: relative; height: 64px; padding: 0 18px; }
   .platform-header-label { display: none; }
-  .platform-brand { font-size: 22px; }
-  .platform-brand-light { font-size: 14px; }
+  .platform-brand { gap: 8px; }
+  .platform-brand-name { font-size: 18px; }
+  .platform-brand-secondary { font-size: 12px; }
   .platform-sidebar { position: sticky; top: 0; width: 100%; padding: 8px 15px; border-right: 0; border-bottom: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(16px); }
   .platform-workspace, .platform-nav-label, .platform-sidebar-bottom { display: none; }
   .platform-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }

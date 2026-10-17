@@ -6,7 +6,7 @@ El backend Docker ejecuta un workflow Jira o Linear completo en un contenedor Li
 
 - Docker Engine accesible desde el proceso servidor, con imágenes Linux habilitadas.
 - El remoto Git debe ser accesible desde el contenedor y tener una URL portable, preferiblemente HTTPS.
-- Credenciales de agentes, Git y tracker disponibles como variables en el entorno del servidor cuando la tarea las necesite.
+- Credenciales de agentes y Git disponibles para el container. Las credenciales de tracker permanecen en el servidor.
 - El control plane conserva el historial en SQLite local o en una base de datos de red. El contenedor no recibe acceso a esa base.
 
 Construye la imagen desde la raíz del repositorio:
@@ -40,10 +40,10 @@ El contenedor importa por nombre las credenciales necesarias, sin guardar valore
 - Codex CLI con OpenAI: `OPENAI_API_KEY`.
 - Codex CLI con Azure OpenAI: `AZURE_OPENAI_API_KEY`, seleccionando Azure y el deployment en el asistente.
 - Claude Code: `ANTHROPIC_API_KEY`.
-- Jira: `JIRA_URL` y `JIRA_TOKEN`.
-- Linear: el nombre definido en `linear.token_env` (por defecto `LINEAR_API_KEY`).
 - Git: las referencias de `repositories.<nombre>.credentials`, o las variables Bitbucket que utilice la configuración.
 - Integraciones extra: declara nombres adicionales en `agent_runner.environment`.
+
+`JIRA_URL`, `JIRA_TOKEN`, la variable de token configurada para Linear y la variable de conexión de la DB no se reenvían al container. Tampoco pueden añadirse mediante `environment` o `ticket_environment`: la validación rechaza esas referencias. La configuración enviada al worker omite las secciones de conexión de Linear/Jira.
 
 Para Azure, Codex usa el deployment como modelo y el endpoint Responses v1 del recurso (`/openai/v1`). La URL y el nombre del deployment se serializan como configuración; el valor de la clave solo se importa al contenedor como variable de entorno.
 
@@ -55,23 +55,69 @@ Los commits usan `git_author_name` y `git_author_email` de `agent_runner`, que p
 
 ## Persistencia y eventos
 
-El runner mantiene un SQLite temporal en `/tmp`, dentro del tmpfs del contenedor. Al terminar envía el historial de workflows mediante eventos JSON versionados por `execution_id` y secuencia. El proceso servidor deduplica los eventos e importa el historial. La imagen no monta `/frog-data` ni recibe `database_url`, `DATABASE_URL` o credenciales de base de datos.
+El runner mantiene un SQLite temporal en `/tmp`, dentro del tmpfs del contenedor. Cada evento relevante de workflow, paso, resultado de agente, commit o push envía las filas de historial afectadas mediante eventos JSON versionados por `execution_id` y secuencia. El proceso servidor deduplica e importa esas filas inmediatamente. Un mapa durable de IDs por ejecución permite actualizar las mismas filas cuando llegan nuevos cambios o el historial final. La imagen no monta `/frog-data` ni recibe `database_url`, `DATABASE_URL` o credenciales de base de datos.
 
 `LocalAgentRunner` usa el mismo almacén temporal para el historial de workflow y lo devuelve por el mismo canal. En modo local todavía pasa el `RunStore` del servidor a la política de retención de workspaces: esa política consulta el workspace retenido antes del trabajo y guarda su registro/outcome al terminar. Es la única escritura de estado del servidor que permanece en el proceso hijo local; Docker usa retención efímera y no hace esas operaciones.
 
-La importación del historial se envía en fragmentos para mantener acotado cada frame stdout. Mientras el workflow corre, el proceso servidor recibe también los eventos de estado existentes. Si el runtime termina sin entregar el historial, la finalización atómica de la ejecución cierra cualquier workflow o step que hubiese quedado en `RUNNING` y conserva el error en la base del control plane.
+El historial se envía en fragmentos para mantener acotado cada frame stdout. Los fragmentos también se guardan en la DB; el frame final los valida e importa en una transacción. El receptor avanza su cursor después de procesar el evento y conserva en orden los pendientes si falla la persistencia. Reintenta al recibir más salida y hasta tres veces al cerrar el canal. Mientras el workflow corre, el proceso servidor recibe también los eventos de estado existentes. Si el runtime termina sin entregar el historial final, la finalización atómica cierra los workflows y pasos recibidos que sigan en `RUNNING`.
+
+La ejecución conserva `validation_status` y `publication_status` independientes de su estado global, además de la rama y commit resultantes. La API y el dashboard exponen los estados, el backend, runtime ID y SHA base disponibles. Así, una ejecución puede estar `FAILED`, con validación `FAILED` y publicación `PUSHED`.
+
+El worker Docker emite solicitudes semánticas de reporting (`completed`, `failed`, investigación y etapas de bugs). El control plane las persiste, valida y ejecuta con su propio `TaskReporter` y la identidad original del ticket. Guarda la confirmación de publicación para deduplicar reenvíos confirmados. El modo local conserva su reporting directo y sus capacidades de retención de workspaces.
 
 El canal semántico es independiente de stdout; stdout es el transporte actual de los runners local y Docker. Un runner remoto podrá enviar los mismos eventos por HTTP sin cambiar su formato.
 
 ### Fiabilidad del historial ante una caída abrupta
 
-El historial durable completo se exporta al final del runner, desde `finally`. Una terminación abrupta —por ejemplo OOM, `kill -9` o pérdida del nodo— puede saltarse ese bloque. En ese caso el control plane aún puede cerrar la ejecución y reconciliar workflows y steps que sigan en `RUNNING`, pero no puede reconstruir los detalles de steps y agentes que no llegaron a importarse. Esta limitación es aceptable para el backend Docker local actual; antes de Kubernetes, el historial debe avanzar mediante eventos semánticos durables incrementales o un transporte con confirmación y reintentos, para no depender de la exportación final.
+El `finally` todavía envía un historial final como comprobación adicional, pero los inicios de workflow/paso y los resultados de pasos/agentes ya recibidos no dependen de él. Si muere el container, se conserva lo recibido y se cierran los pasos incompletos. Si muere el servidor, Docker conserva los logs; la nueva supervisión los reproduce desde el principio y la DB deduplica los eventos ya confirmados. Todavía no hay ACK al worker ni transporte HTTP de eventos.
+
+Cada comentario remoto lleva una marca estable por ejecución y secuencia. Antes de publicar, el adaptador consulta las páginas de comentarios y adopta uno que ya contenga la marca. Esto cubre la caída entre publicar y guardar la confirmación. El modo local conserva su reporting directo; la reconciliación de comentarios se aplica al protocolo del worker Docker.
+
+## Identidad y recuperación del runtime
+
+`TaskRuntimeBackend` representa el workflow completo y está separado de `ExecutionBackend`, que ejecuta una invocación CLI. Docker implementa `launch`, `find`, `status`, `observe`, `cancel` y `cleanup`.
+
+El servidor persiste primero la ejecución `QUEUED` y el backend. Después hace `docker create`, guarda el ID, los metadatos del canal y el contexto local, y pasa la ejecución a `RUNNING` antes de hacer `docker start`. El input JSON se recibe por una variable de entorno que el entry point consume y elimina antes de ejecutar agentes. La observación usa `docker logs --follow`; no mantiene abierto el stdin del worker.
+
+Los containers tienen nombre determinista y etiquetas con `execution_id`, intento y token del canal. Si Frog cae después de crear el container pero antes de guardar su ID, el recovery lo encuentra y adopta por esa identidad. No crea otro intento ni otro container.
+
+El recovery de arranque conserva las ejecuciones Docker: `CREATED` se inicia, `RUNNING` se vuelve a observar, `SUCCEEDED`/`FAILED` reproducen el historial y finalizan, y `MISSING` pasa a `INTERRUPTED`. Un fallo al consultar Docker conserva el estado para reintentar. Una parada del servidor desconecta la supervisión sin cancelar el container; la cancelación explícita del usuario sí lo detiene.
+
+No se usa `--rm`. Se elimina el container después de confirmar los eventos, el reporting, la PR que corresponda y el resultado. Las confirmaciones pendientes del lifecycle del tracker también se recuperan al arrancar. Esta implementación presupone una sola réplica del control plane; claims, leases y ownership distribuido siguen pendientes.
+
+## Pull requests automáticas
+
+La política del core usa el resultado durable: sin push no abre PR; con tests `PASS` solicita una PR normal; con cambios publicados y validación fallida solicita draft. Un flujo de bugs sin validación aprobada no abre PR. Las validaciones desconocidas se tratan de forma conservadora como draft.
+
+`PullRequestPublisherPort.ensure_pull_request` devuelve una identidad común y URL. Frog devuelve la identidad persistida cuando ya existe; si falta, busca una PR abierta del mismo repositorio y par head/base antes de crearla. Así puede adoptar una PR creada justo antes de perder la confirmación de DB. No convierte silenciosamente una PR normal existente en una publicación draft: señala el conflicto de política.
+
+Puedes vincular explícitamente cada repositorio:
+
+```json
+{
+  "repositories": {
+    "backend": {
+      "pull_request": {
+        "provider": "github",
+        "owner": "empresa",
+        "repository": "backend",
+        "token_env": "GITHUB_TOKEN",
+        "api_url": "https://api.github.com"
+      }
+    }
+  }
+}
+```
+
+Para Bitbucket Data Center, usa `provider: "bitbucket"`, `base_url`, `project` y `repository`; sus credenciales se leen de las variables Bitbucket existentes. Draft requiere una versión de API verificada 8.19 o posterior; se rechazan versiones anteriores antes de crear una PR draft. Los contratos se contrastan con [GitHub REST](https://docs.github.com/en/rest/pulls/pulls) y [Bitbucket Data Center REST](https://developer.atlassian.com/server/bitbucket/rest/v819/api-group-pull-requests/).
+
+Sin vínculo explícito, Frog usa la conexión GitHub configurada si host, owner y repositorio coinciden con el remoto; para Bitbucket obtiene proyecto/repositorio de un remoto del host configurado. Sin conexión compatible mantiene el flujo de push y reporting existente. La URL de PR se expone en la API y el dashboard. El poller GitHub existente descubre PRs del usuario autenticado o con review solicitada a él; usa la misma identidad de bot para el recorrido automático.
 
 ## Aislamiento y comportamiento
 
-El contenedor se ejecuta como usuario sin privilegios, con raíz de solo lectura y `/workspace`, `/tmp` y home temporales. No se monta el socket Docker. `/workspace` desaparece al terminar; Git push, el tracker y el store compartido conservan los resultados duraderos. Docker recibe los logs de salida, y el control plane actualiza estados y cancela eliminando el contenedor.
+El contenedor se ejecuta como usuario sin privilegios, con raíz de solo lectura y `/workspace`, `/tmp` y home temporales. No se monta el socket Docker. Git push, el tracker y la DB del control plane conservan los resultados duraderos. La cancelación detiene el runtime y la limpieza lo elimina después de finalizar su estado.
 
-El runner todavía publica directamente comentarios y estados de Linear/Jira, por lo que sigue recibiendo credenciales de esos trackers. Antes de Kubernetes, mover ese reporting al control plane: el runner devolverá resultados semánticos y el control plane actualizará el tracker mediante `TaskReporter`/`TrackerLifecycle`. Así se podrán retirar las credenciales de Linear/Jira del contenedor que ejecuta código de agente. Tampoco se implementan reintentos automáticos, retención del checkout, Kubernetes, PVC, Helm, KEDA ni autoscaling.
+Los comentarios de Docker se publican desde el control plane mediante `TaskReporter`; el lifecycle del tracker permanece en el control plane mediante `TrackerLifecycle`. No se implementan reintentos automáticos de ejecuciones, retención del checkout Docker, Kubernetes, PVC, Helm, KEDA ni autoscaling.
 
 ## Smoke test Codex + Azure
 
@@ -92,7 +138,7 @@ Las pruebas unitarias del adaptador y el worker:
 python -m pytest -q tests/runtime/test_agent_runner.py tests/runtime/test_docker_agent_runner.py tests/storage/test_persistence.py tests/configuration/test_config_example.py
 ```
 
-La prueba de integración opt-in crea un remoto Git temporal, ejecuta el workflow real dentro de la imagen y verifica clone desde el SHA, tests, push, reporte al tracker, estado compartido y que el servidor no recibe checkout:
+Las seis pruebas de integración opt-in usan Docker, Git y procesos de servidor reales, con agentes sintéticos y APIs locales que simulan Linear y GitHub. Comprueban ejecución normal, container eliminado, reinicio con container vivo, finalización mientras el servidor está caído y pérdida de confirmación después de publicar una PR o un comentario. El recorrido satisfactorio continúa por discovery y review automática; verifica una sola PR, un solo reporte al tracker, ningún workflow/step pendiente y limpieza del container. Estas pruebas no consumen Codex ni proveedores externos:
 
 ```powershell
 $env:FROG_AGENT_RUNNER_IMAGE = 'frog-agent-runner:latest'

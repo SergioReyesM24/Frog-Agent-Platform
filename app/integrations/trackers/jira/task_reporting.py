@@ -8,11 +8,18 @@ from app.integrations.trackers.jira.client import JiraClient
 
 
 class JiraTaskReporter:
-    def __init__(self, client: JiraClient) -> None:
+    def __init__(self, client: JiraClient, *, delivery_key: str | None = None) -> None:
         self._client = client
+        self._delivery_key = delivery_key
+
+    def for_delivery(self, key: str) -> "JiraTaskReporter":
+        return JiraTaskReporter(self._client, delivery_key=key)
 
     def comment(self, item: WorkItem, body: str) -> None:
-        self._client.comment_on_issue(item.external_id, body)
+        if self._delivery_key is None:
+            self._client.comment_on_issue(item.external_id, body)
+        else:
+            self._client.ensure_comment(item.external_id, body, self._delivery_key)
 
     def failed(
         self,
