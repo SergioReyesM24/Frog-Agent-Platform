@@ -556,6 +556,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
         _write_configuration(config_path, updated)
         if env_values:
             _write_env(config_path.parent / ".env", env_values)
+            os.environ.update(env_values)
         if repository_actions is not None:
             repository_actions.reload_configuration(updated)
         return {
@@ -577,6 +578,11 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
         repositories = configuration.get("repositories")
         if not isinstance(repositories, dict) or name not in repositories:
             raise HTTPException(status_code=404, detail="Repositorio no encontrado.")
+        if len(repositories) == 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Debe quedar al menos un repositorio configurado.",
+            )
         references = _repository_bindings(configuration, name)
         if references:
             raise HTTPException(
@@ -957,10 +963,10 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
 
         if not any(
             name in configuration for name in ("jira", "linear", "bitbucket", "github")
-        ):
+        ) and not configuration.get("repositories"):
             raise HTTPException(
                 status_code=400,
-                detail="Activa al menos un tablero o una integración de revisión.",
+                detail="Configura al menos un repositorio, tablero o integración de revisión.",
             )
         if "workspace_root" not in configuration:
             configuration["workspace_root"] = _required_text(
@@ -998,6 +1004,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 raise HTTPException(status_code=409, detail=str(error)) from error
         _write_configuration(config_path, configuration)
         _write_env(config_path.parent / ".env", env_values)
+        os.environ.update(env_values)
         if repository_actions is not None:
             repository_actions.reload_configuration(configuration)
         return {
