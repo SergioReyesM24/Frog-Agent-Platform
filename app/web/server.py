@@ -530,7 +530,6 @@ def create_app(
         )[:20]
         return runs
 
-    @app.get("/api/runs/{external_id}")
     def get_run(
         external_id: str,
         source: str = default_scope[0],
@@ -713,7 +712,7 @@ def create_app(
             lambda: operations.open_session(external_id, backend), "OPENED"
         )
 
-    @app.post("/api/runs/{external_id}/actions/{action_name}")
+    @app.post("/api/runs/{external_id:path}/actions/{action_name}")
     async def execute_run_action(
         external_id: str, action_name: str, request: Request,
         source: str = default_scope[0], connection_id: str = default_scope[1],
@@ -734,7 +733,7 @@ def create_app(
         except ServerActionError as error:
             raise HTTPException(status_code=error.status_code, detail=error.detail) from error
 
-    @app.post("/api/runs/{external_id}/cancel")
+    @app.post("/api/runs/{external_id:path}/cancel")
     def cancel_run(
         external_id: str, source: str = default_scope[0],
         connection_id: str = default_scope[1],
@@ -747,7 +746,7 @@ def create_app(
             )
         return {"status": "CANCELLING"}
 
-    @app.get("/api/runs/{external_id}/logs")
+    @app.get("/api/runs/{external_id:path}/logs")
     def get_run_logs(
         external_id: str, source: str = default_scope[0],
         connection_id: str = default_scope[1], run_id: int | None = None,
@@ -766,6 +765,9 @@ def create_app(
         ):
             raise HTTPException(status_code=404, detail="Run not found")
         return {"workflow_run_id": run["id"], "steps": store.get_run_logs(run["id"])}
+
+    # Keep the path-capturing detail route after its more specific run routes.
+    app.add_api_route("/api/runs/{external_id:path}", get_run, methods=["GET"])
 
     @app.get("/status")
     def status() -> dict[str, Any]:
