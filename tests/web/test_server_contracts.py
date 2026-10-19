@@ -7,6 +7,18 @@ from app.run_registry import RunRegistry
 from app.web.server import create_app
 
 
+def test_sum_endpoint_adds_two_integers():
+    with TestClient(create_app()) as client:
+        response = client.post("/api/sum", json={"a": 17, "b": -5})
+        invalid_operand = client.post("/api/sum", json={"a": 1.5, "b": 2})
+        extra_field = client.post("/api/sum", json={"a": 1, "b": 2, "c": 3})
+
+    assert response.status_code == 200
+    assert response.json() == {"result": 12}
+    assert invalid_operand.status_code == 422
+    assert extra_field.status_code == 422
+
+
 class _Action:
     def __init__(self) -> None:
         self.calls = []
