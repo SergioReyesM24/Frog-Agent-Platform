@@ -126,6 +126,12 @@ class BitbucketWorkspace:
             )
         return workspace, mirror
 
+    def review_repository_url(self, context: PullRequestContext) -> str:
+        """Return the credential-free remote used to clone a review in its worker."""
+        destination = context.details.get("toRef") or {}
+        repository = destination.get("repository") or {}
+        return self._clone_url(repository)
+
     def remove(self, ref: PullRequestRef) -> None:
         pull_request = self._safe_segment(str(ref.pull_request_id))
         mirror = self._mirror_path(ref)

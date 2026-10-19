@@ -10,6 +10,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from app.reviews.runtime import DockerReviewRequest
 from app.runtime.agent_runner import DockerAgentRunnerRequest
 from app.runtime.redaction import redactions
 from app.storage.persistence import RunStore
@@ -31,6 +32,18 @@ def stage_runtime_input(store: RunStore, request: DockerAgentRunnerRequest) -> s
     redactions.register_secret(token, purpose="Runtime bootstrap token")
     store.stage_runtime_input(request.execution.execution_id, {"docker": request.docker.model_dump(mode="json")}, token_digest(token),
                               (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat())
+    return token
+
+
+def stage_review_runtime_input(store: RunStore, request: DockerReviewRequest) -> str:
+    token = secrets.token_urlsafe(32)
+    redactions.register_secret(token, purpose="Review runtime bootstrap token")
+    store.stage_review_runtime_input(
+        request.execution.execution_id,
+        {"docker": request.docker.model_dump(mode="json")},
+        token_digest(token),
+        (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+    )
     return token
 
 
@@ -56,4 +69,37 @@ def download_runtime_input(control_plane_url: str, execution_id: str, token: str
                 raise RuntimeError(f"Runtime input download rejected (HTTP {response.status_code})")
             if time.monotonic() >= deadline:
                 raise RuntimeError("Control plane unavailable while downloading runtime input")
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+
+
+def download_review_runtime_input(
+    control_plane_url: str,
+    execution_id: str,
+    token: str,
+    *,
+    timeout_seconds: float = 300,
+    transport: httpx.BaseTransport | None = None,
+) -> DockerReviewRequest:
+    """Fetch one review contract without redirecting its bootstrap capability."""
+    root = validate_control_plane_url(control_plane_url)
+    redactions.register_secret(token, purpose="Review runtime bootstrap token")
+    deadline = time.monotonic() + timeout_seconds
+    with httpx.Client(transport=transport, timeout=10, follow_redirects=False, trust_env=False) as client:
+        while True:
+            try:
+                response = client.get(
+                    f"{root}/runtime/reviews/{quote(execution_id, safe='')}/spec",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            except httpx.TransportError:
+                response = None
+            if response is not None and response.status_code == 200:
+                request = DockerReviewRequest.model_validate_json(response.content)
+                if request.execution.execution_id != execution_id:
+                    raise ValueError("Downloaded review input belongs to another execution")
+                return request
+            if response is not None and response.status_code < 500:
+                raise RuntimeError(f"Review runtime input rejected (HTTP {response.status_code})")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Control plane unavailable while downloading review input")
             time.sleep(min(1, max(0, deadline - time.monotonic())))

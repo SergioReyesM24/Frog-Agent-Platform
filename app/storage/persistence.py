@@ -40,6 +40,7 @@ from sqlalchemy.pool import NullPool
 
 from app.domain import RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle
+from app.reviews.contracts import PullRequestIdentity
 from app.runtime.redaction import redact_output
 
 _metadata = MetaData()
@@ -97,6 +98,48 @@ _runtime_inputs = Table(
     Column("payload", JSON, nullable=False),
     Column("token_digest", String, nullable=False),
     Column("expires_at", String, nullable=False),
+)
+_review_executions = Table(
+    "review_executions",
+    _metadata,
+    Column("execution_id", String, primary_key=True),
+    Column("source", String, nullable=False),
+    Column("connection_id", String, nullable=False),
+    Column("repository_id", String, nullable=False),
+    Column("pull_request_id", String, nullable=False),
+    Column("attempt", Integer, nullable=False),
+    Column("spec", JSON, nullable=False),
+    Column("status", String, nullable=False),
+    Column("error", String),
+    Column("runtime_backend", String),
+    Column("runtime_id", String),
+    Column("runtime_metadata", JSON),
+    Column("result", JSON),
+    Column("runtime_cleaned_at", String),
+    Column("created_at", String, nullable=False),
+    Column("started_at", String),
+    Column("finished_at", String),
+)
+_review_runtime_inputs = Table(
+    "review_runtime_inputs",
+    _metadata,
+    Column("execution_id", ForeignKey("review_executions.execution_id", ondelete="CASCADE"), primary_key=True),
+    Column("payload", JSON, nullable=False),
+    Column("token_digest", String, nullable=False),
+    Column("expires_at", String, nullable=False),
+)
+Index(
+    "ix_review_executions_identity_attempt",
+    _review_executions.c.source,
+    _review_executions.c.connection_id,
+    _review_executions.c.repository_id,
+    _review_executions.c.pull_request_id,
+    _review_executions.c.attempt,
+)
+Index(
+    "ix_review_executions_runtime_cleanup",
+    _review_executions.c.runtime_backend,
+    _review_executions.c.runtime_cleaned_at,
 )
 _runner_events = Table(
     "runner_events",
@@ -1622,6 +1665,182 @@ class RunStore:
                  | _task_executions.c.tracker_finalized_at.is_(None)),
             )).mappings()
             return [dict(row) for row in rows]
+
+    def create_review_execution(
+        self,
+        execution_id: str,
+        identity: PullRequestIdentity,
+        attempt: int,
+        spec: Mapping[str, Any],
+    ) -> None:
+        """Persist a PR review runtime independently from task executions."""
+        if attempt < 1:
+            raise ValueError("Review execution attempt must be positive")
+        with self._engine.begin() as connection:
+            connection.execute(insert(_review_executions).values(
+                execution_id=execution_id,
+                source=identity.source,
+                connection_id=identity.connection_id,
+                repository_id=identity.repository_id,
+                pull_request_id=identity.pull_request_id,
+                attempt=attempt,
+                spec=dict(spec),
+                status="QUEUED",
+                created_at=_now(),
+            ))
+
+    def get_review_execution(self, execution_id: str) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_review_executions).where(
+                _review_executions.c.execution_id == execution_id
+            )).mappings().first()
+            return dict(row) if row is not None else None
+
+    def latest_review_execution(
+        self,
+        identity: PullRequestIdentity,
+        *,
+        snapshot_input: Mapping[str, Any],
+        workflow_version: str,
+        repository_url: str,
+    ) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(_review_executions).where(
+                _review_executions.c.source == identity.source,
+                _review_executions.c.connection_id == identity.connection_id,
+                _review_executions.c.repository_id == identity.repository_id,
+                _review_executions.c.pull_request_id == identity.pull_request_id,
+            ).order_by(_review_executions.c.attempt.desc())).mappings()
+            for row in rows:
+                value = dict(row)
+                spec = value.get("spec") or {}
+                saved_snapshot = spec.get("snapshot") or {}
+                if (
+                    saved_snapshot == dict(snapshot_input)
+                    and spec.get("workflow_version") == workflow_version
+                    and spec.get("repository_url") == repository_url
+                ):
+                    return value
+            return None
+
+    def recoverable_review_runtimes(self) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(_review_executions).where(
+                _review_executions.c.runtime_backend == "docker",
+                _review_executions.c.runtime_cleaned_at.is_(None),
+            )).mappings()
+            return [dict(row) for row in rows]
+
+    def attach_review_runtime(
+        self, execution_id: str, runtime_id: str, metadata: Mapping[str, Any]
+    ) -> None:
+        if not runtime_id.strip() or "local_context" in metadata:
+            raise ValueError("Invalid review runtime identity")
+        with self._engine.begin() as connection:
+            result = connection.execute(update(_review_executions).where(
+                _review_executions.c.execution_id == execution_id,
+                _review_executions.c.status.in_(("QUEUED", "RUNNING")),
+            ).values(
+                runtime_backend="docker",
+                runtime_id=runtime_id,
+                runtime_metadata=dict(metadata),
+                status="RUNNING",
+                started_at=func.coalesce(_review_executions.c.started_at, _now()),
+            ))
+            if result.rowcount != 1:
+                raise ValueError("Cannot attach a runtime to a terminal review")
+
+    def mark_review_runtime_backend(self, execution_id: str, backend: str) -> None:
+        if backend != "docker":
+            raise ValueError("Unsupported review runtime backend")
+        with self._engine.begin() as connection:
+            result = connection.execute(update(_review_executions).where(
+                _review_executions.c.execution_id == execution_id,
+                _review_executions.c.status == "QUEUED",
+            ).values(runtime_backend=backend))
+            if result.rowcount != 1:
+                raise ValueError("Review runtime backend can only change while queued")
+
+    def finish_review_execution(
+        self,
+        execution_id: str,
+        status: str,
+        *,
+        result: Mapping[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        if status not in {"SUCCESS", "FAILED", "CANCELLED", "INTERRUPTED"}:
+            raise ValueError("Invalid review execution status")
+        with self._engine.begin() as connection:
+            updated = connection.execute(update(_review_executions).where(
+                _review_executions.c.execution_id == execution_id,
+                _review_executions.c.status.in_(("QUEUED", "RUNNING")),
+            ).values(
+                status=status,
+                result=dict(result) if result is not None else None,
+                error=error,
+                finished_at=_now(),
+            ))
+            if updated.rowcount != 1:
+                current = connection.execute(select(_review_executions.c.status).where(
+                    _review_executions.c.execution_id == execution_id
+                )).scalar_one_or_none()
+                if current != status:
+                    raise ValueError("Review execution is already terminal")
+
+    def stage_review_runtime_input(
+        self,
+        execution_id: str,
+        payload: Mapping[str, Any],
+        token_digest: str,
+        expires_at: str,
+    ) -> None:
+        with self._engine.begin() as connection:
+            status = connection.execute(select(_review_executions.c.status).where(
+                _review_executions.c.execution_id == execution_id
+            )).scalar_one_or_none()
+            if status != "QUEUED":
+                raise ValueError("Review runtime input can only be staged while queued")
+            connection.execute(delete(_review_runtime_inputs).where(
+                _review_runtime_inputs.c.execution_id == execution_id
+            ))
+            connection.execute(insert(_review_runtime_inputs).values(
+                execution_id=execution_id,
+                payload=dict(payload),
+                token_digest=token_digest,
+                expires_at=expires_at,
+            ))
+
+    def review_runtime_input_for_token(
+        self, execution_id: str, token_digest: str
+    ) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(
+                _review_runtime_inputs.c.payload,
+                _review_executions.c.spec,
+            ).join(
+                _review_executions,
+                _review_executions.c.execution_id == _review_runtime_inputs.c.execution_id,
+            ).where(
+                _review_runtime_inputs.c.execution_id == execution_id,
+                _review_runtime_inputs.c.token_digest == token_digest,
+                _review_runtime_inputs.c.expires_at > _now(),
+                _review_executions.c.status.in_(("QUEUED", "RUNNING")),
+            )).first()
+            return {**row.payload, "execution": row.spec} if row is not None else None
+
+    def mark_review_runtime_cleaned(self, execution_id: str) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(update(_review_executions).where(
+                _review_executions.c.execution_id == execution_id,
+                _review_executions.c.status.not_in(("QUEUED", "RUNNING")),
+            ).values(runtime_cleaned_at=_now()))
+            connection.execute(delete(_review_runtime_inputs).where(
+                _review_runtime_inputs.c.execution_id == execution_id,
+                _review_runtime_inputs.c.execution_id.in_(select(
+                    _review_executions.c.execution_id
+                ).where(_review_executions.c.status.not_in(("QUEUED", "RUNNING")))),
+            ))
 
     def stage_runtime_input(self, execution_id: str, payload: Mapping[str, Any], token_digest: str, expires_at: str) -> None:
         """Stage worker configuration before creating its runtime; the spec stays in task_executions."""

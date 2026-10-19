@@ -31,7 +31,7 @@ from app.reviews.contracts import (
     ReviewIntent,
     require_same_review_revision,
 )
-from app.reviews.execution import execute_pr_review, review_work_item
+from app.reviews.execution import ReviewExecutionService, review_work_item
 from app.run_registry import RunRegistry
 from app.runtime.environment import repository_command_environment
 from app.runtime.process_runner import (
@@ -58,6 +58,7 @@ class BitbucketReviewProcessor:
         registry: RunRegistry,
         available_backends: dict[str, AgentBackend],
         cancellation: threading.Event | None = None,
+        review_execution: ReviewExecutionService | None = None,
     ):
         self.client = client
         self.workspace = workspace
@@ -66,6 +67,7 @@ class BitbucketReviewProcessor:
         self.store = store
         self.registry = registry
         self.cancellation = cancellation
+        self.review_execution = review_execution or ReviewExecutionService()
         settings = self.config.get("agents", {})
         if not isinstance(settings, dict):
             raise TypeError("agents must be an object")
@@ -142,7 +144,10 @@ class BitbucketReviewProcessor:
                 snapshot,
             )
             execution = self._execute_workflow(
-                snapshot, workspace_path, run_cancel_event
+                snapshot,
+                workspace_path,
+                run_cancel_event,
+                repository_url=self.workspace.review_repository_url(context),
             )
             result = execution.workflow_result
             item = execution.item
@@ -281,7 +286,12 @@ class BitbucketReviewProcessor:
                 LOGGER.warning("Could not remove PR worktree %s: %s", key, error)
 
     def _execute_workflow(
-        self, snapshot, workspace: Path, cancel_event: threading.Event | None
+        self,
+        snapshot,
+        workspace: Path,
+        cancel_event: threading.Event | None,
+        *,
+        repository_url: str,
     ):
         config_root = self.config_path.parent
         item = review_work_item(snapshot, workspace)
@@ -293,13 +303,14 @@ class BitbucketReviewProcessor:
         workflow = WorkflowLoader.load(workflow_path)
         runner = ProcessRunner(cancel_event=self.cancellation)
         return asyncio.run(
-            execute_pr_review(
+            self.review_execution.execute(
                 snapshot,
                 workspace,
                 workflow,
                 runner,
                 self.agents,
                 self.store,
+                repository_url=repository_url,
                 on_change=lambda change: self.registry.workflow_event(
                     item.external_id,
                     change,

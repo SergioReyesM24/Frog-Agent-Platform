@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from collections.abc import Callable, Mapping
@@ -22,6 +23,7 @@ from app.domain import AgentRequest, WorkItem, WorkKind
 from app.paths import PROJECT_ROOT
 from app.repositories.git.workspace import GitError, GitWorkspace, WorktreeSnapshot
 from app.reviews.contracts import ReviewSnapshot
+from app.reviews.runtime import ReviewWorkerResult
 from app.runtime.process_runner import ProcessRunner
 from app.storage.persistence import RunStore
 from app.workflows.engine import (
@@ -41,17 +43,82 @@ _PROMPT_PATH = (
 @dataclass(frozen=True)
 class ReviewExecution:
     item: WorkItem
-    workflow_result: WorkflowExecutionResult
+    workflow_result: WorkflowExecutionResult | None
     submission: ReviewSubmission | None
     error: str | None = None
 
     def __post_init__(self) -> None:
         if (self.submission is None) == (self.error is None):
             raise ValueError("Review execution must contain a submission or an error")
-        if self.workflow_result.status != "SUCCESS" and self.submission is not None:
+        if self.workflow_result is not None and self.workflow_result.status != "SUCCESS" and self.submission is not None:
             raise ValueError("A failed review workflow cannot contain a submission")
-        if self.workflow_result.status == "SUCCESS" and self.error is not None:
+        if self.workflow_result is not None and self.workflow_result.status == "SUCCESS" and self.error is not None:
             raise ValueError("A rejected review cannot retain a successful workflow")
+
+
+class ReviewExecutionService:
+    """Select local or isolated execution while keeping forge behavior outside."""
+
+    def __init__(
+        self,
+        remote_execute: Callable[
+            [
+                str,
+                ReviewSnapshot,
+                Workflow,
+                threading.Event | None,
+                Callable[[dict], None] | None,
+            ],
+            ReviewWorkerResult,
+        ] | None = None,
+    ) -> None:
+        self._remote_execute = remote_execute
+
+    async def execute(
+        self,
+        snapshot: ReviewSnapshot,
+        workspace: Path,
+        workflow: Workflow,
+        runner: ProcessRunner,
+        agents: Mapping[str, AgentBackend],
+        store: RunStore,
+        *,
+        repository_url: str,
+        on_change: Callable[[dict], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ReviewExecution:
+        if self._remote_execute is None:
+            return await execute_pr_review(
+                snapshot,
+                workspace,
+                workflow,
+                runner,
+                agents,
+                store,
+                on_change=on_change,
+                cancel_event=cancel_event,
+            )
+        item = review_work_item(snapshot, workspace)
+        result = await asyncio.to_thread(
+            self._remote_execute,
+            repository_url,
+            snapshot,
+            workflow,
+            cancel_event,
+            on_change,
+        )
+        if result.execution_id == "":
+            raise RuntimeError("Review worker returned no execution identity")
+        if (result.base_sha, result.head_sha) != (snapshot.base_sha, snapshot.head_sha):
+            raise RuntimeError("Review worker returned a result for a different PR revision")
+        if result.status != "SUCCESS" or result.submission is None:
+            return ReviewExecution(
+                item,
+                None,
+                None,
+                result.error or "Remote review failed without an error message",
+            )
+        return ReviewExecution(item, None, result.submission)
 
 
 async def execute_pr_review(

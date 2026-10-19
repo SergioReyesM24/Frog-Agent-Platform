@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-import hashlib
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -14,6 +14,8 @@ EVENT_MARKER = "\x1eFROG_AGENT_RUNNER:"
 RunnerEventType = Literal[
     "registry", "execution_history", "execution_history_start",
     "execution_history_chunk", "execution_history_end", "runner_error", "task_report",
+    "review_result",
+    "review_progress",
 ]
 
 
