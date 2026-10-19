@@ -142,7 +142,7 @@ Docker documenta el uso de `.dockerignore` para reducir el contexto de build y e
 
 ## Tests de esta plataforma en Docker
 
-Este repositorio incluye un `Dockerfile` con target `tests`, Git y las dependencias Python instaladas en `/opt/test-venv`. La imagen base se fija por digest y las dependencias por `requirements-docker.lock`, que debe regenerarse y validarse cuando cambie `requirements.txt`. `compose.yaml` permite construir y ejecutar la suite en Linux:
+Este repositorio incluye un `Dockerfile` con target `tests`, Git y las dependencias Python instaladas en `/opt/test-venv`. La imagen base se fija por digest y las dependencias por `requirements-docker.lock`, que debe mantenerse en sync con las versiones de `requirements.txt` y `requirements-runner.txt`. La imagen del runner instala desde `requirements-runner.txt`, que incluye `pytest` para ejecutar pruebas de repositorios; `requirements.txt` añade las herramientas de tipado para desarrollo. `compose.yaml` permite construir y ejecutar la suite en Linux:
 
 ```sh
 docker compose run --build --rm tests
