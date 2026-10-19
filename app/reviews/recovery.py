@@ -1,0 +1,44 @@
+"""Recover review containers started before a control-plane restart."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from threading import Event
+
+from app.reviews.docker import DockerReviewRunner
+from app.storage.persistence import RunStore
+
+LOGGER = logging.getLogger(__name__)
+
+
+class ReviewRuntimeRecoveryWorker:
+    """Replay the startup snapshot; later pollers consume the stored result."""
+
+    def __init__(self, store: RunStore, runner: DockerReviewRunner) -> None:
+        self._store = store
+        self._runner = runner
+        self._stop = Event()
+        self._pending = store.recoverable_review_runtimes()
+
+    async def run(self) -> None:
+        await asyncio.gather(*(self._recover(row) for row in self._pending))
+        while not self._stop.is_set():
+            await asyncio.sleep(0.5)
+
+    async def _recover(self, row: dict) -> None:
+        while not self._stop.is_set():
+            try:
+                await asyncio.to_thread(self._runner.recover, row, self._stop)
+                return
+            except Exception:
+                LOGGER.exception(
+                    "Could not recover PR review runtime %s", row["execution_id"]
+                )
+                for _ in range(10):
+                    if self._stop.is_set():
+                        return
+                    await asyncio.sleep(0.5)
+
+    def stop(self) -> None:
+        self._stop.set()

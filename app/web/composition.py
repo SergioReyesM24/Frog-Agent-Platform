@@ -141,12 +141,14 @@ def create_composed_app(
     setup_path=None,
     repository_actions=None,
     runtime_recovery_worker=None,
+    review_recovery_worker=None,
 ):
     """Build the current product composition while keeping server core generic."""
     workers = tuple(
         worker
         for worker in (
             runtime_recovery_worker,
+            review_recovery_worker,
             jira_poller,
             bitbucket_poller,
             linear_poller,

@@ -12,7 +12,7 @@ from app.configuration import load_configuration
 from app.integrations.forges.github.review import GitHubReviewProvider
 from app.integrations.forges.github.workspace import GitHubWorkspace
 from app.reviews.contracts import ReviewSnapshot
-from app.reviews.execution import execute_pr_review, review_work_item
+from app.reviews.execution import ReviewExecutionService, review_work_item
 from app.run_registry import RunRegistry
 from app.runtime.process_runner import ProcessRunner
 from app.runtime.redaction import redact_output
@@ -33,6 +33,7 @@ class GitHubReviewProcessor:
         registry: RunRegistry,
         available_backends: dict[str, AgentBackend],
         cancellation: threading.Event | None = None,
+        review_execution: ReviewExecutionService | None = None,
     ) -> None:
         self.provider = provider
         self.workspace = workspace
@@ -41,6 +42,7 @@ class GitHubReviewProcessor:
         self.store = store
         self.registry = registry
         self.cancellation = cancellation
+        self.review_execution = review_execution or ReviewExecutionService()
         agents = self.config.get("agents", {})
         if not isinstance(agents, dict):
             raise TypeError("agents must be an object")
@@ -87,13 +89,14 @@ class GitHubReviewProcessor:
             ).for_item(item)
             workflow = WorkflowLoader.load(workflow_route.workflow_path)
             execution = asyncio.run(
-                execute_pr_review(
+                self.review_execution.execute(
                     snapshot,
                     workspace_path,
                     workflow,
                     ProcessRunner(cancel_event=self.cancellation),
                     self.agents,
                     self.store,
+                    repository_url=self.workspace.clone_url,
                     on_change=lambda change: self.registry.workflow_event(
                         key,
                         change,

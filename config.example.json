@@ -53,6 +53,9 @@
   "agent_runner": {
     "backend": "local"
   },
+  // Si se omite, las reviews heredan agent_runner.backend. Para remotos privados,
+  // usa credenciales Git de solo lectura separadas de los tokens de forge.
+  "review_runner": {},
   // Listener port; ORCHESTRATOR_PORT overrides this value.
   "server": {
     "port": 8000

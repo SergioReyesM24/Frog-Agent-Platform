@@ -7,8 +7,8 @@ no third-party credentials or services are contacted.
 
 from __future__ import annotations
 
-import json
 import asyncio
+import json
 import os
 import socket
 import subprocess
@@ -17,14 +17,14 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 from uuid import uuid4
 
 from app.domain import RunIdentity, WorkItem, WorkKind
-from .github_publication_server import GitHubHandler
-from app.repositories.git.workspace import GitError, GitWorkspace
+from app.repositories.git.workspace import GitWorkspace
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
@@ -37,9 +37,11 @@ from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
 from app.workflows.tasks import TaskExecutionPlan
 
+from .github_publication_server import GitHubHandler
+
 
 class _LinearHandler(BaseHTTPRequestHandler):
-    comments: list[dict] = []
+    comments: ClassVar[list[dict]] = []
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -325,9 +327,10 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             self.assertEqual(len(store.recoverable_task_runtimes()), 0)
             self._assert_automatic_review(store, registry=RunRegistry(), configuration=configuration,
                                           config_path=local.config_path, remote=remote, root=root,
-                                          github_settings=github_settings)
+                                          github_settings=github_settings, clone_url=clone_url)
             return
         import uvicorn
+
         from app.web.server import create_app
 
         control_server = uvicorn.Server(uvicorn.Config(create_app(store=store), host="0.0.0.0", port=control_port, log_level="warning"))
@@ -369,8 +372,11 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             reporter = LinearTaskReporter(client)
 
             def execute():
-                from app.integrations.forges.publication import publish_configured_pull_request
                 from unittest.mock import patch
+
+                from app.integrations.forges.publication import (
+                    publish_configured_pull_request,
+                )
 
                 with patch.dict(os.environ, {"GITHUB_TOKEN": "fake-github-token"}):
                     return run_persisted_execution(
@@ -416,15 +422,24 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
         self.assertEqual(list(host_workspace.iterdir()), [])
         self._assert_automatic_review(store, registry=registry, configuration=configuration,
                                       config_path=local.config_path, remote=remote, root=root,
-                                      github_settings=github_settings)
+                                      github_settings=github_settings, clone_url=clone_url,
+                                      use_docker=outcome == "success")
 
-    def _assert_automatic_review(self, store, *, registry, configuration, config_path, remote, root, github_settings):
+    def _assert_automatic_review(self, store, *, registry, configuration, config_path,
+                                 remote, root, github_settings, clone_url,
+                                 use_docker=False):
         from app.domain import AgentResult
-        from app.integrations.forges.github.review import GitHubReviewProvider
         from app.integrations.forges.github.poller import GitHubPoller
         from app.integrations.forges.github.processor import GitHubReviewProcessor
+        from app.integrations.forges.github.review import GitHubReviewProvider
+        from app.reviews.docker import DockerReviewRunner, DockerReviewSettings
+        from app.reviews.execution import ReviewExecutionService
+        from app.web.server import create_app
 
         class LocalReviewWorkspace:
+            def __init__(self):
+                self.clone_url = clone_url
+
             def prepare(self, number, base_sha, head_sha):
                 path = root / "review-checkout"
                 if not path.exists():
@@ -447,16 +462,74 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
 
         self.assertEqual(len(GitHubHandler.pulls), 1)
         reviewer = Reviewer()
+        review_execution = None
+        server = None
+        server_thread = None
+        if use_docker:
+            configuration["agents"]["reviewer"] = {"backend": "synthetic_review"}
+            configuration.setdefault("cli_backends", {})["synthetic_review"] = {
+                "argv": ["python", "-c", (
+                    "print('{\"kind\":\"review\",\"payload\":{"
+                    "\"summary\":\"Docker PR review\",\"findings\":[],\"responses\":[]}}')"
+                )],
+                "read_only": True,
+                "repository_checks": True,
+                "json_submissions": ["review"],
+                "credential_environment": [],
+            }
+            config_path.write_text(json.dumps(configuration), encoding="utf-8")
+            control_port = _free_port()
+            import uvicorn
+            app_server = uvicorn.Server(uvicorn.Config(
+                create_app(store=store), host="0.0.0.0", port=control_port,
+                log_level="warning",
+            ))
+            server = app_server
+            server_thread = threading.Thread(target=app_server.run, daemon=True)
+            server_thread.start()
+            deadline = time.monotonic() + 10
+            while not app_server.started and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(app_server.started)
+            docker_runner = DockerReviewRunner(
+                configuration,
+                root,
+                store,
+                settings=DockerReviewSettings(
+                    image=os.environ["FROG_AGENT_RUNNER_IMAGE"],
+                    control_plane_url=f"http://host.docker.internal:{control_port}",
+                    timeout_seconds=90,
+                ),
+            )
+            review_execution = ReviewExecutionService(remote_execute=docker_runner.run)
         with GitHubReviewProvider("owner", "repo", "fake-token", base_url=github_settings["api_url"],
                                   connection_id=github_settings["connection_id"]) as provider:
             workspace = LocalReviewWorkspace()
-            processor = GitHubReviewProcessor(provider, workspace, config_path, store, registry, {reviewer.name: reviewer})
+            processor = GitHubReviewProcessor(
+                provider, workspace, config_path, store, registry,
+                {reviewer.name: reviewer}, review_execution=review_execution,
+            )
             poller = GitHubPoller(60, provider, store, processor)
-            asyncio.run(poller._poll_once())
-            asyncio.run(poller._poll_once())
-        self.assertEqual(reviewer.calls, 1)
+            from unittest.mock import patch
+            if use_docker:
+                with patch("app.reviews.docker._validate_repository_url"):
+                    asyncio.run(poller._poll_once())
+                    asyncio.run(poller._poll_once())
+            else:
+                asyncio.run(poller._poll_once())
+                asyncio.run(poller._poll_once())
+        if server is not None:
+            server.should_exit = True
+            server_thread.join(timeout=10)
+        self.assertEqual(reviewer.calls, 0 if use_docker else 1)
         self.assertEqual(len(GitHubHandler.comments), 2)
         self.assertEqual(store.incomplete_runs(), [])
+        if use_docker:
+            review_rows = [
+                row for row in store.recoverable_review_runtimes()
+                if row["status"] == "SUCCESS"
+            ]
+            self.assertEqual(review_rows, [])
 
 
 class _KillActiveContainer(ProcessRunner):
@@ -505,7 +578,12 @@ def _cleanup_execution(execution_id):
         "docker", "ps", "-aq", "--filter", f"label=frog-agent.execution={execution_id}",
     ], text=True).split()
     for identifier in identifiers:
-        subprocess.run(["docker", "rm", "--force", identifier], capture_output=True, timeout=15)
+        subprocess.run(
+            ["docker", "rm", "--force", identifier],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
 
 
 def _free_port() -> int:

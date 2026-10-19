@@ -1,6 +1,6 @@
 # Docker para AgentRunner
 
-El backend Docker ejecuta un workflow Jira o Linear completo en un contenedor Linux efímero. El worker descarga su `AgentExecutionSpec` y configuración portable desde el control plane; clona el remoto, comprueba el `base_commit_sha`, ejecuta agentes y tests, publica los cambios y devuelve estado y resultado. El repositorio, el workflow y la configuración local del servidor no se montan dentro del contenedor.
+El backend Docker de `AgentRunner` ejecuta un workflow Jira o Linear completo en un contenedor Linux efímero. También puedes ejecutar la review de PR en Docker con `review_runner.backend: "docker"`; ese recorrido usa `ReviewExecutionSpec`, clona los SHA base/head, ejecuta el reviewer en modo read-only y devuelve una `ReviewSubmission`. GitHub o Bitbucket vuelven a validar la PR y publican desde el control plane.
 
 ## Requisitos
 
@@ -29,9 +29,22 @@ Activa el backend en `config.json`:
     "git_author_name": "Frog Agent",
     "git_author_email": "frog-agent@users.noreply.github.com",
     "timeout_seconds": 7200
+  },
+  "review_runner": {
+    "backend": "docker",
+    "git_credentials": {
+      "username_env": "GIT_READ_USERNAME",
+      "password_env": "GIT_READ_TOKEN"
+    }
   }
 }
 ```
+
+Si omites `review_runner`, las reviews conservan el modo local, excepto cuando `agent_runner.backend` está en `docker`: en ese caso también se usa Docker. `review_runner.backend` permite seleccionar `local` o `docker` de forma explícita. Para repositorios privados configura `git_credentials` con credenciales separadas de solo lectura. No uses `GITHUB_TOKEN` ni las variables Bitbucket de publicación aquí: el worker de review no recibe tokens de forge.
+
+El worker recibe únicamente los nombres de las credenciales de Git y del backend del agente configurado para `reviewer`; los valores los importa el runtime. El contenedor no recibe tokens de GitHub/Bitbucket para publicar, credenciales de tracker o de DB, ni monta el checkout local. El control plane conserva la lectura y publicación de datos de forge.
+
+El backend Docker de reviews exige una URL Git HTTPS sin usuario, contraseña, query ni fragmento. La autenticación para clonar se inyecta por las dos variables de `review_runner.git_credentials` y se retira del entorno antes de lanzar el agente.
 
 El daemon debe poder obtener esa imagen. Si el servidor usa un daemon remoto, publícala en un registry accesible por ese daemon.
 

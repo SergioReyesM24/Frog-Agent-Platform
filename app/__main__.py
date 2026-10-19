@@ -54,6 +54,9 @@ from app.repositories.catalog import RepositoryCatalog, default_python_test_comm
 from app.repositories.git.auth import GitCredentials
 from app.repositories.git.workspace import GitWorkspace
 from app.repositories.retention import WorkspaceRetentionPolicy
+from app.reviews.docker import DockerReviewRunner
+from app.reviews.execution import ReviewExecutionService
+from app.reviews.recovery import ReviewRuntimeRecoveryWorker
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import create_agent_runner
 from app.runtime.process_runner import ProcessRunner
@@ -123,7 +126,9 @@ def load_jira_repository_resolver(
     return JiraRepositoryResolver(config)
 
 
-def _require_agent_cli_availability(config: dict[str, Any]) -> None:
+def _require_agent_cli_availability(
+    config: dict[str, Any], *, review_backend: str = "local"
+) -> None:
     roles = []
     agent_runner_settings = config.get("agent_runner", {})
     full_workflow_backend = (
@@ -133,7 +138,7 @@ def _require_agent_cli_availability(config: dict[str, Any]) -> None:
     )
     if full_workflow_backend != "docker" and ("jira" in config or "linear" in config):
         roles.append("implementer")
-    if "bitbucket" in config or "github" in config:
+    if review_backend == "local" and ("bitbucket" in config or "github" in config):
         roles.append("reviewer")
     agent_settings = config.get("agents", {})
     for role in roles:
@@ -191,9 +196,54 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         config, config_path, shutdown_event=cancellation.event, input_store=store,
         control_plane_url=f"http://host.docker.internal:{server_port}",
     )
-    from app.runtime.recovery import RuntimeRecoveryWorker
-    from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
+    review_settings = config.get("review_runner", {})
+    if not isinstance(review_settings, dict):
+        raise TypeError("review_runner must be an object")
+    unknown_review_settings = review_settings.keys() - {
+        "backend", "image", "executable", "control_plane_url", "timeout_seconds",
+        "git_credentials",
+    }
+    if unknown_review_settings:
+        raise ValueError(
+            f"Unknown review_runner settings: {sorted(unknown_review_settings)}"
+        )
+    agent_settings = config.get("agent_runner", {})
+    review_backend = review_settings.get(
+        "backend",
+        agent_settings.get("backend", "local")
+        if isinstance(agent_settings, dict)
+        else "local",
+    )
+    if review_backend not in {"local", "docker"}:
+        raise ValueError("review_runner.backend must be 'local' or 'docker'")
+    remote_review_runner = None
+    if review_backend == "docker":
+        review_configuration = dict(config)
+        review_configuration["review_runner"] = dict(review_settings)
+        if "control_plane_url" not in review_configuration["review_runner"] and not (
+            isinstance(agent_settings, dict) and "control_plane_url" in agent_settings
+        ):
+            review_configuration["agent_runner"] = {
+                **(agent_settings if isinstance(agent_settings, dict) else {}),
+                "control_plane_url": f"http://host.docker.internal:{server_port}",
+            }
+        remote_review_runner = DockerReviewRunner(
+            review_configuration,
+            config_path.resolve().parent,
+            store,
+            shutdown_event=cancellation.event,
+        )
+    review_execution = ReviewExecutionService(
+        remote_execute=remote_review_runner.run if remote_review_runner else None
+    )
+    review_recovery_worker = (
+        ReviewRuntimeRecoveryWorker(store, remote_review_runner)
+        if remote_review_runner is not None
+        else None
+    )
     from app.integrations.trackers.recovery import recovered_tracker_services
+    from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
+    from app.runtime.recovery import RuntimeRecoveryWorker
 
     recovery_settings = DockerRunnerSettings.from_configuration(config) if config.get("agent_runner", {}).get("backend") == "docker" else DockerRunnerSettings()
     runtime_recovery_worker = RuntimeRecoveryWorker(
@@ -201,7 +251,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         lambda stop: DockerAgentRunner(config, config_path.resolve().parent, settings=recovery_settings, shutdown_event=stop, input_store=store),
         lambda execution: recovered_tracker_services(config, execution, store),
     )
-    _require_agent_cli_availability(config)
+    _require_agent_cli_availability(config, review_backend=review_backend)
 
     jira_poller = None
     linear_poller = None
@@ -353,6 +403,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 registry,
                 backends,
                 cancellation.event,
+                review_execution,
             )
             github_pollers.append(
                 GitHubPoller(
@@ -447,6 +498,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             registry,
             backends,
             cancellation.event,
+            review_execution,
         )
         bitbucket_poller = BitbucketPoller(
             interval,
@@ -500,6 +552,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             setup_path=config_path.resolve(),
             repository_actions=repository_actions,
             runtime_recovery_worker=runtime_recovery_worker,
+            review_recovery_worker=review_recovery_worker,
         ),
         host=_server_host(),
         port=server_port,
