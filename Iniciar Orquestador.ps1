@@ -25,6 +25,22 @@ if (-not (Test-Path -LiteralPath $configPath)) {
     return
 }
 
+# Codex Desktop may install its CLI in a versioned directory that is not on PATH.
+if (-not (Get-Command codex -ErrorAction SilentlyContinue) -and $env:LOCALAPPDATA) {
+    $codexBinRoot = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
+    if (Test-Path -LiteralPath $codexBinRoot) {
+        $codexExecutable = Get-ChildItem -LiteralPath $codexBinRoot -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                Get-Item -LiteralPath (Join-Path $_.FullName 'codex.exe') -ErrorAction SilentlyContinue
+            } |
+            Sort-Object -Property LastWriteTime -Descending |
+            Select-Object -First 1
+        if ($codexExecutable) {
+            $env:PATH = "$($codexExecutable.DirectoryName);$env:PATH"
+        }
+    }
+}
+
 Write-Host 'Iniciando el orquestador. Para detenerlo, pulsa Ctrl+C.'
 
 Push-Location -LiteralPath $repositoryPath

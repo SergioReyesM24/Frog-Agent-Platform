@@ -153,10 +153,15 @@ def _stored_run(
             agent["step_run_id"]: agent["backend"]
             for agent in snapshot.get("agent_runs", [])
         }
+        roles = {
+            agent["step_run_id"]: agent["role"]
+            for agent in snapshot.get("agent_runs", [])
+        }
         run["steps"] = [
             {
                 "id": step["step_id"],
                 "type": step["step_type"],
+                "role": roles.get(step["id"]),
                 "status": step["status"],
                 "started_at": step["started_at"],
                 "finished_at": step["finished_at"],

@@ -394,6 +394,7 @@ class WorkflowEngine:
                 run_id=run_id,
                 step_id=step.id,
                 type=step.type,
+                role=step.agent if isinstance(step, AgentStep) else None,
                 backend=backend_name,
                 status="RUNNING",
             )

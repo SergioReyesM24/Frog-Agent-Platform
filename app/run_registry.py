@@ -291,6 +291,7 @@ class RunRegistry:
                     {
                         "id": change["step_id"],
                         "type": change["type"],
+                        "role": change.get("role"),
                         "status": change["status"],
                         "started_at": change.get("started_at", change["timestamp"]),
                         "finished_at": None,

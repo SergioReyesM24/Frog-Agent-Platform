@@ -37,6 +37,14 @@ function dateLabel(value?: string) {
   });
 }
 
+function cardDateLabel(value?: string) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("es-ES", {
+    day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
+}
+
 function elapsed(run: Run) {
   if (!run.started_at) return "—";
   const start = new Date(run.started_at).getTime();
@@ -124,46 +132,61 @@ function Badge({ status }: { status?: string }) {
 function agentLabel(run: Run) {
   const agents = (run.steps || []).filter((step: Run) => step.type === "agent" && step.backend);
   const agent = agents.find((step: Run) => step.status === "RUNNING") || agents.at(-1);
-  return run.current_agent || agent?.backend || "Sin agente asignado";
+  return run.current_agent || agent?.backend || "";
+}
+
+function agentAvatar(run: Run) {
+  const status = overallStatus(run);
+  if (statusAppearance[status] === "failed") {
+    return { src: "/ui-assets/frog-failed.png", alt: "Ejecución fallida" };
+  }
+
+  const steps: Run[] = [
+    ...(run.workflow_history || []).flatMap((workflow: Run) => workflow.steps || []),
+    ...(run.steps || []),
+  ];
+  const agentSteps = steps.filter(step => step.type === "agent");
+  const workflowLabel = [run.workflow_name, run.workflow_family].filter(Boolean).join(" ").toLowerCase();
+  const role = agentSteps.find(step => step.status === "RUNNING")?.role
+    || [...agentSteps].reverse().find(step => step.role)?.role
+    || (run.execution_kind === "code_review" || /review/.test(workflowLabel) ? "reviewer" : null)
+    || (run.execution_kind === "code_fix" || /simple-change|pr-fix/.test(workflowLabel) ? "implementer" : null);
+
+  if (role === "reviewer") return { src: "/ui-assets/frog-reviewer.png", alt: "Agente reviewer" };
+  if (role === "implementer") return { src: "/ui-assets/frog-implementer.png", alt: "Agente implementador" };
+  return { src: "/ui-assets/frog-agent-mark.png", alt: "Agente" };
 }
 
 function RunCard({ run, view, activity, repository }: { run: Run; view: string; activity: Activity; repository: string }) {
   const executions: Run[] = run.execution_history || [];
-  const workflows: Run[] = run.workflow_history || [];
-  if (executions.length > 1 || workflows.length) {
-    const count = executions.length > 1 ? executions.length : 1;
-    const workflowCount = executions.length > 1
-      ? executions.reduce((total, execution) => total + (execution.workflow_history || []).length, 0)
-      : workflows.length;
-    const history = executions.length > 1 ? executions : workflows;
+  const title = run.display_name || run.workflow_name || run.external_id || run.issue_key || "Ejecución";
+  const context = [run.repository || runRepository(run), run.external_id || run.issue_key].filter(Boolean).join(" · ");
+  const activityMeta = [agentLabel(run), cardDateLabel(run.started_at), elapsed(run)].filter(Boolean).join(" · ");
+  const avatar = agentAvatar(run);
+  const status = overallStatus(run);
+  if (executions.length > 1) {
     return <details className="run run-group" key={run.execution_id || run.workflow_run_id}>
       <summary className="run-group-summary">
-        <div><strong>{run.workflow_name || "Ejecución"}</strong><span className="meta">
-          {[agentLabel(run), run.external_id || run.issue_key, run.fix_request_id == null ? null : `Comentario #${run.fix_request_id}`,
-            executions.length > 1 ? `${count} ${count === 1 ? "ejecución" : "ejecuciones"}` : null,
-            workflowCount ? `${workflowCount} ${workflowCount === 1 ? "workflow" : "workflows"}` : null,
-            run.active_execution_count ? `${run.active_execution_count} en curso` : null, dateLabel(run.started_at), elapsed(run)].filter(Boolean).join(" · ")}
-        </span></div><Badge status={overallStatus(run)} />
+        <span className="run-card-copy"><strong>{title}</strong>
+          {context && <span className="meta card-context">{context}</span>}
+          <span className="meta card-activity">{[`${executions.length} ejecuciones`, run.active_execution_count ? `${run.active_execution_count} en curso` : null, cardDateLabel(run.started_at)].filter(Boolean).join(" · ")}</span>
+          <span className="card-status"><Badge status={status} /></span>
+        </span><img className="run-avatar" src={avatar.src} alt={avatar.alt} />
       </summary>
-      {executions.length > 1 ? <ol className="run-group-executions">{history.map((execution, index) => <li key={execution.execution_id || execution.workflow_run_id || index}>
-        <a href={requestUrl(execution, view, activity, repository)}>{[execution.workflow_name || "Ejecución", dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
+      <ol className="run-group-executions">{executions.map((execution, index) => <li key={execution.execution_id || execution.workflow_run_id || index}>
+        <a href={requestUrl(execution, view, activity, repository)}>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
         <Badge status={overallStatus(execution)} />
-      </li>)}</ol> : <ol className="run-group-history">{workflows.map((workflow, index) => <li key={workflow.workflow_run_id || index}>
-        <div className="run-group-workflow"><a href={requestUrl(run, view, activity, repository)}>{[workflow.workflow_name, dateLabel(workflow.started_at), elapsed(workflow)].filter(Boolean).join(" · ")}</a><Badge status={workflow.status} /></div>
-        {workflow.steps?.length ? <ol className="run-group-steps">{workflow.steps.map((step: Run) => <li key={step.id}>{[`${step.id} (${step.type})`, step.backend, step.status, step.exit_code == null ? null : `exit ${step.exit_code}`].filter(Boolean).join(" · ")}</li>)}</ol> : null}
-      </li>)}</ol>}
+      </li>)}</ol>
     </details>;
   }
 
-  const status = overallStatus(run);
   const cardStatus = status === "RUNNING" && statusAppearance[run.phase] === "queued" ? run.phase : status;
   return <a className="run" href={requestUrl(run, view, activity, repository)}>
-    <span><strong>{run.display_name || run.external_id || run.issue_key}</strong>
-      <span className="meta">{(run.workflow_name || "Sin workflow").replaceAll("_", " ")}</span>
-      <span className="card-agent">{agentLabel(run)}</span>
-      <span className="card-phase">{run.current_step || run.gate_status || run.phase || run.workflow_status || "—"}</span>
-      <span className="meta card-context">{[run.source || "default", run.connection_id, run.repository, elapsed(run)].filter(Boolean).join(" · ")}</span>
-    </span><Badge status={cardStatus} />
+    <span className="run-card-copy"><strong>{title}</strong>
+      {context && <span className="meta card-context">{context}</span>}
+      {activityMeta && <span className="meta card-activity">{activityMeta}</span>}
+      <span className="card-status"><Badge status={cardStatus} /></span>
+    </span><img className="run-avatar" src={avatar.src} alt={avatar.alt} />
   </a>;
 }
 
