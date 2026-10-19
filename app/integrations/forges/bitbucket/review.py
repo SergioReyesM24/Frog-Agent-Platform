@@ -117,6 +117,7 @@ class BitbucketReviewProcessor:
                 source=source,
                 connection_id=self.client.base_url,
                 workspace=str(workspace_path),
+                repository=self.workspace.review_repository_url(context),
             )
             identity = PullRequestIdentity(
                 source=source,

@@ -71,6 +71,7 @@ class GitHubReviewProcessor:
                 "PREPARING_WORKTREE",
                 source=identity.source,
                 connection_id=identity.connection_id,
+                repository=identity.repository_id,
             )
             workspace_path = self.workspace.prepare(
                 identity.pull_request_id, snapshot.base_sha, snapshot.head_sha
