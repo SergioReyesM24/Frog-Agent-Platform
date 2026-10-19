@@ -109,14 +109,15 @@ class BitbucketReviewProcessor:
                 source=source,
                 connection_id=self.client.base_url,
             )
-            workspace_path, _mirror = self.workspace.prepare(context)
+            if not self.review_execution.is_remote:
+                workspace_path, _mirror = self.workspace.prepare(context)
             self._check_cancelled(run_cancel_event)
             self.registry.update(
                 key,
                 "RUNNING_REVIEW",
                 source=source,
                 connection_id=self.client.base_url,
-                workspace=str(workspace_path),
+                workspace=str(workspace_path) if workspace_path is not None else None,
                 repository=self.workspace.review_repository_url(context),
             )
             identity = PullRequestIdentity(
@@ -158,35 +159,43 @@ class BitbucketReviewProcessor:
                 raise RuntimeError("Review workflow did not return a submitted review")
             review = execution.submission.model_dump(mode="json", exclude_unset=True)
             self._check_cancelled(run_cancel_event)
-            diff_result = asyncio.run(
-                ProcessRunner(cancel_event=self.cancellation).run(
-                    ProcessRequest(
-                        "git",
-                        [
-                            "-c",
-                            "core.quotepath=false",
-                            "diff",
-                            "--no-ext-diff",
-                            "--no-color",
-                            "--unified=0",
-                            f"{item.source_metadata['review_context']['base_sha']}...{item.source_revision}",
-                            "--",
-                        ],
-                        workspace_path,
-                        timeout_seconds=30,
-                        env=repository_command_environment(),
-                        cancel_event=run_cancel_event,
+            if self.review_execution.is_remote:
+                if execution.publication_diff is None:
+                    raise RuntimeError("Remote review did not return a verified publication diff")
+                publication_diff = execution.publication_diff
+            else:
+                if workspace_path is None:
+                    raise RuntimeError("Local review requires a workspace")
+                diff_result = asyncio.run(
+                    ProcessRunner(cancel_event=self.cancellation).run(
+                        ProcessRequest(
+                            "git",
+                            [
+                                "-c",
+                                "core.quotepath=false",
+                                "diff",
+                                "--no-ext-diff",
+                                "--no-color",
+                                "--unified=0",
+                                f"{item.source_metadata['review_context']['base_sha']}...{item.source_revision}",
+                                "--",
+                            ],
+                            workspace_path,
+                            timeout_seconds=30,
+                            env=repository_command_environment(),
+                            cancel_event=run_cancel_event,
+                        )
                     )
                 )
-            )
-            if diff_result.timed_out or diff_result.exit_code != 0:
-                raise RuntimeError("Could not verify review diff locations")
+                if diff_result.timed_out or diff_result.exit_code != 0:
+                    raise RuntimeError("Could not verify review diff locations")
+                publication_diff = diff_result.stdout
             require_same_review_revision(
                 _latest_commit(context.details.get("toRef") or {}),
                 _latest_commit(context.details.get("fromRef") or {}),
                 snapshot,
             )
-            snapshot = replace(snapshot, diff=diff_result.stdout)
+            snapshot = replace(snapshot, diff=publication_diff)
             self._check_cancelled(run_cancel_event)
             self.registry.update(
                 key,
@@ -282,20 +291,21 @@ class BitbucketReviewProcessor:
             raise
         finally:
             try:
-                self.workspace.remove(ref)
+                if not self.review_execution.is_remote:
+                    self.workspace.remove(ref)
             except (OSError, BitbucketWorkspaceError) as error:
                 LOGGER.warning("Could not remove PR worktree %s: %s", key, error)
 
     def _execute_workflow(
         self,
         snapshot,
-        workspace: Path,
+        workspace: Path | None,
         cancel_event: threading.Event | None,
         *,
         repository_url: str,
     ):
         config_root = self.config_path.parent
-        item = review_work_item(snapshot, workspace)
+        item = review_work_item(snapshot, workspace or Path("/workspace/review"))
         workflow_path = (
             WorkflowRouter(config_root, self.config.get("routing"))
             .for_item(item)

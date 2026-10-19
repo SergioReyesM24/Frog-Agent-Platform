@@ -154,6 +154,7 @@ class ReviewWorkerResult(BaseModel):
     base_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     head_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     error: str | None = None
+    publication_diff: str | None = None
 
     @model_validator(mode="after")
     def validate_status(self) -> ReviewWorkerResult:

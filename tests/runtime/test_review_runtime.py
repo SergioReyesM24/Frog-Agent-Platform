@@ -172,5 +172,3 @@ def test_docker_review_refuses_to_forward_forge_publication_credentials(tmp_path
 
     assert store.recoverable_review_runtimes() == []
     store.close()
-
-\n

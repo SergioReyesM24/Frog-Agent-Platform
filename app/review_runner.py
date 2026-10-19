@@ -30,7 +30,7 @@ def _git_command(
     args: list[str],
     environment: dict[str, str],
     cancel_event: threading.Event | None,
-) -> None:
+) -> str:
     result = run_coroutine_sync(runner.run(ProcessRequest(
         executable="git",
         args=args,
@@ -41,6 +41,7 @@ def _git_command(
     )))
     if result.exit_code != 0 or result.timed_out:
         raise RuntimeError("Git review checkout failed: " + (result.stderr[-2000:] or "unknown git error"))
+    return result.stdout
 
 
 def execute_review(
@@ -124,9 +125,13 @@ def execute_review(
                 head_sha=snapshot.head_sha,
                 error=execution.error or "Review returned no submission",
             )
+        publication_diff = _git_command(git_runner, workspace,
+            ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-color", "--unified=0",
+             f"{snapshot.base_sha}...{snapshot.head_sha}", "--"], repository_command_environment(), stop)
         return ReviewWorkerResult(
             execution_id=spec.execution_id,
             status="SUCCESS",
+            publication_diff=publication_diff,
             submission=execution.submission,
             base_sha=snapshot.base_sha,
             head_sha=snapshot.head_sha,

@@ -1,0 +1,32 @@
+{
+  "database_url_env": "DATABASE_URL",
+  "workspace_root": "/var/lib/frog/workspaces",
+  "agent_runner": {
+    "backend": "kubernetes",
+    "image": "frog-agent-runner:latest",
+    "control_plane_url": "http://frog.frog.svc.cluster.local:8000",
+    "timeout_seconds": 7200,
+    "kubernetes": {
+      "namespace": "frog-runners",
+      "secrets": {
+        "AZURE_OPENAI_API_KEY": {"name": "frog-agent", "key": "azure-key"},
+        "GIT_WRITE_USER": {"name": "frog-git-write", "key": "username"},
+        "GIT_WRITE_TOKEN": {"name": "frog-git-write", "key": "token"}
+      },
+      "requests": {"cpu": "250m", "memory": "512Mi", "ephemeral-storage": "1Gi"},
+      "limits": {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "12Gi"}
+    }
+  },
+  "review_runner": {
+    "backend": "kubernetes",
+    "git_credentials": {"username_env": "GIT_READ_USER", "password_env": "GIT_READ_TOKEN"},
+    "kubernetes": {
+      "namespace": "frog-runners",
+      "secrets": {
+        "AZURE_OPENAI_API_KEY": {"name": "frog-agent", "key": "azure-key"},
+        "GIT_READ_USER": {"name": "frog-git-read", "key": "username"},
+        "GIT_READ_TOKEN": {"name": "frog-git-read", "key": "token"}
+      }
+    }
+  }
+}

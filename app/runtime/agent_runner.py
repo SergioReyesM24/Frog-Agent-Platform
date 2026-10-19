@@ -29,7 +29,7 @@ from app.run_registry import RunRegistry
 from app.runtime.async_bridge import run_coroutine_sync
 from app.runtime.events import EVENT_MARKER, RunnerEvent, RunnerEventEmitter
 from app.runtime.process_runner import ProcessRequest, ProcessRunner, RunCancelled
-from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, TaskRuntimeBackend
+from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeStatus, TaskRuntimeBackend
 from app.runtime.redaction import redact_output
 from app.storage.persistence import RunStore, TaskExecutionAttemptConflict
 from app.workflows.models import Workflow
@@ -942,10 +942,10 @@ def resume_persisted_execution(runner: TaskRuntimeBackend, execution: AgentExecu
     row = store.get_task_execution(execution.execution_id)
     if row is None:
         raise ValueError("Cannot resume an unknown execution")
-    handle = (RuntimeHandle("docker", row["runtime_id"], row.get("runtime_metadata") or {})
+    handle = (RuntimeHandle(runner.runtime_backend, row["runtime_id"], row.get("runtime_metadata") or {})
               if row.get("runtime_id") and row.get("runtime_metadata") else runner.find(execution))
     if handle is None:
-        handle = RuntimeHandle("docker", row.get("runtime_id") or execution.execution_id,
+        handle = RuntimeHandle(runner.runtime_backend, row.get("runtime_id") or execution.execution_id,
                                {"event_token": "missing"})
     if row["status"] in {"QUEUED", "RUNNING"} and handle.metadata.get("event_token") != "missing":
         store.attach_task_runtime(execution.execution_id, handle.backend, handle.runtime_id, handle.metadata)
@@ -1022,8 +1022,10 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
                 store.attach_task_runtime(execution.execution_id, handle.backend, handle.runtime_id, handle.metadata)
             channel = _RegistryEventChannel(handle.metadata["event_token"], registry, identity,
                                             execution.execution_id, expose_workspace=False, event_handler=persist_event)
-            outcome = runner.observe(handle, channel.on_output,
-                                     registry.cancellation_event(identity) if registry else None)
+            runtime_missing = handle.metadata.get("event_token") == "missing"
+            outcome = (RuntimeStatus("MISSING", error="Task runtime was not found") if runtime_missing else
+                       runner.observe(handle, channel.on_output,
+                                      registry.cancellation_event(identity) if registry else None))
             channel.finish()
             if channel.persistence_error:
                 raise ObservationPaused(channel.persistence_error)
@@ -1050,7 +1052,8 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
                 current = registry.get(identity)
                 if current is not None and current["status"] == "RUNNING":
                     registry.finish(identity, terminal_status, outcome.error)
-            runner.cleanup(handle.runtime_id)
+            if not runtime_missing:
+                runner.cleanup(handle.runtime_id)
             store.mark_runtime_cleaned(execution.execution_id)
             return succeeded
         try:
@@ -1143,6 +1146,10 @@ def create_agent_runner(
             input_store=input_store,
             control_plane_url=control_plane_url,
         )
+    if backend == "kubernetes":
+        from app.runtime.kubernetes_runner import KubernetesAgentRunner
+        return KubernetesAgentRunner(configuration, config_path.resolve().parent,
+                                     shutdown_event=shutdown_event, input_store=input_store)
     raise ValueError(f"Unsupported agent_runner backend {backend!r}")
 
 

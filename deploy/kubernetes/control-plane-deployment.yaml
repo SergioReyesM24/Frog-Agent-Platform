@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frog
+  namespace: frog
+spec:
+  replicas: 1
+  # Two control planes must never overlap, including during rollout.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: frog
+  template:
+    metadata:
+      labels:
+        app: frog
+    spec:
+      serviceAccountName: frog-control-plane
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: frog-control-plane:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ORCHESTRATOR_HOST
+              value: 0.0.0.0
+            - name: ORCHESTRATOR_PORT
+              value: "8000"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: frog-control-plane
+                  key: database-url
+          # Explicitly add tracker/forge env Secret references for enabled providers.
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            tcpSocket:
+              port: http
+          startupProbe:
+            tcpSocket:
+              port: http
+            failureThreshold: 30
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+              ephemeral-storage: 2Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/frog
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/frog
+            - name: tmp
+              mountPath: /tmp
+            - name: home
+              mountPath: /home/frog
+      volumes:
+        - name: config
+          configMap:
+            name: frog-config
+        - name: state
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: home
+          emptyDir: {}

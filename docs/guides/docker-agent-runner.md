@@ -40,7 +40,7 @@ Activa el backend en `config.json`:
 }
 ```
 
-Si omites `review_runner`, las reviews conservan el modo local, excepto cuando `agent_runner.backend` está en `docker`: en ese caso también se usa Docker. `review_runner.backend` permite seleccionar `local` o `docker` de forma explícita. Para repositorios privados configura `git_credentials` con credenciales separadas de solo lectura. No uses `GITHUB_TOKEN` ni las variables Bitbucket de publicación aquí: el worker de review no recibe tokens de forge.
+Si omites `review_runner.backend`, hereda `agent_runner.backend`. Puedes seleccionar `local`, `docker` o `kubernetes` explícitamente. Para repositorios privados configura `git_credentials` separadas de solo lectura. No uses tokens de publicación GitHub/Bitbucket para clonar: permanecen en el control plane.
 
 El worker recibe únicamente los nombres de las credenciales de Git y del backend del agente configurado para `reviewer`; los valores los importa el runtime. El contenedor no recibe tokens de GitHub/Bitbucket para publicar, credenciales de tracker o de DB, ni monta el checkout local. El control plane conserva la lectura y publicación de datos de forge.
 
@@ -138,7 +138,7 @@ Sin vínculo explícito, Frog usa la conexión GitHub configurada si host, owner
 
 El contenedor se ejecuta como usuario sin privilegios, con raíz de solo lectura y `/workspace`, `/tmp` y home temporales. No se monta el socket Docker. Git push, el tracker y la DB del control plane conservan los resultados duraderos. La cancelación detiene el runtime y la limpieza lo elimina después de finalizar su estado.
 
-Los comentarios de Docker se publican desde el control plane mediante `TaskReporter`; el lifecycle del tracker permanece en el control plane mediante `TrackerLifecycle`. No se implementan reintentos automáticos de ejecuciones, retención del checkout Docker, Kubernetes, PVC, Helm, KEDA ni autoscaling.
+Los comentarios de Docker se publican desde el control plane mediante `TaskReporter`; el lifecycle del tracker permanece en el control plane mediante `TrackerLifecycle`. No se implementan reintentos automáticos, retención del checkout Docker, PVC, Helm, KEDA ni autoscaling. Kubernetes se documenta en [su guía](kubernetes.md). Las reviews remotas no necesitan checkout ni Git diff en el control plane.
 
 ## Smoke test Codex + Azure
 

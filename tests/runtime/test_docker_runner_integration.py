@@ -512,7 +512,7 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             poller = GitHubPoller(60, provider, store, processor)
             from unittest.mock import patch
             if use_docker:
-                with patch("app.reviews.docker._validate_repository_url"):
+                with patch("app.reviews.remote._validate_repository_url"):
                     asyncio.run(poller._poll_once())
                     asyncio.run(poller._poll_once())
             else:

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: frog
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: frog-runners
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

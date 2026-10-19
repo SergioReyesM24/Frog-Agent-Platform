@@ -19,6 +19,11 @@
 .activity-toolbar > p { margin: 0; font-size: 10px; }
 .repository-board-filter { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
 .repository-board-filter select { max-width: 220px; min-height: 35px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 11px; }
+.date-board-filter, .date-range-fields { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
+.date-board-filter select, .date-board-filter input, .date-range-fields input { min-height: 35px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: 11px "Segoe UI", sans-serif; }
+.date-range-fields { gap: 10px; }
+.date-range-fields label { display: flex; align-items: center; gap: 6px; }
+.activity-toolbar > .date-filter-note { flex-basis: 100%; color: var(--warning); }
 .board-view-toggle { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-inset); }
 .board-view-toggle button { min-height: 29px; padding: 5px 10px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; font-size: 10px; }
 .board-view-toggle button:hover { color: var(--ink); }

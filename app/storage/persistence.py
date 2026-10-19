@@ -1625,7 +1625,7 @@ class RunStore:
         self, execution_id: str, backend: str, runtime_id: str | None = None
     ) -> None:
         """Persist the selected backend and its runtime identifier while running."""
-        if backend not in {"local", "docker"}:
+        if backend not in {"local", "docker", "kubernetes"}:
             raise ValueError("Unsupported task execution runtime backend")
         if runtime_id is not None and (
             not runtime_id.strip()
@@ -1644,7 +1644,7 @@ class RunStore:
 
     def attach_task_runtime(self, execution_id: str, backend: str, runtime_id: str, metadata: Mapping[str, Any]) -> None:
         """Make runtime identity durable before starting or observing any work."""
-        if backend != "docker" or not runtime_id.strip():
+        if backend not in {"docker", "kubernetes"} or not runtime_id.strip():
             raise ValueError("Invalid task runtime identity")
         if "local_context" in metadata:
             raise ValueError("Remote runtime metadata cannot contain a local runner context")
@@ -1660,7 +1660,7 @@ class RunStore:
     def recoverable_task_runtimes(self) -> list[dict[str, Any]]:
         with self._engine.connect() as connection:
             rows = connection.execute(select(_task_executions).where(
-                _task_executions.c.runtime_backend == "docker",
+                _task_executions.c.runtime_backend.in_(("docker", "kubernetes")),
                 (_task_executions.c.runtime_cleaned_at.is_(None)
                  | _task_executions.c.tracker_finalized_at.is_(None)),
             )).mappings()
@@ -1726,22 +1726,22 @@ class RunStore:
     def recoverable_review_runtimes(self) -> list[dict[str, Any]]:
         with self._engine.connect() as connection:
             rows = connection.execute(select(_review_executions).where(
-                _review_executions.c.runtime_backend == "docker",
+                _review_executions.c.runtime_backend.in_(("docker", "kubernetes")),
                 _review_executions.c.runtime_cleaned_at.is_(None),
             )).mappings()
             return [dict(row) for row in rows]
 
     def attach_review_runtime(
-        self, execution_id: str, runtime_id: str, metadata: Mapping[str, Any]
+        self, execution_id: str, runtime_id: str, metadata: Mapping[str, Any], *, backend: str = "docker"
     ) -> None:
-        if not runtime_id.strip() or "local_context" in metadata:
+        if backend not in {"docker", "kubernetes"} or not runtime_id.strip() or "local_context" in metadata:
             raise ValueError("Invalid review runtime identity")
         with self._engine.begin() as connection:
             result = connection.execute(update(_review_executions).where(
                 _review_executions.c.execution_id == execution_id,
                 _review_executions.c.status.in_(("QUEUED", "RUNNING")),
             ).values(
-                runtime_backend="docker",
+                runtime_backend=backend,
                 runtime_id=runtime_id,
                 runtime_metadata=dict(metadata),
                 status="RUNNING",
@@ -1751,7 +1751,7 @@ class RunStore:
                 raise ValueError("Cannot attach a runtime to a terminal review")
 
     def mark_review_runtime_backend(self, execution_id: str, backend: str) -> None:
-        if backend != "docker":
+        if backend not in {"docker", "kubernetes"}:
             raise ValueError("Unsupported review runtime backend")
         with self._engine.begin() as connection:
             result = connection.execute(update(_review_executions).where(
@@ -1968,7 +1968,7 @@ class RunStore:
             result = connection.execute(
                 update(_task_executions)
                 .where(_task_executions.c.status.in_(("QUEUED", "RUNNING")))
-                .where((_task_executions.c.runtime_backend != "docker") | _task_executions.c.runtime_backend.is_(None))
+                .where((_task_executions.c.runtime_backend.not_in(("docker", "kubernetes"))) | _task_executions.c.runtime_backend.is_(None))
                 .values(
                     status="INTERRUPTED",
                     error="Control process stopped before execution completed",

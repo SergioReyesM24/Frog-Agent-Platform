@@ -22,3 +22,6 @@
 **/.git/
 **/.venv/
 **/node_modules/
+
+!Dockerfile.control-plane
+!requirements-control-plane.txt

@@ -107,6 +107,8 @@ class BitbucketReviewPublisherTest(unittest.TestCase):
         processor.client = SimpleNamespace(base_url=connection_id)
         processor.registry = registry
         processor.workspace = Mock()
+        from app.reviews.execution import ReviewExecutionService
+        processor.review_execution = ReviewExecutionService()
         processor.cancellation = None
 
         processor._run(context, True, [])

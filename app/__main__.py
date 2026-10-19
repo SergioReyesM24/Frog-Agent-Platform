@@ -136,7 +136,7 @@ def _require_agent_cli_availability(
         if isinstance(agent_runner_settings, dict)
         else "local"
     )
-    if full_workflow_backend != "docker" and ("jira" in config or "linear" in config):
+    if full_workflow_backend not in {"docker", "kubernetes"} and ("jira" in config or "linear" in config):
         roles.append("implementer")
     if review_backend == "local" and ("bitbucket" in config or "github" in config):
         roles.append("reviewer")
@@ -201,7 +201,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         raise TypeError("review_runner must be an object")
     unknown_review_settings = review_settings.keys() - {
         "backend", "image", "executable", "control_plane_url", "timeout_seconds",
-        "git_credentials",
+        "git_credentials", "kubernetes",
     }
     if unknown_review_settings:
         raise ValueError(
@@ -214,20 +214,22 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         if isinstance(agent_settings, dict)
         else "local",
     )
-    if review_backend not in {"local", "docker"}:
-        raise ValueError("review_runner.backend must be 'local' or 'docker'")
+    if review_backend not in {"local", "docker", "kubernetes"}:
+        raise ValueError("review_runner.backend must be 'local', 'docker' or 'kubernetes'")
     remote_review_runner = None
-    if review_backend == "docker":
+    if review_backend in {"docker", "kubernetes"}:
         review_configuration = dict(config)
         review_configuration["review_runner"] = dict(review_settings)
-        if "control_plane_url" not in review_configuration["review_runner"] and not (
+        if review_backend == "docker" and "control_plane_url" not in review_configuration["review_runner"] and not (
             isinstance(agent_settings, dict) and "control_plane_url" in agent_settings
         ):
             review_configuration["agent_runner"] = {
                 **(agent_settings if isinstance(agent_settings, dict) else {}),
                 "control_plane_url": f"http://host.docker.internal:{server_port}",
             }
-        remote_review_runner = DockerReviewRunner(
+        from app.reviews.kubernetes import KubernetesReviewRunner
+        review_runner_class = DockerReviewRunner if review_backend == "docker" else KubernetesReviewRunner
+        remote_review_runner = review_runner_class(
             review_configuration,
             config_path.resolve().parent,
             store,
@@ -237,7 +239,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         remote_execute=remote_review_runner.run if remote_review_runner else None
     )
     review_recovery_worker = (
-        ReviewRuntimeRecoveryWorker(store, remote_review_runner)
+        ReviewRuntimeRecoveryWorker(store, remote_review_runner, shutdown_event=cancellation.event)
         if remote_review_runner is not None
         else None
     )
@@ -246,9 +248,15 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     from app.runtime.recovery import RuntimeRecoveryWorker
 
     recovery_settings = DockerRunnerSettings.from_configuration(config) if config.get("agent_runner", {}).get("backend") == "docker" else DockerRunnerSettings()
+    def recovery_backend(stop):
+        if config.get("agent_runner", {}).get("backend") == "kubernetes":
+            from app.runtime.kubernetes_runner import KubernetesAgentRunner
+            return KubernetesAgentRunner(config, config_path.resolve().parent, shutdown_event=stop, input_store=store)
+        return DockerAgentRunner(config, config_path.resolve().parent, settings=recovery_settings, shutdown_event=stop, input_store=store)
+
     runtime_recovery_worker = RuntimeRecoveryWorker(
         store, registry,
-        lambda stop: DockerAgentRunner(config, config_path.resolve().parent, settings=recovery_settings, shutdown_event=stop, input_store=store),
+        recovery_backend,
         lambda execution: recovered_tracker_services(config, execution, store),
     )
     _require_agent_cli_availability(config, review_backend=review_backend)
@@ -528,7 +536,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 registry,
                 backends,
                 cancellation.event,
-            ),
+            ) if review_backend != "kubernetes" else None,
         )
     if all(
         worker is None
@@ -537,7 +545,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         raise ValueError("Configure at least one repository or polling source")
     repository_actions = (
         RepositoryActions(config_path, store, registry)
-        if config.get("repositories") else None
+        if config.get("repositories") and agent_settings.get("backend", "local") != "kubernetes" else None
     )
     uvicorn.run(
         create_app(

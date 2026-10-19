@@ -46,6 +46,7 @@ class ReviewExecution:
     workflow_result: WorkflowExecutionResult | None
     submission: ReviewSubmission | None
     error: str | None = None
+    publication_diff: str | None = None
 
     def __post_init__(self) -> None:
         if (self.submission is None) == (self.error is None):
@@ -74,10 +75,14 @@ class ReviewExecutionService:
     ) -> None:
         self._remote_execute = remote_execute
 
+    @property
+    def is_remote(self) -> bool:
+        return self._remote_execute is not None
+
     async def execute(
         self,
         snapshot: ReviewSnapshot,
-        workspace: Path,
+        workspace: Path | None,
         workflow: Workflow,
         runner: ProcessRunner,
         agents: Mapping[str, AgentBackend],
@@ -88,6 +93,8 @@ class ReviewExecutionService:
         cancel_event: threading.Event | None = None,
     ) -> ReviewExecution:
         if self._remote_execute is None:
+            if workspace is None:
+                raise ValueError("Local review requires a workspace")
             return await execute_pr_review(
                 snapshot,
                 workspace,
@@ -98,7 +105,7 @@ class ReviewExecutionService:
                 on_change=on_change,
                 cancel_event=cancel_event,
             )
-        item = review_work_item(snapshot, workspace)
+        item = review_work_item(snapshot, Path("/workspace/review"))
         result = await asyncio.to_thread(
             self._remote_execute,
             repository_url,
@@ -118,7 +125,7 @@ class ReviewExecutionService:
                 None,
                 result.error or "Remote review failed without an error message",
             )
-        return ReviewExecution(item, None, result.submission)
+        return ReviewExecution(item, None, result.submission, publication_diff=result.publication_diff)
 
 
 async def execute_pr_review(

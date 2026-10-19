@@ -26,7 +26,7 @@ def detect_interrupted_runs(
     interrupted = []
     for run in store.incomplete_runs():
         execution = store.get_task_execution(run["execution_id"]) if run.get("execution_id") else None
-        if execution is not None and execution.get("runtime_backend") == "docker":
+        if execution is not None and execution.get("runtime_backend") in {"docker", "kubernetes"}:
             continue
         store.finish_workflow(run["id"], "INTERRUPTED")
         active_logger.info(

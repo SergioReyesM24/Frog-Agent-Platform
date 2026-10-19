@@ -5,6 +5,8 @@ type Run = Record<string, any>;
 type Workspace = Record<string, any>;
 type RunSnapshot = { current: Run[]; recent: Run[] };
 type Lane = "queued" | "running" | "completed" | "failed" | "attention";
+type DateFilter = "all" | "today" | "yesterday" | "last7" | "range" | "day";
+type DateWindow = { start: number; end: number };
 
 const activities = {
   all: "Todas las fuentes de trabajo",
@@ -43,6 +45,45 @@ function cardDateLabel(value?: string) {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("es-ES", {
     day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
+}
+
+function dateInputValue(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function localDateStart(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return dateInputValue(date) === value ? date : null;
+}
+
+function dateWindow(filter: DateFilter, from: string, to: string, now = new Date()): DateWindow | null {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (filter === "today") return { start: today.getTime(), end: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1).getTime() };
+  if (filter === "yesterday") {
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    return { start: yesterday.getTime(), end: today.getTime() };
+  }
+  if (filter === "last7") return { start: now.getTime() - 7 * 24 * 60 * 60 * 1000, end: now.getTime() + 1 };
+  if (filter === "day") {
+    const start = localDateStart(from);
+    return start ? { start: start.getTime(), end: new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime() } : null;
+  }
+  if (filter === "range") {
+    const start = localDateStart(from);
+    const lastDay = localDateStart(to);
+    if (!start || !lastDay || start > lastDay) return null;
+    return { start: start.getTime(), end: new Date(lastDay.getFullYear(), lastDay.getMonth(), lastDay.getDate() + 1).getTime() };
+  }
+  return null;
+}
+
+function isInDateWindow(run: Run, window: DateWindow | null) {
+  if (!window) return false;
+  const startedAt = Date.parse(run.started_at || run.created_at || "");
+  return Number.isFinite(startedAt) && startedAt >= window.start && startedAt < window.end;
 }
 
 function elapsed(run: Run) {
@@ -311,6 +352,12 @@ function RunsPage() {
   const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, params.get("activity") || "") ? params.get("activity") as Activity : "all");
   const [repository, setRepository] = useState(params.get("repository") || "");
   const [view, setView] = useState(params.get("view") === "grouped" ? "grouped" : "individual");
+  const [dateFilter, setDateFilter] = useState<DateFilter>(() => {
+    const value = params.get("date");
+    return ["all", "today", "yesterday", "last7", "range", "day"].includes(value || "") ? value as DateFilter : "all";
+  });
+  const [dateFrom, setDateFrom] = useState(() => params.get("date_from") || dateInputValue(new Date()));
+  const [dateTo, setDateTo] = useState(() => params.get("date_to") || dateInputValue(new Date()));
   const [snapshot, setSnapshot] = useState<RunSnapshot>({ current: [], recent: [] });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [health, setHealth] = useState("Conectando…");
@@ -319,18 +366,26 @@ function RunsPage() {
   const [updated, setUpdated] = useState("—");
   const [refreshVersion, setRefreshVersion] = useState(0);
 
-  function updateUrl(nextActivity = activity, nextRepository = repository, nextView = view) {
+  function updateUrl(nextActivity = activity, nextRepository = repository, nextView = view, nextDateFilter = dateFilter, nextDateFrom = dateFrom, nextDateTo = dateTo) {
     const url = new URL(window.location.href);
     for (const [key, value] of [["activity", nextActivity === "all" ? "" : nextActivity], ["repository", nextRepository], ["view", nextView === "individual" ? "" : nextView]]) {
       if (value) url.searchParams.set(key, value); else url.searchParams.delete(key);
     }
+    if (nextDateFilter === "all") url.searchParams.delete("date");
+    else url.searchParams.set("date", nextDateFilter);
+    if (nextDateFilter === "day" || nextDateFilter === "range") url.searchParams.set("date_from", nextDateFrom);
+    else url.searchParams.delete("date_from");
+    if (nextDateFilter === "range") url.searchParams.set("date_to", nextDateTo);
+    else url.searchParams.delete("date_to");
     window.history.replaceState(null, "", url);
   }
 
+  const selectedDateWindow = dateWindow(dateFilter, dateFrom, dateTo);
+  const dateFilterIncomplete = dateFilter !== "all" && selectedDateWindow === null;
   const filtered = useMemo(() => ({
-    current: snapshot.current.filter(run => matchesActivity(run, activity) && (!repository || runRepository(run) === repository)),
-    recent: snapshot.recent.filter(run => matchesActivity(run, activity) && (!repository || runRepository(run) === repository)),
-  }), [snapshot, activity, repository]);
+    current: snapshot.current.filter(run => matchesActivity(run, activity) && (!repository || runRepository(run) === repository) && (dateFilter === "all" || isInDateWindow(run, selectedDateWindow))),
+    recent: snapshot.recent.filter(run => matchesActivity(run, activity) && (!repository || runRepository(run) === repository) && (dateFilter === "all" || isInDateWindow(run, selectedDateWindow))),
+  }), [snapshot, activity, repository, dateFilter, selectedDateWindow]);
   const grouped = useMemo(() => view === "grouped" ? groupExecutions(filtered) : null, [filtered, view]);
   const boardRuns = grouped ? { current: grouped.filter(run => run.active_execution_count), recent: grouped.filter(run => !run.active_execution_count) } : filtered;
   const laneEntries = useMemo(() => {
@@ -389,12 +444,18 @@ function RunsPage() {
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIONES</span><h1>Tu código, en movimiento<span className="heading-accent">.</span></h1><p className="muted">Sigue cada tarea. Entiende cada paso. Controla el resultado.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
     <div className="activity-toolbar">
       <div className="activity-filter" role="group" aria-label="Filtrar por tipo de trabajo">{Object.entries(activities).map(([key, title]) => {
-        const count = snapshot.current.concat(snapshot.recent).filter(run => matchesActivity(run, key as Activity) && (!repository || runRepository(run) === repository)).length;
+        const count = snapshot.current.concat(snapshot.recent).filter(run => matchesActivity(run, key as Activity) && (!repository || runRepository(run) === repository) && (dateFilter === "all" || isInDateWindow(run, selectedDateWindow))).length;
         return <button key={key} type="button" aria-pressed={activity === key} onClick={() => { setActivity(key as Activity); updateUrl(key as Activity); }}>{title.split(" · ")[0]} <span>{count}</span></button>;
       })}</div>
       <label className="repository-board-filter">Repositorio <select value={repository} onChange={event => { setRepository(event.target.value); updateUrl(activity, event.target.value); }}><option value="">Todos los repositorios</option>{repositoryNames.map(name => <option value={name} key={name}>{name}</option>)}</select></label>
+      <label className="date-board-filter">Fecha <select value={dateFilter} onChange={event => { const next = event.target.value as DateFilter; setDateFilter(next); updateUrl(activity, repository, view, next); }}>
+        <option value="all">Todas las fechas</option><option value="today">Hoy</option><option value="yesterday">Ayer</option><option value="last7">Últimos 7 días</option><option value="day">Día concreto</option><option value="range">Rango de fechas</option>
+      </select></label>
+      {dateFilter === "day" && <label className="date-board-filter">Día <input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); updateUrl(activity, repository, view, dateFilter, event.target.value, dateTo); }} /></label>}
+      {dateFilter === "range" && <div className="date-range-fields"><label>Desde <input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); updateUrl(activity, repository, view, dateFilter, event.target.value, dateTo); }} /></label><label>Hasta <input type="date" value={dateTo} onChange={event => { setDateTo(event.target.value); updateUrl(activity, repository, view, dateFilter, dateFrom, event.target.value); }} /></label></div>}
       <div className="board-view-toggle" role="group" aria-label="Agrupar ejecuciones"><button type="button" aria-pressed={view === "individual"} onClick={() => { setView("individual"); updateUrl(activity, repository, "individual"); }}>Individual</button><button type="button" aria-pressed={view === "grouped"} onClick={() => { setView("grouped"); updateUrl(activity, repository, "grouped"); }}>Por ticket o PR</button></div>
       <p className="meta">{activities[activity]}</p>
+      {dateFilterIncomplete && <p className="meta date-filter-note" role="status">{dateFilter === "range" ? "Elige un rango válido: la fecha final debe ser igual o posterior a la inicial." : "Elige una fecha válida para filtrar."}</p>}
     </div>
     <div className="overview"><div className="stat"><span className="stat-index">01 / ACTIVIDAD</span><strong>{currentCount}</strong><span>En curso</span></div><div className="stat"><span className="stat-index">02 / HISTORIAL</span><strong>{recentCount}</strong><span>Recientes</span></div><div className="stat"><span className="stat-index">03 / SINCRONIZACIÓN</span><strong>{updated}</strong><span>Última actualización</span></div></div>
     <section aria-labelledby="board-title"><div className="section-heading board-heading"><div><h2 id="board-title">Tablero de agentes</h2><p className="meta">El estado de cada ejecución, de un vistazo.</p></div><span className="meta" role="status">{boardCount}{view === "grouped" ? (boardCount === 1 ? " elemento agrupado" : " elementos agrupados") : (boardCount === 1 ? " ejecución" : " ejecuciones")} · Historial reciente: hasta 20</span></div>

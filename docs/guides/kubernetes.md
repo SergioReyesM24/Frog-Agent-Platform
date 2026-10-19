@@ -1,0 +1,59 @@
+# Kubernetes MVP
+
+Se utiliza el [cliente Python oficial](https://github.com/kubernetes-client/python) y [Jobs batch/v1](https://kubernetes.io/docs/concepts/workloads/controllers/job/). El runtime no ejecuta kubectl; administración/tests pueden usarlo para manifiestos y port-forward.
+
+## Configuración y despliegue
+
+Construir Dockerfile.runner y Dockerfile.control-plane; publicar una imagen por versión, nunca por ticket. Fusionar [config.example.json](../../deploy/kubernetes/config.example.json) con repositorios, workflows, agentes y conexiones actuales. Es un fragmento, no una instalación lista con proveedores configurados.
+
+Seleccionar agent_runner.backend y review_runner.backend como kubernetes. Si se omite el backend de review, hereda tareas. Su bloque kubernetes configura namespace, context opcional para desarrollo, image_pull_policy, image_pull_secrets, secrets (variable → name/key), requests, limits y max_concurrent_jobs (4 por defecto).
+
+Reviews heredan imagen, URL, timeout y bloque Kubernetes de tareas. Un bloque Kubernetes explícito de review **lo reemplaza completo**, permitiendo separar Git de lectura/escritura. Usar mismo namespace/límite en ambos. Dentro del cluster se usa ServiceAccount; fuera, kubeconfig. Ninguna credencial Kubernetes se reenvía al Pod.
+
+1. Aplicar namespace.yaml y rbac.yaml bajo deploy/kubernetes.
+2. Proveer PostgreSQL operado con backups. Crear Secret frog-control-plane en frog con clave database-url (postgresql+psycopg://...). No usar SQLite/PVC. Añadir referencias env explícitas para tracker/forge habilitados al Deployment.
+3. Crear Secrets de agentes y Git en frog-runners. No montar el Secret del control plane, ni usar envFrom en runners.
+4. Crear ConfigMap frog-config con clave config.json del archivo fusionado. Mantener cachés temporales bajo /var/lib/frog.
+5. Ajustar imágenes publicadas y aplicar Deployment, Service y NetworkPolicy.
+6. Conservar replicas=1, estrategia Recreate y un proceso uvicorn.
+
+El listener usa ORCHESTRATOR_HOST=0.0.0.0 y ORCHESTRATOR_PORT configurable (8000 por defecto). Si cambia, actualizar Service, probes y URL del runner. URL habitual: http://frog.frog.svc.cluster.local:8000. Timeout de Job predeterminado: 7200 segundos. Una vez creado el Job debe descargar el bootstrap antes de expirar el token (15 minutos). La espera por concurrencia ocurre antes de emitirlo.
+
+No hay Ingress. Acceder con `kubectl -n frog port-forward service/frog 8000:8000`. Administrar configuración por ConfigMap: está montada de solo lectura; el asistente de escritura del dashboard no es el mecanismo de configuración de este despliegue. PostgreSQL conserva estado durable; el emptyDir del servidor no guarda configuraciones/reportes permanentes. Recuperar pendientes con el backend/namespace original antes de cambiarlo.
+
+## Red
+
+La base deniega ingress de runners y permite DNS kube-dns, HTTP al Pod del control plane y HTTPS público excluyendo rangos privados, loopback y link-local. No abre PostgreSQL ni egress genérico interno. Requiere un CNI que aplique NetworkPolicy; kindnet predeterminado **no acredita aislamiento**.
+
+Añadir CIDRs reales de Pods/Services/nodos a las exclusiones si no son RFC1918. Verificar aplicación antes/después de DNAT. NodeLocal DNSCache puede requerir excepción específica. Para Git/Azure privados añadir solo sus IPs/puertos necesarios. La base no hace allowlist de dominios HTTPS públicos: requiere política FQDN/egress gateway del cluster. IPv6 externo queda denegado.
+
+## Validación
+
+Suite normal sin cluster:
+`python -m pytest -q tests/runtime/test_kubernetes_runtime.py`.
+
+Para kind sobre Docker Linux/Docker Desktop:
+
+```sh
+kind create cluster --name frog-mvp --image kindest/node:v1.34.0
+kind load docker-image frog-agent-runner:TEST --name frog-mvp
+export FROG_KUBERNETES_IMAGE=frog-agent-runner:TEST
+# Opcional: cargar también la imagen para el smoke de Deployment/RBAC/PostgreSQL
+export FROG_CONTROL_PLANE_IMAGE=frog-control-plane:TEST
+export FROG_KUBERNETES_HOST_IP=HOST_IP_ALCANZABLE_DESDE_PODS
+python -m pytest -q tests/runtime/test_kubernetes_integration.py
+```
+
+Usar kubeconfig de pruebas, nunca producción. En PowerShell usar $env:NOMBRE = 'valor'. En Docker Desktop obtener la IP del host dentro de un contenedor con `python -c "import socket; print(socket.gethostbyname('host.docker.internal'))"`. En Linux/kind configurar el gateway alcanzable desde nodos.
+
+Los tests levantan listeners temporales HTTP/Git en el host y los conectan por ClusterIP/Endpoints. PostgreSQL corre en cluster y el driver lo accede por port-forward. Requieren Git, kubectl, imagen cargada y permisos para namespaces temporales. El fixture usa git:// sin autenticación y omite la validación HTTPS de review solo allí. No hay credenciales reales.
+
+Se verifican eventos, pruebas, commit/push, resultado durable, review/submission/diff, adopción sin runtime_id confirmado, restart con Job vivo o terminado offline, y ausencia de Jobs/Pods de runner. OOM/deadline/API se cubren además con fakes. Los fixtures usan identidad administrativa de desarrollo. El smoke aplica RBAC/Deployment/Service reales, consulta permisos efectivos de Jobs/logs y denegación de lectura de Secrets, y valida el esquema de NetworkPolicy con dry-run. No acredita el aislamiento de red: kindnet no lo aplica.
+
+Asegurar retención de logs hasta importar el resultado: la rotación o pérdida de logs puede impedir recovery y requerir intervención.
+
+Queda pendiente el golden E2E con Codex/Azure + Linear/GitHub reales, cuentas/repositorios de prueba y publicación real.
+
+## Siguiente hito
+
+Antes de replicas > 1: claims transaccionales con owner/fencing, leases/renovación, recuperación tras expiración, admisión/polling coordinados, exclusión de supervisores/publicadores y pruebas split-brain. Deduplicación y ensure externos actuales ayudan con retries pero no sustituyen esa coordinación.

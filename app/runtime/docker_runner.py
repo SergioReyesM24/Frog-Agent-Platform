@@ -9,30 +9,24 @@ import os
 import re
 import secrets
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
-from datetime import datetime, timezone
 from threading import Event
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
-from app.agents.codex_cli import CodexCliSettings
-from app.domain import RunIdentity
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
-    DockerAgentRunnerRequest,
     DockerRunnerContext,
     LocalRunnerContext,
-    _RegistryEventChannel,
 )
 from app.runtime.async_bridge import run_coroutine_sync
-from app.runtime.process_runner import ProcessRequest, ProcessRunner, ProcessCancelled, RunCancelled
-from app.runtime.redaction import (
-    PACKAGE_ENV_PREFIXES,
-    redactions,
+from app.runtime.process_runner import (
+    ProcessCancelled,
+    ProcessRequest,
+    ProcessRunner,
+    RunCancelled,
 )
-
 from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeStatus
 from app.storage.persistence import RunStore
 
@@ -40,45 +34,16 @@ LOGGER = logging.getLogger(__name__)
 _ENVIRONMENT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class DockerRunnerSettings(BaseModel):
-    """Small, explicit configuration for the full-workflow Docker backend."""
+from app.runtime.task_input import (
+    RemoteTaskInput,
+    RemoteTaskSettings,
+    _json_mapping,
+)
 
-    model_config = ConfigDict(extra="forbid", strict=True)
 
+class DockerRunnerSettings(RemoteTaskSettings):
     backend: Literal["docker"] = "docker"
-    image: str = "frog-agent-runner:latest"
     executable: str = "docker"
-    environment: list[str] = Field(default_factory=list)
-    ticket_environment: list[str] = Field(default_factory=list)
-    git_author_name: str = "Frog Agent"
-    git_author_email: str = "frog-agent@users.noreply.github.com"
-    timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    control_plane_url: str = "http://host.docker.internal:8000"
-
-    @classmethod
-    def from_configuration(cls, configuration: Mapping[str, Any]) -> DockerRunnerSettings:
-        settings = configuration.get("agent_runner", {})
-        if not isinstance(settings, Mapping):
-            raise TypeError("agent_runner must be an object")
-        return cls.model_validate(dict(settings))
-
-    def validate_environment_names(self) -> None:
-        from app.runtime.input import validate_control_plane_url
-
-        validate_control_plane_url(self.control_plane_url)
-        _validate_environment_names(self.environment, "agent_runner.environment")
-        _validate_environment_names(
-            self.ticket_environment, "agent_runner.ticket_environment"
-        )
-        if not self.image.strip() or not self.executable.strip():
-            raise ValueError("Docker runner image and executable must be nonempty")
-        if any(
-            not value.strip() or "\n" in value or "\r" in value
-            for value in (self.git_author_name, self.git_author_email)
-        ):
-            raise ValueError(
-                "Docker Git author name and email must be nonempty single lines"
-            )
 
 
 class DockerAgentRunner:
@@ -108,6 +73,8 @@ class DockerAgentRunner:
             configuration
         )
         self._settings.validate_environment_names()
+        if not self._settings.executable.strip():
+            raise ValueError("Docker executable must be nonempty")
         self._environment = dict(os.environ if environment is None else environment)
         self._input_store = input_store
         self._process_runner = process_runner or ProcessRunner(
@@ -117,66 +84,10 @@ class DockerAgentRunner:
         self.runtime_id: str | None = None
         self._database_configuration = {"database_path": "/tmp/orchestrator.db"}
         self._database_environment: list[str] = []
+        self._task_input = RemoteTaskInput(configuration, self._settings, self._environment, shutdown_event)
 
-    def validate(
-        self, execution: AgentExecutionSpec, local: LocalRunnerContext
-    ) -> list[str]:
-        if execution.repository_url is None:
-            raise ValueError(
-                "Repository is local-only and cannot be executed by the Docker backend. "
-                "Configure a remote clone URL."
-            )
-        if (
-            urlsplit(execution.repository_url).scheme == "ssh"
-            or execution.repository_url.startswith("git@")
-        ):
-            raise ValueError(
-                "The Docker runner does not forward SSH agents or keys. Configure an "
-                "HTTPS clone URL with runtime-injected Git credentials."
-            )
-        if execution.followup_workspace is not None:
-            raise ValueError(
-                "The Docker backend cannot use a workspace retained by a previous run; "
-                "run this follow-up with the local backend."
-            )
-        if self._shutdown_event is not None and self._shutdown_event.is_set():
-            raise RuntimeError("AgentRunner is shutting down")
-        credentials = _required_credentials(
-            execution,
-            local,
-            self._configuration,
-            self._environment,
-            database_environment=self._database_environment,
-        )
-        protected = {"DATABASE_URL", "JIRA_URL", "JIRA_TOKEN", "LINEAR_API_KEY"}
-        linear = self._configuration.get("linear")
-        if isinstance(linear, Mapping) and isinstance(linear.get("token_env"), str):
-            protected.add(linear["token_env"])
-        database_env = self._configuration.get("database_url_env")
-        if isinstance(database_env, str):
-            protected.add(database_env)
-        forwarded = set(credentials + self._settings.environment + self._settings.ticket_environment)
-        if forwarded & protected:
-            raise ValueError("Docker runner cannot receive control-plane credentials: "
-                             + ", ".join(sorted(forwarded & protected)))
-        for name in self._settings.ticket_environment:
-            value = self._environment.get(name)
-            if not value or "\n" in value or "\r" in value:
-                raise ValueError(
-                    f"Docker ticket environment variable {name!r} is empty or invalid"
-                )
-        redactions.register_authentication_environment(
-            self._environment,
-            names=tuple(
-                dict.fromkeys(
-                    credentials
-                    + self._settings.environment
-                    + self._settings.ticket_environment
-                )
-            ),
-            purpose="Docker AgentRunner runtime credentials",
-        )
-        return credentials
+    def validate(self, execution, local):
+        return self._task_input.validate(execution, local)
 
     def _command(self, args, *, env=None, on_output=None, cancel_event=None, timeout=None):
         try:
@@ -197,25 +108,8 @@ class DockerAgentRunner:
         if existing is not None:
             return existing
         token = secrets.token_urlsafe(24)
-        configuration = _worker_configuration(self._configuration, execution.repository, self._database_configuration)
-        if isinstance(configuration.get("agents"), dict):
-            configuration["agents"] = {
-                role: settings for role, settings in configuration["agents"].items()
-                if role in execution.agent_provider
-            }
-        context = DockerRunnerContext(
-            control_plane_url=self._settings.control_plane_url,
-            configuration=configuration,
-            credential_environment=credential_names,
-            runtime_environment=self._settings.environment,
-            ticket_environment=self._settings.ticket_environment,
-            git_author_name=self._settings.git_author_name,
-            git_author_email=self._settings.git_author_email,
-            default_branch_prefix=local.default_branch_prefix,
-            credential_source=local.credential_source,
-            command_timeout=local.command_timeout,
-        )
-        request = DockerAgentRunnerRequest(execution=execution, docker=context)
+        request = self._task_input.prepare(execution, local)
+        context = request.docker
         from app.runtime.input import stage_runtime_input
 
         runtime_token = stage_runtime_input(self._input_store, request)
@@ -249,7 +143,7 @@ class DockerAgentRunner:
             raise ValueError("Docker create returned an invalid container ID")
         self.runtime_id = runtime_id
         return RuntimeHandle("docker", runtime_id, {
-            "event_token": token, "created_at": datetime.now(timezone.utc).isoformat(),
+            "event_token": token, "created_at": datetime.now(UTC).isoformat(),
             "timeout_seconds": self._settings.timeout_seconds,
         })
 
@@ -302,8 +196,8 @@ class DockerAgentRunner:
                     raise ObservationPaused("Docker start failed: " + started.stderr[-1000:])
             timeout = handle.metadata.get("timeout_seconds", self._settings.timeout_seconds)
             if timeout is not None:
-                created = datetime.fromisoformat(handle.metadata["created_at"].replace("Z", "+00:00"))
-                timeout = max(0.01, timeout - (datetime.now(timezone.utc) - created).total_seconds())
+                created = datetime.fromisoformat(handle.metadata["created_at"])
+                timeout = max(0.01, timeout - (datetime.now(UTC) - created).total_seconds())
             result = self._command(["logs", "--follow", handle.runtime_id],
                                    on_output=on_output, cancel_event=cancel_event, timeout=timeout)
             if result.timed_out:
@@ -343,26 +237,8 @@ class DockerAgentRunner:
 
     def run(self, execution: AgentExecutionSpec, local: LocalRunnerContext, *,
             registry: RunRegistry | None = None, event_handler: Any | None = None) -> bool:
-        """Standalone compatibility path; persisted launches use the lifecycle contract."""
-        handle = self.launch(execution, local)
-        identity = RunIdentity(execution.work_item.source, execution.work_item.connection_id,
-                               execution.work_item.external_id)
-        channel = _RegistryEventChannel(handle.metadata["event_token"], registry, identity,
-                                        execution.execution_id, expose_workspace=False, event_handler=event_handler)
-        try:
-            current = self.observe(handle, channel.on_output,
-                                   registry.cancellation_event(identity) if registry else None)
-        except RunCancelled:
-            if registry is not None:
-                registry.finish(identity, "CANCELLED", "Cancelled by user")
-            self.cleanup(handle.runtime_id)
-            return False
-        channel.finish()
-        if channel.persistence_error:
-            from app.repositories.git.workspace import GitError
-            raise GitError("persistence", channel.persistence_error)
-        self.cleanup(handle.runtime_id)
-        return current.state == "SUCCEEDED"
+        from app.runtime.task_runtime import run_standalone_task
+        return run_standalone_task(self, execution, local, registry=registry, event_handler=event_handler)
 
     def _docker_create_arguments(self, container_name: str, context: DockerRunnerContext) -> list[str]:
         args = [
@@ -398,171 +274,6 @@ def create_docker_agent_runner(
     )
 
 
-def _worker_configuration(
-    source: Mapping[str, Any],
-    repository: str,
-    database_configuration: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Copy only runtime policy; host paths and backend settings stay on host."""
-    allowed = (
-        "agents",
-        "codex_cli",
-        "cli_backends",
-        "test_command",
-        "repository_profile",
-        "python_version",
-        "evidence",
-    )
-    result = {
-        name: _json_value(source[name]) for name in allowed if name in source
-    }
-    repositories = source.get("repositories")
-    if isinstance(repositories, Mapping):
-        settings = repositories.get(repository)
-        if isinstance(settings, Mapping):
-            entry = {
-                key: _json_value(settings[key])
-                for key in (
-                    "credentials",
-                    "test_command",
-                    "test_profile",
-                    "repository_profile",
-                )
-                if key in settings
-            }
-            result["repositories"] = {repository: entry}
-    agents = result.get("agents")
-    if isinstance(agents, dict):
-        for settings in agents.values():
-            if isinstance(settings, dict):
-                settings["session_persistence"] = "transient"
-    result["repository_runtime"] = {"mode": "local"}
-    result["workspace_root"] = "/workspace/worktrees"
-    result.update(database_configuration)
-    return result
-
-
-def _required_credentials(
-    execution: AgentExecutionSpec,
-    local: LocalRunnerContext,
-    configuration: Mapping[str, Any],
-    environment: Mapping[str, str],
-    *,
-    database_environment: list[str],
-) -> list[str]:
-    required: set[str] = set(database_environment)
-    optional: set[str] = set()
-    if local.credential_source == "repository_config":
-        repositories = configuration.get("repositories")
-        repository = (
-            repositories.get(execution.repository)
-            if isinstance(repositories, Mapping)
-            else None
-        )
-        credentials = repository.get("credentials") if isinstance(repository, Mapping) else None
-        if not isinstance(credentials, Mapping):
-            raise ValueError(
-                "Repository Git credentials cannot be reconstructed in the Docker runner"
-            )
-        _add_environment_name(required, credentials.get("username_env"), "credentials.username_env")
-        _add_environment_name(required, credentials.get("password_env"), "credentials.password_env")
-    elif local.credential_source == "bitbucket_environment":
-        optional.update(
-            {"BITBUCKET_USERNAME", "BITBUCKET_EMAIL", "BITBUCKET_API_TOKEN", "BITBUCKET_TOKEN"}
-        )
-        has_username = any(
-            environment.get(name)
-            for name in optional & {"BITBUCKET_USERNAME", "BITBUCKET_EMAIL"}
-        )
-        has_token = any(
-            environment.get(name)
-            for name in optional & {"BITBUCKET_API_TOKEN", "BITBUCKET_TOKEN"}
-        )
-        if not has_username or not has_token:
-            raise ValueError("Bitbucket Git credentials are missing for the Docker runner")
-    for provider in execution.agent_provider.values():
-        if provider == "codex_cli":
-            required.add(
-                CodexCliSettings.from_configuration(
-                    configuration.get("codex_cli")
-                ).credential_environment
-            )
-        elif provider == "claude_code":
-            required.add("ANTHROPIC_API_KEY")
-        else:
-            backends = configuration.get("cli_backends")
-            custom = backends.get(provider) if isinstance(backends, Mapping) else None
-            if isinstance(custom, Mapping):
-                names = custom.get("credential_environment", [])
-                if isinstance(names, list):
-                    for name in names:
-                        _add_environment_name(optional, name, "cli_backends credential_environment")
-    for name in _credential_references(configuration.get("evidence")):
-        optional.add(name)
-    missing = sorted(name for name in required if not environment.get(name))
-    if missing:
-        raise ValueError(
-            "Docker runner credentials are missing from the server environment: "
-            + ", ".join(missing)
-        )
-    selected = required | {name for name in optional if environment.get(name)}
-    for name in selected:
-        _validate_environment_name(name)
-    return sorted(selected)
-
-
-def _credential_references(value: Any) -> set[str]:
-    result: set[str] = set()
-    if isinstance(value, Mapping):
-        for key, child in value.items():
-            if isinstance(key, str) and (key.endswith("_env") or key == "token_env"):
-                if isinstance(child, str) and _ENVIRONMENT_NAME.fullmatch(child):
-                    result.add(child)
-            result.update(_credential_references(child))
-    elif isinstance(value, list):
-        for child in value:
-            result.update(_credential_references(child))
-    return result
-
-
 def _container_name(execution: AgentExecutionSpec) -> str:
     identity = f"{execution.execution_id}:{execution.attempt}"
     return "frog-agent-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
-
-
-
-def _add_environment_name(target: set[str], value: Any, path: str) -> None:
-    if not isinstance(value, str) or not _ENVIRONMENT_NAME.fullmatch(value):
-        raise ValueError(f"{path} must name a valid environment variable")
-    target.add(value)
-
-
-def _validate_environment_name(name: str) -> None:
-    if not _ENVIRONMENT_NAME.fullmatch(name):
-        raise ValueError("Docker environment entries must be variable names")
-    if name.startswith(PACKAGE_ENV_PREFIXES):
-        raise ValueError(f"Docker runner cannot receive protected environment variable {name!r}")
-    if name in {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "GIT_USERNAME", "GIT_PASSWORD"}:
-        raise ValueError(f"Docker runner cannot receive protected environment variable {name!r}")
-
-
-def _validate_environment_names(names: list[str], path: str) -> None:
-    if len(names) != len(set(names)):
-        raise ValueError(f"{path} must not contain duplicate names")
-    for name in names:
-        try:
-            _validate_environment_name(name)
-        except ValueError as error:
-            raise ValueError(f"{path}: {error}") from error
-
-
-def _json_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
-    return _json_value(dict(value))
-
-
-def _json_value(value: Any) -> Any:
-    try:
-        return json.loads(json.dumps(value))
-    except (TypeError, ValueError):
-        raise ValueError("Docker runtime configuration must contain JSON values") from None
-

@@ -73,18 +73,19 @@ class GitHubReviewProcessor:
                 connection_id=identity.connection_id,
                 repository=identity.repository_id,
             )
-            workspace_path = self.workspace.prepare(
-                identity.pull_request_id, snapshot.base_sha, snapshot.head_sha
-            )
+            if not self.review_execution.is_remote:
+                workspace_path = self.workspace.prepare(
+                    identity.pull_request_id, snapshot.base_sha, snapshot.head_sha
+                )
             self._check_cancelled(run_cancel_event)
             self.registry.update(
                 key,
                 "RUNNING_REVIEW",
                 source=identity.source,
                 connection_id=identity.connection_id,
-                workspace=str(workspace_path),
+                workspace=str(workspace_path) if workspace_path is not None else None,
             )
-            item = review_work_item(snapshot, workspace_path)
+            item = review_work_item(snapshot, workspace_path or Path("/workspace/review"))
             workflow_route = WorkflowRouter(
                 self.config_path.parent, self.config.get("routing")
             ).for_item(item)
@@ -153,7 +154,8 @@ class GitHubReviewProcessor:
                 )
             raise
         finally:
-            self.workspace.remove(identity.pull_request_id)
+            if not self.review_execution.is_remote:
+                self.workspace.remove(identity.pull_request_id)
 
     def _check_cancelled(self, run_cancel_event: threading.Event | None) -> None:
         if run_cancel_event is not None and run_cancel_event.is_set():

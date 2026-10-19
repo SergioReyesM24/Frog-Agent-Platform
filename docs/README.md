@@ -3,7 +3,7 @@
 ## Arquitectura
 
 - [Estructura del proyecto y ubicación de nuevas capacidades](architecture/estructura-proyecto.md).
-- [AgentRunner local para workflows completos](architecture/agent-runner.md).
+- [Runtimes local, Docker y Kubernetes](architecture/agent-runner.md).
 - [Estado del desacoplamiento y criterios de aceptación](architecture/estado-desacoplamiento.md).
 - [Auditoría original](architecture/auditoria-arquitectura-2026-10-09.md).
 
@@ -11,6 +11,7 @@
 
 - [Docker para dependencias y tests](guides/docker-repositories.md).
 - [Docker para AgentRunner y workflows completos](guides/docker-agent-runner.md).
+- [Kubernetes: configuración, aislamiento y E2E](guides/kubernetes.md).
 - [Adaptadores CLI](guides/adaptadores-cli.md).
 - [Perfiles de tests](guides/repository-test-profiles.md).
 - [Linear](guides/linear.md).

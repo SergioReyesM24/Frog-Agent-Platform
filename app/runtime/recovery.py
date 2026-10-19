@@ -71,6 +71,8 @@ class RuntimeRecoveryWorker:
         identity = RunIdentity(execution.work_item.source, execution.work_item.connection_id,
                                execution.work_item.external_id)
         backend = self._backend_factory(self._stop)
+        if backend.runtime_backend != row["runtime_backend"]:
+            raise ObservationPaused("Persisted task runtime backend differs from configured backend")
         with self._services_factory(execution) as services:
             if row["runtime_cleaned_at"] is None:
                 if row["status"] not in {"QUEUED", "RUNNING"} and not row["runtime_metadata"]:

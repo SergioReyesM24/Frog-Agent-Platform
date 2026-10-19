@@ -149,7 +149,7 @@ def test_review_spec_runs_read_only_in_docker_and_returns_structured_submission(
                     timeout_seconds=90,
                 ),
             )
-            with patch("app.reviews.docker._validate_repository_url"):
+            with patch("app.reviews.remote._validate_repository_url"):
                 result = runner.run(
                     f"git://host.docker.internal:{git_port}/repo.git",
                     snapshot,

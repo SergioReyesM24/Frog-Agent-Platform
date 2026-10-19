@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: frog-control-plane
+  namespace: frog
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: frog-jobs
+  namespace: frog-runners
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, list, delete]
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: frog-jobs
+  namespace: frog-runners
+subjects:
+  - kind: ServiceAccount
+    name: frog-control-plane
+    namespace: frog
+roleRef:
+  kind: Role
+  name: frog-jobs
+  apiGroup: rbac.authorization.k8s.io

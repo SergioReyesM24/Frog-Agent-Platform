@@ -6,7 +6,7 @@ import asyncio
 import logging
 from threading import Event
 
-from app.reviews.docker import DockerReviewRunner
+from app.reviews.remote import RemoteReviewRunner
 from app.storage.persistence import RunStore
 
 LOGGER = logging.getLogger(__name__)
@@ -15,10 +15,10 @@ LOGGER = logging.getLogger(__name__)
 class ReviewRuntimeRecoveryWorker:
     """Replay the startup snapshot; later pollers consume the stored result."""
 
-    def __init__(self, store: RunStore, runner: DockerReviewRunner) -> None:
+    def __init__(self, store: RunStore, runner: RemoteReviewRunner, *, shutdown_event: Event) -> None:
         self._store = store
         self._runner = runner
-        self._stop = Event()
+        self._stop = shutdown_event
         self._pending = store.recoverable_review_runtimes()
         self.running = False
 
@@ -34,7 +34,7 @@ class ReviewRuntimeRecoveryWorker:
     async def _recover(self, row: dict) -> None:
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._runner.recover, row, self._stop)
+                await asyncio.to_thread(self._runner.recover, row)
                 return
             except Exception:
                 LOGGER.exception(

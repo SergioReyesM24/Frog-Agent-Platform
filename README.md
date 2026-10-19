@@ -1,6 +1,6 @@
 # Frog Agent Platform
 
-Orquestación de agentes CLI para tareas y revisiones de PR, con adaptadores de trackers y forjas y entornos de repositorio locales o Docker.
+Orquestación de agentes CLI para tareas y revisiones de PR, con adaptadores de trackers y forjas y entornos de repositorio locales o Docker, con runtimes de tareas y reviews local, Docker o Kubernetes.
 
 ## Organización
 
@@ -41,3 +41,5 @@ docker compose run --build --rm tests
 ```
 
 El uso de Docker para dependencias y tests de los repositorios gestionados se configura por separado: [guía Docker](docs/guides/docker-repositories.md).
+
+El despliegue Kubernetes usa PostgreSQL y una sola réplica del control plane: [guía Kubernetes](docs/guides/kubernetes.md).
