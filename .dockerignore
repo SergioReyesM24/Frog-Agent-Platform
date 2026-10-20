@@ -13,6 +13,9 @@
 !prompts/**
 !workflows/
 !workflows/**
+!frontend/
+!frontend/src/
+!frontend/src/**
 **/__pycache__/
 **/*.pyc
 **/.pytest_cache/

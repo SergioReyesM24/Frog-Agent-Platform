@@ -22,7 +22,7 @@ LOGGER = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class RecoveredTaskServices:
-    reporter: TaskReporter
+    reporter: TaskReporter | None
     finalize_tracker: Callable[[str], None]
     publish_pull_request: Callable[[str], None] | None = None
 

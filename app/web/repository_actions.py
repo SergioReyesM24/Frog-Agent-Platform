@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
+from fastapi.responses import JSONResponse
 
 from app.repositories.actions import ActionTemplate, RepositoryActions
 from app.web.presentation import frontend_page
@@ -21,7 +22,10 @@ class EditTemplate(BaseModel):
 
 
 def repository_actions_router(
-    service: RepositoryActions | None, *, setup_available=True
+    service: RepositoryActions | None,
+    *,
+    repository_catalog: list[dict] | None = None,
+    setup_available=True,
 ):
     router = APIRouter()
 
@@ -47,11 +51,16 @@ def repository_actions_router(
 
     @router.get("/api/repository-actions")
     def options():
-        return (
-            service.describe()
-            if service
-            else {"available": False, "repositories": [], "templates": [], "agents": []}
-        )
+        if service:
+            return service.describe()
+        repositories = repository_catalog or []
+        return {
+            "available": False,
+            "reason": "remote_actions_not_configured" if repositories else "no_repositories_configured",
+            "repositories": repositories,
+            "templates": [],
+            "agents": [],
+        }
 
     @router.put("/api/repository-actions/templates")
     def save_template(body: EditTemplate):

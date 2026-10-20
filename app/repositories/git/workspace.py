@@ -147,6 +147,53 @@ class GitWorkspace:
                 return sha
         raise GitError("repository", f"Branch {branch} does not resolve to a commit")
 
+    def resolve_remote_branch_sha(self, branch: str) -> str | None:
+        """Resolve an optional remote branch head without consulting local branches."""
+        cwd = self.repo if self.repo.is_dir() else (
+            self.repo.parent if self.repo.parent.is_dir() else Path.cwd()
+        )
+        valid_branch = self._git(
+            cwd,
+            "repository",
+            "check-ref-format",
+            "--branch",
+            branch,
+            check=False,
+        )
+        if valid_branch.returncode:
+            raise GitError("repository", "Configured branch name is invalid")
+        remote = self.url or "origin"
+        result = self._git(
+            cwd,
+            "repository",
+            "ls-remote",
+            "--heads",
+            remote,
+            f"refs/heads/{branch}",
+            check=False,
+        )
+        if result.returncode:
+            output = "\n".join(
+                part for part in (result.stdout.strip(), result.stderr.strip()) if part
+            )
+            raise GitError(
+                "repository",
+                redact_output(
+                    f"Cannot resolve remote branch {branch}: {output}", self.url
+                ),
+            )
+        matches = []
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[1] == f"refs/heads/{branch}":
+                sha = fields[0].lower()
+                if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+                    raise GitError("repository", f"Remote branch {branch} has an invalid commit")
+                matches.append(sha)
+        if len(matches) > 1:
+            raise GitError("repository", f"Remote branch {branch} has an ambiguous head")
+        return matches[0] if matches else None
+
     def repository_matches_remote(
         self, repository_path: Path, expected_remote: str
     ) -> bool:
@@ -233,9 +280,12 @@ class GitWorkspace:
         progress: Callable[[str], None] | None = None,
         *,
         branch_name: str | None = None,
-        base_commit_sha: str | None = None,
+        start_commit_sha: str | None = None,
+        expected_remote_head_sha: str | None = None,
+        remote_head_observed: bool = False,
+        publish_branch_before_work: bool = True,
     ) -> tuple[Path, str]:
-        """Prepare a task worktree and publish an explicit branch if absent remotely.
+        """Prepare a task worktree from a pinned start commit.
 
         Progress callbacks report repository, clone, fetch, branch, and worktree setup.
         Git failures include their phase in GitError.phase.
@@ -335,33 +385,53 @@ class GitWorkspace:
         )
         if remote_branch.returncode not in (0, 1):
             raise GitError("branch", f"Cannot check remote branch {branch}")
-        start_point = base_commit_sha or f"refs/remotes/origin/{self.base_branch}"
-        if base_commit_sha is not None:
-            if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base_commit_sha):
-                raise GitError("branch", "Pinned base commit SHA is invalid")
+        if remote_head_observed:
+            observed_head = None
+            if remote_branch.returncode == 0:
+                observed_head = self._git(
+                    self.repo,
+                    "branch",
+                    "rev-parse",
+                    "--verify",
+                    f"refs/remotes/origin/{branch}^{{commit}}",
+                ).stdout.strip().lower()
+            if observed_head != expected_remote_head_sha:
+                raise self._remote_branch_moved(
+                    branch, expected_remote_head_sha, observed_head
+                )
+        start_point = start_commit_sha or f"refs/remotes/origin/{self.base_branch}"
+        if start_commit_sha is not None:
+            if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", start_commit_sha):
+                raise GitError("branch", "Pinned start commit SHA is invalid")
             commit = self._git(
                 self.repo,
                 "branch",
                 "rev-parse",
                 "--verify",
-                f"{base_commit_sha}^{{commit}}",
+                f"{start_commit_sha}^{{commit}}",
                 check=False,
             )
             if commit.returncode:
-                self._git(self.repo, "fetch", "fetch", "origin", base_commit_sha)
+                self._git(self.repo, "fetch", "fetch", "origin", start_commit_sha)
                 commit = self._git(
                     self.repo,
                     "branch",
                     "rev-parse",
                     "--verify",
-                    f"{base_commit_sha}^{{commit}}",
+                    f"{start_commit_sha}^{{commit}}",
                     check=False,
                 )
-            if commit.returncode or commit.stdout.strip().lower() != base_commit_sha:
-                raise GitError("branch", "Pinned base commit is unavailable")
+            if commit.returncode or commit.stdout.strip().lower() != start_commit_sha:
+                raise GitError("branch", "Pinned start commit is unavailable")
         elif existing.returncode == 1 and remote_branch.returncode == 0:
             start_point = f"refs/remotes/origin/{branch}"
-        publish_branch = branch_name is not None and remote_branch.returncode == 1
+        # Keep an observed-absent branch absent until the guarded task push;
+        # publishing it here would look like a concurrent move to that push.
+        publish_branch = (
+            publish_branch_before_work
+            and branch_name is not None
+            and remote_branch.returncode == 1
+        )
         if progress is not None:
             progress("worktree")
         if workspace.is_symlink():
@@ -399,6 +469,19 @@ class GitWorkspace:
         except OSError as error:
             raise GitError("worktree", str(error)) from error
         if existing.returncode == 0:
+            if start_commit_sha is not None and remote_head_observed:
+                local_head = self._git(
+                    self.repo,
+                    "branch",
+                    "rev-parse",
+                    "--verify",
+                    f"refs/heads/{branch}^{{commit}}",
+                ).stdout.strip().lower()
+                if local_head != start_commit_sha:
+                    raise GitError(
+                        "branch",
+                        f"Local branch {branch} differs from the pinned start commit",
+                    )
             self._git(self.repo, "worktree", "worktree", "add", str(workspace), branch)
         else:
             self._git(
@@ -687,6 +770,43 @@ class GitWorkspace:
         branch = self._branch_for_task(workspace, task_id, "push", branch_name)
         pushed = self._git(workspace, "push", "push", "-u", "origin", branch)
         return redact_output((pushed.stdout + pushed.stderr).strip(), self.url)
+
+    def push_from_expected_remote_head(
+        self,
+        workspace: Path,
+        task_id: str,
+        branch_name: str,
+        expected_remote_head_sha: str | None,
+    ) -> str:
+        """Push normally only while the observed remote branch head is unchanged."""
+        observed = self.resolve_remote_branch_sha(branch_name)
+        if observed != expected_remote_head_sha:
+            raise self._remote_branch_moved(
+                branch_name, expected_remote_head_sha, observed
+            )
+        try:
+            return self.push(workspace, task_id, branch_name)
+        except GitError as error:
+            if error.phase != "push":
+                raise
+            observed_after = self.resolve_remote_branch_sha(branch_name)
+            if observed_after != expected_remote_head_sha:
+                raise self._remote_branch_moved(
+                    branch_name, expected_remote_head_sha, observed_after
+                ) from error
+            raise
+
+    @staticmethod
+    def _remote_branch_moved(
+        branch: str, expected: str | None, observed: str | None
+    ) -> GitError:
+        expected_value = expected or "absent"
+        observed_value = observed or "absent"
+        return GitError(
+            "remote_branch_moved",
+            "REMOTE_BRANCH_MOVED: remote branch "
+            f"{branch} expected {expected_value} but points to {observed_value}",
+        )
 
     def remove_worktree(
         self,

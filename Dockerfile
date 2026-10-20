@@ -16,6 +16,7 @@ RUN python -m venv /opt/test-venv \
 WORKDIR /workspace
 COPY app ./app
 COPY tests ./tests
+COPY frontend/src ./frontend/src
 COPY prompts ./prompts
 COPY workflows ./workflows
 COPY config.example.json ./config.example.json

@@ -288,11 +288,15 @@ def create_app(
     setup_path: Path | None = None,
     setup_mode: bool = False,
     repository_actions=None,
+    repository_catalog: Sequence[Mapping[str, Any]] | None = None,
+    conversations=None,
 ) -> FastAPI:
     """Compose the provider-neutral local API around explicit capabilities."""
     workers = tuple(workers) + (
         (repository_actions,) if repository_actions is not None else ()
     )
+    if conversations is not None:
+        workers += (conversations,)
     presenters = dict(presenters or {})
     workspace_actions = dict(workspace_actions or {})
     run_actions = dict(run_actions or {})
@@ -327,11 +331,17 @@ def create_app(
         from app.web.runtime import runtime_router
 
         app.include_router(runtime_router(store))
+    if conversations is not None:
+        from app.web.conversations import conversation_router
+
+        app.include_router(conversation_router(conversations))
     from app.web.repository_actions import repository_actions_router
 
     app.include_router(
         repository_actions_router(
-            repository_actions, setup_available=setup_path is not None
+            repository_actions,
+            repository_catalog=list(repository_catalog or ()),
+            setup_available=setup_path is not None,
         )
     )
     app.mount(
@@ -595,7 +605,7 @@ def create_app(
             execution["source"], execution["connection_id"], execution["work_item_id"]
         )
         operations = workspace_actions.get((identity.source, identity.connection_id))
-        if operations is not None:
+        if operations is not None and execution["runtime_backend"] == "local":
             latest["workspace_retention"] = operations.snapshot(identity.external_id)
         active = registry.get(identity) if registry is not None else None
         can_cancel = (
@@ -609,6 +619,7 @@ def create_app(
         return {
             **latest,
             **_execution_details(execution),
+            "agent_session_id": store.conversation_for_execution(execution_id),
             "execution_id": execution_id,
             "status": execution["status"],
             "workflow_status": latest.get("workflow_status"),

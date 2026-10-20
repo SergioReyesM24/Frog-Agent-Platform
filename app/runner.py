@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
 import tempfile
 import threading
-import json
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from app.agents.configuration import configured_agent_planner, create_configured_agents
+from app.agents.configuration import (
+    AgentPlanner,
+    configured_agent_planner,
+    create_configured_agents,
+)
+from app.agents.policy import CONVERSATION_AGENT_ROLE
 from app.configuration import load_configuration
 from app.domain import RunIdentity, WorkItem
 from app.integrations.trackers.jira.agent_planning import jira_agent_planner
@@ -35,9 +40,9 @@ from app.runtime.agent_runner import (
     require_shared_database,
 )
 from app.runtime.events import RunnerEventEmitter
-from app.runtime.reporting import EventTaskReporter
 from app.runtime.process_runner import RunCancelled
 from app.runtime.redaction import redact_output
+from app.runtime.reporting import EventTaskReporter
 from app.storage.persistence import RunStore, open_run_store
 from app.testing.configuration import create_repository_test_profile
 from app.workflows.engine import generic_agent_plan
@@ -128,6 +133,28 @@ def _prepare_cli_home_directories() -> None:
             Path(value).mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
+def _checkpoint_conversation(history, execution, limit, input_checkpoint=None):
+    from app.agents.checkpoints import ProviderCheckpoint
+    from app.agents.codex_sessions import capture_codex_session
+
+    role = execution.continuation.agent_role if execution.continuation else CONVERSATION_AGENT_ROLE
+    candidates = [agent for run in history["runs"] for agent in run["agent_runs"]
+                  if agent.get("backend") == "codex_cli" and agent.get("session_id") and agent.get("role") == role]
+    session_id = candidates[-1]["session_id"] if candidates else (
+        execution.continuation.provider_session_id if execution.continuation else None)
+    if session_id is None:
+        return
+    try:
+        checkpoint = capture_codex_session(session_id, limit)
+    except FileNotFoundError:
+        if execution.continuation is None or input_checkpoint is None:
+            raise
+        # Failure before restore/agent launch leaves the supplied state unchanged.
+        # Never substitute it for a present but invalid or oversized rollout.
+        checkpoint = ProviderCheckpoint.model_validate(input_checkpoint)
+    history["session_checkpoint"] = checkpoint.model_dump()
+
+
 class _WorkerCancellation:
     def __init__(self, event: threading.Event) -> None:
         self.event = event
@@ -177,6 +204,7 @@ def _run_container_task(
     plan: TaskExecutionPlan,
     config: Mapping[str, Any],
     emitter: RunnerEventEmitter,
+    checkpoint: dict[str, Any] | None = None,
 ) -> bool:
     """Execute an isolated task using snapshots and semantic reporting only."""
     if execution.followup_workspace is not None:
@@ -186,9 +214,11 @@ def _run_container_task(
     )
     if cancellation is None:
         raise ValueError("Container task must have an active run")
+    planner: AgentPlanner
     if item.source == "jira":
         from app.integrations.trackers.jira.orchestrator import (
-            _jira_agent_failure, _jira_agents_factory,
+            _jira_agent_failure,
+            _jira_agents_factory,
         )
 
         planner = jira_agent_planner
@@ -198,7 +228,8 @@ def _run_container_task(
             return _jira_agents_factory(runner, configuration, externally_sandboxed=True)
     else:
         from app.integrations.trackers.linear.composition import (
-            _agent_failure, _linear_bug_agent_plan,
+            _agent_failure,
+            _linear_bug_agent_plan,
         )
 
         planner = _linear_bug_agent_plan if item.kind.value == "bug" else generic_agent_plan
@@ -207,13 +238,43 @@ def _run_container_task(
         def agents_factory(runner, configuration):
             return create_configured_agents(runner, configuration, {}, externally_sandboxed=True)
 
+    planner = configured_agent_planner(planner, config)
+    if execution.continuation is not None:
+        from app.agents.checkpoints import ProviderCheckpoint
+        from app.agents.codex_sessions import restore_codex_session
+        from app.agents.policy import SessionPersistence
+
+        continuation = execution.continuation
+        if checkpoint is None:
+            raise ValueError("Continuation has no provider checkpoint")
+        saved = ProviderCheckpoint.model_validate(checkpoint)
+        if saved.provider_session_id != continuation.provider_session_id:
+            raise ValueError("Continuation checkpoint identity mismatch")
+        original_planner = planner
+        restored = False
+
+        def planner(work_item, step, agent_context):
+            nonlocal restored
+            prepared = original_planner(work_item, step, agent_context)
+            if step.agent != continuation.agent_role:
+                return prepared
+            # execute_task has already cloned and checked out the pinned commit.
+            if not restored:
+                if git.head_state(work_item.workspace)[1] != execution.start_commit_sha:
+                    raise ValueError("Continuation Git commit differs from the expected commit")
+                restore_codex_session(saved, store.checkpoint_max_bytes)
+                restored = True
+            return replace(prepared, request=replace(prepared.request,
+                prompt=continuation.message, resume_session_id=continuation.provider_session_id,
+                policy=replace(prepared.request.policy, session=SessionPersistence.RESUMABLE)))
+
     context = TaskExecutionContext(
         configuration=pin_agent_providers(config, execution),
         config_root=Path(local.config_root),
         store=store,
         retention=_EphemeralWorkspaceRetention(item.source, item.connection_id),
         reporter=EventTaskReporter(emitter),
-        agent_planner=configured_agent_planner(planner, config),
+        agent_planner=planner,
         agents_factory=agents_factory,
         agent_failure_classifier=failure_classifier,
         test_profile_factory=create_repository_test_profile,
@@ -221,6 +282,10 @@ def _run_container_task(
         registry=registry,
         execution_id=execution.execution_id,
         base_commit_sha=execution.base_commit_sha,
+        start_commit_sha=execution.start_commit_sha,
+        expected_remote_head_sha=execution.expected_remote_head_sha,
+        remote_head_observed=execution.remote_head_observed,
+        publish_branch_before_work=False,
         protected_regression_tests=tuple(execution.protected_regression_tests),
         cancellation=_WorkerCancellation(cancellation),
     )
@@ -238,6 +303,7 @@ def _run_linear(
     plan,
     config,
 ):
+    from app.agents.configuration import create_resume_configuration
     from app.integrations.trackers.linear.client import LinearClient
     from app.integrations.trackers.linear.composition import (
         _agent_failure,
@@ -246,7 +312,6 @@ def _run_linear(
     from app.integrations.trackers.linear.task_reporting import LinearTaskReporter
     from app.repositories.retention import WorkspaceRetention, WorkspaceRetentionPolicy
     from app.runtime.redaction import redactions
-    from app.agents.configuration import create_resume_configuration
 
     settings = config.get("linear")
     if not isinstance(settings, dict):
@@ -317,6 +382,9 @@ def _run_linear(
             registry=registry,
             execution_id=execution.execution_id,
             base_commit_sha=execution.base_commit_sha,
+            start_commit_sha=execution.start_commit_sha,
+            expected_remote_head_sha=execution.expected_remote_head_sha,
+            remote_head_observed=execution.remote_head_observed,
             protected_regression_tests=tuple(
                 execution.protected_regression_tests
             ),
@@ -385,6 +453,9 @@ def _run_jira(
         registry=registry,
         execution_id=execution.execution_id,
         base_commit_sha=execution.base_commit_sha,
+        start_commit_sha=execution.start_commit_sha,
+        expected_remote_head_sha=execution.expected_remote_head_sha,
+        remote_head_observed=execution.remote_head_observed,
         protected_regression_tests=tuple(execution.protected_regression_tests),
         cancellation=_WorkerCancellation(
             registry.cancellation_event(
@@ -402,6 +473,7 @@ def execute_input(
     local: LocalRunnerContext | DockerRunnerContext,
     emitter: RunnerEventEmitter,
     cancel_file: Path,
+    checkpoint: dict[str, Any] | None = None,
 ) -> bool:
     config = (
         local.configuration
@@ -493,6 +565,12 @@ def execute_input(
         history = store.export_runner_change(execution.execution_id, event_id)
         if not history["runs"]:
             return
+        role = execution.continuation.agent_role if execution.continuation else CONVERSATION_AGENT_ROLE
+        if any(event["type"] == "agent_finished" for event in history["events"]) and any(
+            agent.get("role") == role and agent.get("backend") == "codex_cli"
+            for run in history["runs"] for agent in run["agent_runs"]
+        ):
+            _checkpoint_conversation(history, execution, store.checkpoint_max_bytes, checkpoint)
         if isinstance(local, LocalRunnerContext):
             history = _sanitize_history_paths(history, (
                 local.config_path, local.config_root, local.repository_path,
@@ -537,7 +615,7 @@ def execute_input(
     try:
         if isinstance(local, DockerRunnerContext):
             succeeded = _run_container_task(
-                execution, local, registry, store, git, item, plan, config, emitter
+                execution, local, registry, store, git, item, plan, config, emitter, checkpoint
             )
         elif item.source == "jira":
             succeeded = _run_jira(
@@ -601,6 +679,7 @@ def execute_input(
     finally:
         try:
             history = store.export_execution_history(execution.execution_id)
+            _checkpoint_conversation(history, execution, store.checkpoint_max_bytes, checkpoint)
             if isinstance(local, LocalRunnerContext):
                 history = _sanitize_history_paths(
                     history,
@@ -657,6 +736,7 @@ def main(argv: list[str] | None = None) -> int:
             request.docker if isinstance(request, DockerAgentRunnerRequest) else request.local,
             emitter,
             args.cancel_file,
+            request.checkpoint if isinstance(request, DockerAgentRunnerRequest) else None,
         )
         return 0 if success else 1
     except Exception as error:

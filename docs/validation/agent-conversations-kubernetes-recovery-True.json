@@ -1,0 +1,11 @@
+{
+  "session_id": "6a2f64b7-163a-4934-a902-b6ea2f1c2944",
+  "provider_session_id": "01a1585a-994c-79c0-917e-ecb5718da9ee",
+  "initial_runtime_id": "frog-e2e-44feaffd3f/frog-task-db765134bbaad947d858bf2954b5d399",
+  "followup_runtime_id": "frog-e2e-44feaffd3f/frog-task-84bb272a25025f45182d1c0bc0e02976",
+  "adopted_same_job": true,
+  "finished_offline": true,
+  "context_verified": true,
+  "checkpoint_persisted": true,
+  "jobs_and_pods_cleaned": true
+}

@@ -543,10 +543,84 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         for worker in (jira_poller, linear_poller, bitbucket_poller, github_poller)
     ) and not config.get("repositories"):
         raise ValueError("Configure at least one repository or polling source")
-    repository_actions = (
-        RepositoryActions(config_path, store, registry)
-        if config.get("repositories") and agent_settings.get("backend", "local") != "kubernetes" else None
-    )
+    repository_actions = None
+    if config.get("repositories"):
+        action_backend = agent_settings.get("backend", "local")
+        remote_action_runner = None
+        if action_backend in {"docker", "kubernetes"}:
+            from app.repositories.remote_action import RemoteRepositoryActionRunner
+
+            action_configuration = dict(config)
+            action_configuration["agent_runner"] = dict(agent_settings)
+            if action_backend == "docker":
+                from app.repositories.docker_actions import (
+                    DockerRepositoryActionRuntime,
+                )
+
+                if "control_plane_url" not in action_configuration["agent_runner"]:
+                    action_configuration["agent_runner"]["control_plane_url"] = (
+                        f"http://host.docker.internal:{server_port}"
+                    )
+                from app.repositories.action_runtime import DockerRepositoryActionSettings
+
+                settings = DockerRepositoryActionSettings.model_validate(
+                    {
+                        key: value
+                        for key, value in action_configuration["agent_runner"].items()
+                        if key in {"image", "control_plane_url", "timeout_seconds", "executable"}
+                    }
+                )
+                environment = dict(os.environ)
+                runtime = DockerRepositoryActionRuntime(
+                    config_path.resolve().parent,
+                    settings,
+                    environment=environment,
+                    shutdown_event=cancellation.event,
+                )
+            elif action_backend == "kubernetes":
+                from app.repositories.kubernetes_actions import (
+                    KubernetesRepositoryActionRuntime,
+                    KubernetesRepositoryActionSettings,
+                )
+
+                settings = KubernetesRepositoryActionSettings.from_configuration(
+                    action_configuration
+                )
+                environment = {
+                    name: "cluster-secret-reference"
+                    for name in settings.kubernetes.secrets
+                }
+                runtime = KubernetesRepositoryActionRuntime(
+                    settings, shutdown_event=cancellation.event
+                )
+            else:
+                raise ValueError("agent_runner.backend must be 'local', 'docker' or 'kubernetes'")
+            remote_action_runner = RemoteRepositoryActionRunner(
+                action_configuration,
+                store,
+                settings,
+                runtime,
+                environment=environment,
+                shutdown_event=cancellation.event,
+            )
+        repository_actions = RepositoryActions(
+            config_path,
+            store,
+            registry,
+            remote_runner=remote_action_runner,
+        )
+    repository_catalog = [
+        {
+            "name": name,
+            "display_name": settings.get("display_name", name),
+            "base_branch": settings.get("base_branch", ""),
+        }
+        for name, settings in config.get("repositories", {}).items()
+        if isinstance(name, str) and isinstance(settings, dict)
+    ]
+    from app.agents.conversations import AgentConversations
+
+    conversations = AgentConversations(store, registry, config, config_path.resolve())
     uvicorn.run(
         create_app(
             jira_poller,
@@ -559,8 +633,10 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             workspace_retention=workspace_retention,
             setup_path=config_path.resolve(),
             repository_actions=repository_actions,
+            repository_catalog=repository_catalog,
             runtime_recovery_worker=runtime_recovery_worker,
             review_recovery_worker=review_recovery_worker,
+            conversations=conversations,
         ),
         host=_server_host(),
         port=server_port,

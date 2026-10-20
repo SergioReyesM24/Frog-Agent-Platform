@@ -17,6 +17,7 @@ from app.agents.policy import (
 from app.agents.submission import validate_submission_payload
 from app.domain import AgentRequest, AgentResult
 from app.runtime.environment import agent_environment
+from app.runtime.events import AgentActivity
 from app.runtime.execution import ExecutionBackend, ExecutionSpec
 from app.runtime.redaction import redact_output, redactions
 
@@ -205,12 +206,20 @@ class CodexCliBackend:
         else:
             args = ["exec", "--sandbox", sandbox, "--json"]
         args.extend(self._settings.config_overrides())
+        if request.resume_session_id is not None:
+            if request.policy.session is not SessionPersistence.RESUMABLE:
+                raise ValueError("Resume requires a resumable agent policy")
+            from uuid import UUID
+            UUID(request.resume_session_id)
+            args.extend(["resume", "--json"])
         if request.policy.session is SessionPersistence.TRANSIENT:
             args.append("--ephemeral")
-        stream_output = _CodexStreamOutput(request.on_output)
+        stream_output = _CodexStreamOutput(request.on_output, request.on_activity)
         with submission_session_for(request.policy) as session:
             if session is not None:
                 args.extend(["-c", session.codex_config_override()])
+            if request.resume_session_id is not None:
+                args.extend([request.resume_session_id, "-"])
             result = await self._execution_backend.run(
                 ExecutionSpec(
                     executable=self._executable,
@@ -261,6 +270,8 @@ class ClaudeCodeBackend:
         )
 
     async def execute(self, request: AgentRequest) -> AgentResult:
+        if request.resume_session_id is not None:
+            raise ValueError("Remote Claude session restoration is not implemented")
         environment = agent_environment(credential_names=("ANTHROPIC_API_KEY",))
         read_only = request.policy.access is AgentAccess.READ_ONLY
         args = [
@@ -330,8 +341,10 @@ class ClaudeCodeBackend:
 class _CodexStreamOutput:
     """Extract the saved thread id and readable messages from Codex JSONL."""
 
-    def __init__(self, on_output: Callable[[str, str], None] | None) -> None:
+    def __init__(self, on_output: Callable[[str, str], None] | None,
+                 on_activity: Callable[[dict[str, Any]], None] | None = None) -> None:
         self._on_output = on_output
+        self._on_activity = on_activity
         self._buffer = ""
         self._output: list[str] = []
         self.session_id: str | None = None
@@ -364,6 +377,15 @@ class _CodexStreamOutput:
             return
         if not isinstance(event, dict):
             return
+        item = event.get("item")
+        if self._on_activity is not None and event.get("type") in {"item.started", "item.completed"} and isinstance(item, dict):
+            activity_type = {"command_execution": "command", "mcp_tool_call": "tool",
+                             "file_change": "changes", "web_search": "search"}.get(item.get("type"))
+            if activity_type:
+                summary = item.get("command") or item.get("tool") or item.get("query") or item.get("changes") or item.get("type")
+                self._on_activity(AgentActivity.model_validate({"type": activity_type, "summary": redact_output(str(summary))[:4000],
+                    "status": item.get("status", "running" if event["type"] == "item.started" else "completed"),
+                    "exit_code": item.get("exit_code"), "output": redact_output(str(item.get("aggregated_output", "")))[-4000:]}).model_dump())
         if event.get("type") == "thread.started":
             thread_id = event.get("thread_id")
             if isinstance(thread_id, str):

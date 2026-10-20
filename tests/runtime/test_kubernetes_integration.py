@@ -22,6 +22,12 @@ import pytest
 from kubernetes import client, config
 
 from app.domain import RunIdentity
+from app.repositories.kubernetes_actions import (
+    KubernetesRepositoryActionRuntime,
+    KubernetesRepositoryActionSettings,
+)
+from app.repositories.remote_action import RemoteRepositoryActionRunner
+from app.repositories.git.workspace import GitWorkspace
 from app.reviews.contracts import PullRequestIdentity
 from app.reviews.kubernetes import KubernetesReviewRunner, KubernetesReviewSettings
 from app.reviews.publication import PublishedPullRequest, ensure_execution_pull_request
@@ -131,9 +137,9 @@ def cluster(tmp_path):
         processes.append(daemon)
         listener_log = (tmp_path / "bootstrap.log").open("w")
 
-        def start_server():
+        def start_server(configuration_path=None):
             process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("kubernetes_bootstrap_server.py")),
-                database_url, str(control_port)], stdout=listener_log, stderr=listener_log)
+                database_url, str(control_port), *([str(configuration_path)] if configuration_path else [])], stdout=listener_log, stderr=listener_log)
             processes.append(process)
 
             def ready():
@@ -151,6 +157,7 @@ def cluster(tmp_path):
         jobs = KubernetesJobs(settings, batch_api=batch, core_api=core)
         fixture = SimpleNamespace(core=core, batch=batch, namespace=namespace, store=store, jobs=jobs,
             settings=settings, base=base, head=head, bare=bare, server=server, start_server=start_server,
+            http_url=f"http://127.0.0.1:{control_port}",
             url=f"http://fixtures.{namespace}.svc.cluster.local:8000",
             repository_url=f"git://fixtures.{namespace}.svc.cluster.local:9418/repo.git")
         yield fixture
@@ -170,7 +177,9 @@ def test_task_real_job_restart_adoption_events_push_and_cleanup(cluster, tmp_pat
     workflow = Workflow(name="kubernetes-task", steps=[AgentStep(id="implement", type="agent", agent="implementer"),
         CommandStep(id="tests", type="command", command="repository_tests")])
     spec = original.model_copy(update={"execution_id": uuid4().hex, "repository_url": cluster.repository_url,
-        "base_commit_sha": cluster.base, "workflow": workflow, "workflow_id": workflow.name,
+        "base_commit_sha": cluster.base, "start_commit_sha": cluster.base,
+        "expected_remote_head_sha": None, "remote_head_observed": True,
+        "workflow": workflow, "workflow_id": workflow.name,
         "workflow_version": _workflow_version(workflow), "test_command": ["python", "-c", "from pathlib import Path; assert Path('kubernetes.txt').read_text() == 'job result'"]})
     configuration = {"agents": {"implementer": {"backend": "synthetic"}}, "cli_backends": {"synthetic": {
         "argv": ["python", "-c", "import time; from pathlib import Path; time.sleep(8); Path('kubernetes.txt').write_text('job result')"],
@@ -245,6 +254,66 @@ def test_review_real_job_returns_revision_bound_submission_and_diff(cluster, tmp
     assert "+review head" in result.publication_diff
     row = cluster.store.get_review_execution(result.execution_id)
     assert row["runtime_backend"] == "kubernetes" and row["runtime_cleaned_at"]
+
+
+def test_repository_action_real_job_persists_report_and_cleans_runtime(cluster, tmp_path):
+    configuration = {
+        "workspace_root": str(tmp_path / "worktrees"),
+        "agents": {"reviewer": {"backend": "synthetic"}},
+        "cli_backends": {"synthetic": {
+            "argv": ["python", "-c", "print('# Kubernetes repository action report')"],
+            "read_only": True,
+            "credential_environment": [],
+        }},
+        "repositories": {"service": {
+            "url": cluster.repository_url,
+            "local_path": str(tmp_path / "repository"),
+            "base_branch": "main",
+            "test_command": ["python", "-m", "pytest"],
+        }},
+    }
+    settings = KubernetesRepositoryActionSettings(
+        image=os.environ["FROG_KUBERNETES_IMAGE"],
+        control_plane_url=cluster.url,
+        timeout_seconds=90,
+        kubernetes=cluster.settings,
+    )
+    runtime = KubernetesRepositoryActionRuntime(settings, jobs=cluster.jobs)
+    runner = RemoteRepositoryActionRunner(
+        configuration,
+        cluster.store,
+        settings,
+        runtime,
+        environment={},
+    )
+    repository = SimpleNamespace(
+        git=GitWorkspace(
+            tmp_path / "repository",
+            "main",
+            tmp_path / "worktrees",
+            cluster.repository_url,
+        ),
+        test_command=["python", "-m", "pytest"],
+    )
+    job = {
+        "id": uuid4().hex,
+        "repository": "service",
+        "action": "code-review",
+        "prompt": "Inspect the repository and report one concise result.",
+        "agent": "reviewer",
+        "timeout_minutes": 2,
+        "base_branch": "main",
+        "base_sha": None,
+        "attempt": 1,
+    }
+    result = runner.run(job, None, repository)
+    row = cluster.store.get_repository_action_execution(result.execution_id)
+    assert result.status == "SUCCESS"
+    assert "Kubernetes repository action report" in result.report
+    assert result.base_sha == cluster.base
+    assert row["status"] == "SUCCESS" and row["runtime_cleaned_at"]
+    assert row["result"]["report"] == result.report
+    assert cluster.jobs.find("repository-action", result.execution_id, 1) is None
 
 
 @pytest.mark.skipif(not os.environ.get("FROG_CONTROL_PLANE_IMAGE"), reason="set FROG_CONTROL_PLANE_IMAGE for deployment smoke")

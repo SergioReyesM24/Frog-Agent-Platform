@@ -16,10 +16,12 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     PrimaryKeyConstraint,
     String,
     Table,
+    UniqueConstraint,
     create_engine,
     delete,
     event,
@@ -38,6 +40,8 @@ from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
+from app.agents.checkpoints import DEFAULT_CHECKPOINT_LIMIT
+from app.agents.policy import CONVERSATION_AGENT_ROLE
 from app.domain import RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle
 from app.reviews.contracts import PullRequestIdentity
@@ -99,6 +103,42 @@ _runtime_inputs = Table(
     Column("token_digest", String, nullable=False),
     Column("expires_at", String, nullable=False),
 )
+_agent_conversations = Table(
+    "agent_conversations", _metadata,
+    Column("id", String, primary_key=True),
+    Column("initial_execution_id", ForeignKey("task_executions.execution_id"), nullable=False, unique=True),
+    Column("last_execution_id", String, nullable=False),
+    Column("active_execution_id", String),
+    Column("provider", String),
+    Column("provider_session_id", String),
+    Column("agent_role", String),
+    Column("checkpoint_execution_id", String),
+    Column("runtime_policy", JSON),
+    Column("created_at", String, nullable=False),
+    Column("updated_at", String, nullable=False),
+)
+_conversation_turns = Table(
+    "agent_conversation_turns", _metadata,
+    Column("execution_id", ForeignKey("task_executions.execution_id"), primary_key=True),
+    Column("session_id", ForeignKey("agent_conversations.id"), nullable=False, index=True),
+)
+_conversation_messages = Table(
+    "agent_conversation_messages", _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("session_id", ForeignKey("agent_conversations.id"), nullable=False, index=True),
+    Column("execution_id", ForeignKey("task_executions.execution_id"), nullable=False),
+    Column("role", String, nullable=False),
+    Column("content", String, nullable=False),
+    Column("created_at", String, nullable=False),
+    UniqueConstraint("execution_id", "role"),
+)
+_session_checkpoints = Table(
+    "agent_session_checkpoints", _metadata,
+    Column("execution_id", ForeignKey("task_executions.execution_id"), primary_key=True),
+    Column("metadata", JSON, nullable=False),
+    Column("payload", LargeBinary, nullable=False),
+    Column("created_at", String, nullable=False),
+)
 _review_executions = Table(
     "review_executions",
     _metadata,
@@ -140,6 +180,49 @@ Index(
     "ix_review_executions_runtime_cleanup",
     _review_executions.c.runtime_backend,
     _review_executions.c.runtime_cleaned_at,
+)
+_repository_action_executions = Table(
+    "repository_action_executions",
+    _metadata,
+    Column("execution_id", String, primary_key=True),
+    Column("action_id", String, nullable=False),
+    Column("attempt", Integer, nullable=False),
+    Column("spec", JSON, nullable=False),
+    Column("status", String, nullable=False),
+    Column("error", String),
+    Column("runtime_backend", String),
+    Column("runtime_id", String),
+    Column("runtime_metadata", JSON),
+    Column("result", JSON),
+    Column("runtime_cleaned_at", String),
+    Column("created_at", String, nullable=False),
+    Column("started_at", String),
+    Column("finished_at", String),
+    UniqueConstraint("action_id", "attempt"),
+)
+Index(
+    "ix_repository_action_executions_runtime_cleanup",
+    _repository_action_executions.c.runtime_backend,
+    _repository_action_executions.c.runtime_cleaned_at,
+)
+_repository_action_runtime_inputs = Table(
+    "repository_action_runtime_inputs",
+    _metadata,
+    Column("execution_id", ForeignKey("repository_action_executions.execution_id", ondelete="CASCADE"), primary_key=True),
+    Column("payload", JSON, nullable=False),
+    Column("token_digest", String, nullable=False),
+    Column("expires_at", String, nullable=False),
+)
+_repository_action_events = Table(
+    "repository_action_execution_events",
+    _metadata,
+    Column("execution_id", ForeignKey("repository_action_executions.execution_id", ondelete="CASCADE"), primary_key=True),
+    Column("sequence", Integer, primary_key=True),
+    Column("schema_version", Integer, nullable=False),
+    Column("type", String, nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("payload_hash", String, nullable=False),
+    Column("received_at", String, nullable=False),
 )
 _runner_events = Table(
     "runner_events",
@@ -675,6 +758,196 @@ class NormalizedFixRequest:
 class RunStore:
     """Persist workflow executions; public snapshots omit captured agent text."""
 
+    def ensure_agent_conversation(self, execution_id: str) -> str:
+        """Create a durable conversation for a task before launching its runtime."""
+        with self._engine.begin() as connection:
+            existing = connection.execute(select(_conversation_turns.c.session_id).where(
+                _conversation_turns.c.execution_id == execution_id)).scalar_one_or_none()
+            if existing:
+                return existing
+            row = connection.execute(select(_task_executions).where(
+                _task_executions.c.execution_id == execution_id)).mappings().one()
+            spec = row["spec"]
+            timestamp = _now()
+            session_id = str(uuid4())
+            connection.execute(insert(_agent_conversations).values(
+                id=session_id, initial_execution_id=execution_id, last_execution_id=execution_id,
+                active_execution_id=execution_id, created_at=timestamp, updated_at=timestamp))
+            connection.execute(insert(_conversation_turns).values(execution_id=execution_id, session_id=session_id))
+            item = spec["work_item"]
+            connection.execute(insert(_conversation_messages).values(session_id=session_id, execution_id=execution_id,
+                role="user", content=redact_output(item["title"] + "\n\n" + item["description"]), created_at=timestamp))
+            return session_id
+
+    def conversation_for_execution(self, execution_id: str) -> str | None:
+        with self._engine.connect() as connection:
+            return connection.execute(select(_conversation_turns.c.session_id).where(
+                _conversation_turns.c.execution_id == execution_id)).scalar_one_or_none()
+
+    def save_conversation_runtime_policy(self, execution_id: str, policy: Mapping[str, Any]) -> None:
+        # Only portable policy; literal worker paths are reconstructed by its envelope.
+        safe = {name: value for name, value in policy.items() if name not in {
+            "config_root", "repository_path", "workspace_root", "control_plane_url"}}
+        safe["configuration"] = {key: value for key, value in safe.get("configuration", {}).items()
+                                 if key not in {"workspace_root", "database_path"}}
+        with self._engine.begin() as connection:
+            connection.execute(update(_agent_conversations).where(_agent_conversations.c.id.in_(
+                select(_conversation_turns.c.session_id).where(_conversation_turns.c.execution_id == execution_id)
+            )).values(runtime_policy=safe, updated_at=_now()))
+
+    def get_agent_conversation(self, session_id: str) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_agent_conversations).where(_agent_conversations.c.id == session_id)).mappings().first()
+            if row is None:
+                return None
+            result = dict(row)
+            result["messages"] = [dict(x) for x in connection.execute(select(_conversation_messages).where(
+                _conversation_messages.c.session_id == session_id).order_by(_conversation_messages.c.id)).mappings()]
+            result["executions"] = [dict(x) for x in connection.execute(select(_task_executions).join(
+                _conversation_turns, _conversation_turns.c.execution_id == _task_executions.c.execution_id
+            ).where(_conversation_turns.c.session_id == session_id).order_by(_task_executions.c.attempt)).mappings()]
+            return result
+
+    def get_session_checkpoint(self, execution_id: str) -> dict[str, Any] | None:
+        import base64
+
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_session_checkpoints).where(
+                _session_checkpoints.c.execution_id == execution_id)).mappings().first()
+            return {**row["metadata"], "data": base64.b64encode(row["payload"]).decode("ascii")} if row else None
+
+    def session_checkpoint_available(self, execution_id: str) -> bool:
+        with self._engine.connect() as connection:
+            metadata = connection.execute(select(_session_checkpoints.c.metadata).where(
+                _session_checkpoints.c.execution_id == execution_id)).scalar_one_or_none()
+            return metadata is not None and metadata["size"] <= self.checkpoint_max_bytes
+
+    def list_agent_conversations(self, limit: int = 50) -> list[str]:
+        with self._engine.connect() as connection:
+            return list(connection.execute(select(_agent_conversations.c.id).order_by(
+                _agent_conversations.c.updated_at.desc()).limit(limit)).scalars())
+
+    def _save_session_checkpoint(self, connection: Connection, execution_id: str, value: Mapping[str, Any]) -> None:
+        import base64
+
+        from app.agents.checkpoints import ProviderCheckpoint
+
+        checkpoint = ProviderCheckpoint.model_validate(value)
+        checkpoint.unpack(self.checkpoint_max_bytes)
+        session = connection.execute(select(_agent_conversations).join(_conversation_turns,
+            _conversation_turns.c.session_id == _agent_conversations.c.id).where(
+            _conversation_turns.c.execution_id == execution_id)).mappings().first()
+        if session is None:
+            return  # Standalone workers journal history without owning conversations.
+        execution = connection.execute(select(_task_executions.c.spec, _task_executions.c.status).where(
+            _task_executions.c.execution_id == execution_id)).mappings().one()
+        continuation = execution["spec"].get("continuation")
+        if continuation and checkpoint.provider_session_id != continuation["provider_session_id"]:
+            raise ValueError("Resumed provider returned a different session identity")
+        if "codex_cli" not in execution["spec"].get("agent_provider", {}).values():
+            raise ValueError("Checkpoint provider does not match the execution")
+        previous = connection.execute(select(_session_checkpoints.c.metadata).where(
+            _session_checkpoints.c.execution_id == execution_id)).scalar_one_or_none()
+        metadata = checkpoint.model_dump(exclude={"data"})
+        if previous:
+            if previous != metadata:
+                if execution["status"] not in {"QUEUED", "RUNNING"}:
+                    raise ValueError("A terminal execution checkpoint cannot be replaced")
+                connection.execute(update(_session_checkpoints).where(_session_checkpoints.c.execution_id == execution_id)
+                    .values(metadata=metadata, payload=base64.b64decode(checkpoint.data)))
+        else:
+            connection.execute(insert(_session_checkpoints).values(execution_id=execution_id,
+                metadata=metadata, payload=base64.b64decode(checkpoint.data), created_at=_now()))
+
+    def create_conversation_turn(self, session_id: str, spec: Mapping[str, Any]) -> None:
+        """Claim the conversation, save the message and create a new execution atomically."""
+        if spec["continuation"]["session_id"] != session_id:
+            raise ValueError("Continuation belongs to another conversation")
+        execution_id = spec["execution_id"]
+        with self._engine.begin() as connection:
+            # Write first: SQLite must not upgrade two competing read transactions.
+            # PostgreSQL also evaluates this compare-and-set under its row lock.
+            claim = connection.execute(update(_agent_conversations).where(
+                _agent_conversations.c.id == session_id,
+                _agent_conversations.c.active_execution_id.is_(None),
+                _agent_conversations.c.last_execution_id == spec["continuation"]["previous_execution_id"],
+                _agent_conversations.c.provider_session_id == spec["continuation"]["provider_session_id"],
+                _agent_conversations.c.checkpoint_execution_id == spec["continuation"]["checkpoint_execution_id"],
+            ).values(active_execution_id=execution_id, last_execution_id=execution_id, updated_at=_now()))
+            if claim.rowcount != 1:
+                raise TaskExecutionAttemptConflict("Conversation already has an active turn or changed; refresh and retry")
+            session = connection.execute(select(_agent_conversations).where(
+                _agent_conversations.c.id == session_id)).mappings().one()
+            initial = connection.execute(select(_task_executions).where(
+                _task_executions.c.execution_id == session["initial_execution_id"])).mappings().one()
+            connection.execute(insert(_task_executions).values(execution_id=execution_id,
+                source=initial["source"], connection_id=initial["connection_id"], work_item_id=initial["work_item_id"],
+                work_item_db_id=initial["work_item_db_id"], attempt=spec["attempt"], base_commit_sha=spec["base_commit_sha"],
+                spec=dict(spec), status="QUEUED", runtime_backend=initial["runtime_backend"],
+                pull_request=connection.execute(select(_task_executions.c.pull_request).where(
+                    _task_executions.c.execution_id == spec["continuation"]["previous_execution_id"])).scalar_one(),
+                created_at=_now()))
+            connection.execute(insert(_conversation_turns).values(session_id=session_id, execution_id=execution_id))
+            connection.execute(insert(_conversation_messages).values(session_id=session_id, execution_id=execution_id,
+                role="user", content=redact_output(spec["continuation"]["message"]), created_at=_now()))
+
+    def finalize_conversation_turn(self, execution_id: str) -> None:
+        """Publish conversation results after checkpoint durability, before runtime cleanup."""
+        with self._engine.begin() as connection:
+            session = connection.execute(select(_agent_conversations).join(_conversation_turns,
+                _conversation_turns.c.session_id == _agent_conversations.c.id).where(
+                _conversation_turns.c.execution_id == execution_id)).mappings().first()
+            if session is None or session["last_execution_id"] != execution_id:
+                return
+            execution = connection.execute(select(_task_executions).where(
+                _task_executions.c.execution_id == execution_id)).mappings().one()
+            if execution["status"] in {"QUEUED", "RUNNING"}:
+                raise ValueError("Cannot finalize an active conversation turn")
+            checkpoint = connection.execute(select(_session_checkpoints.c.metadata).where(
+                _session_checkpoints.c.execution_id == execution_id)).scalar_one_or_none()
+            agents = connection.execute(select(_agent_runs).join(_step_runs, _agent_runs.c.step_run_id == _step_runs.c.id)
+                .join(_workflow_runs, _step_runs.c.workflow_run_id == _workflow_runs.c.id).where(
+                _workflow_runs.c.execution_id == execution_id).order_by(_agent_runs.c.id)).mappings().all()
+            resumed = execution["spec"].get("continuation")
+            # Missing checkpoint after an actual resumable invocation preserves the runtime for recovery.
+            self._require_conversation_checkpoint(connection, execution_id)
+            agent = next((a for a in reversed(agents) if checkpoint and a["session_id"] == checkpoint["provider_session_id"]), None)
+            if checkpoint and agent is None and resumed is None:
+                raise ValueError("Provider checkpoint does not match a recorded agent invocation")
+            if agent is None:
+                agent = next((a for a in reversed(agents) if a["role"] == CONVERSATION_AGENT_ROLE), None)
+            if agent and agent["raw_output"].strip() and not connection.execute(select(_conversation_messages.c.id).where(
+                _conversation_messages.c.execution_id == execution_id, _conversation_messages.c.role == "assistant")).first():
+                connection.execute(insert(_conversation_messages).values(session_id=session["id"], execution_id=execution_id,
+                    role="assistant", content=agent["raw_output"], created_at=_now()))
+            values = {"active_execution_id": None, "updated_at": _now(),
+                      "checkpoint_execution_id": execution_id if checkpoint else None}
+            if checkpoint:
+                values.update(provider=checkpoint["provider"], provider_session_id=checkpoint["provider_session_id"],
+                              agent_role=agent["role"] if agent else resumed["agent_role"])
+            elif resumed:
+                # A failed turn with unknown provider state must never resume an older checkpoint silently.
+                values["provider_session_id"] = None
+            elif agent:
+                values["provider"] = agent["backend"]
+            connection.execute(update(_agent_conversations).where(_agent_conversations.c.id == session["id"]).values(**values))
+
+    def _require_conversation_checkpoint(self, connection: Connection, execution_id: str) -> None:
+        execution = connection.execute(select(_task_executions).join(_conversation_turns,
+            _conversation_turns.c.execution_id == _task_executions.c.execution_id).where(
+            _task_executions.c.execution_id == execution_id)).mappings().first()
+        if execution is None or execution["runtime_backend"] not in {"docker", "kubernetes"}:
+            return
+        resumable = connection.execute(select(_agent_runs.c.id).join(_step_runs,
+            _agent_runs.c.step_run_id == _step_runs.c.id).join(_workflow_runs,
+            _step_runs.c.workflow_run_id == _workflow_runs.c.id).where(
+            _workflow_runs.c.execution_id == execution_id, _agent_runs.c.backend == "codex_cli",
+            _agent_runs.c.role == CONVERSATION_AGENT_ROLE, _agent_runs.c.session_id.is_not(None)).limit(1)).first()
+        checkpoint = connection.execute(select(_session_checkpoints.c.execution_id).where(
+            _session_checkpoints.c.execution_id == execution_id)).first()
+        if (resumable or execution["spec"].get("continuation") and execution["runtime_id"]) and checkpoint is None:
+            raise ValueError("Provider checkpoint has not been durably persisted")
+
     def adopt_legacy_connection(self, source: str, connection_id: str) -> int:
         """Assign legacy default-scoped history to one explicitly known connection.
 
@@ -922,7 +1195,11 @@ class RunStore:
     def __init__(
         self, database: Path | str | URL, *, initialize_schema: bool = True,
         on_event: Callable[[int], None] | None = None,
+        checkpoint_max_bytes: int = DEFAULT_CHECKPOINT_LIMIT,
     ):
+        if type(checkpoint_max_bytes) is not int or not 0 < checkpoint_max_bytes <= 64 * 1024 * 1024:
+            raise ValueError("agent_sessions.checkpoint_max_bytes must be between 1 and 67108864")
+        self.checkpoint_max_bytes = checkpoint_max_bytes
         self._on_event = on_event
         database_url: str | URL
         if isinstance(database, URL) or isinstance(database, str) and "://" in database:
@@ -1065,6 +1342,11 @@ class RunStore:
     def close(self) -> None:
         """Release the database engine and its pooled resources."""
         self._engine.dispose()
+
+    @property
+    def database_url(self) -> URL:
+        """Expose the selected database to a sibling domain-specific store."""
+        return self._engine.url
 
     def save_work_item(self, item: WorkItem) -> int:
         """Create a work item record; separate revisions retain separate history."""
@@ -1212,6 +1494,7 @@ class RunStore:
             "Runner terminated before workflow state was finalized"
         )
         with self._engine.begin() as connection:
+            self._require_conversation_checkpoint(connection, execution_id)
             result = connection.execute(
                 update(_task_executions)
                 .where(_task_executions.c.execution_id == execution_id)
@@ -1301,9 +1584,19 @@ class RunStore:
                     connection, event.execution_id, payload
                 )
             elif event.type == "execution_history_end":
+                history = self._assemble_runner_history(connection, event)
                 self._import_runner_history(
-                    connection, event.execution_id, self._assemble_runner_history(connection, event)
+                    connection, event.execution_id, history
                 )
+                if history.get("session_checkpoint") is not None:
+                    # Keep replay hashes, but retain the binary checkpoint only
+                    # once after its transaction commits. Unfinished transfers
+                    # still keep all chunks for crash recovery.
+                    connection.execute(update(_runner_events).where(
+                        _runner_events.c.execution_id == event.execution_id,
+                        _runner_events.c.type == "execution_history_chunk",
+                        _runner_events.c.sequence < event.sequence,
+                    ).values(payload={"imported": True}))
             elif event.type == "registry" and payload.get("operation") == "update":
                 self._project_runner_outcome(connection, event.execution_id, payload.get("fields", {}))
         return True
@@ -1473,6 +1766,8 @@ class RunStore:
     def _import_runner_history(
         self, connection: Connection, execution_id: str, payload: Mapping[str, Any]
     ) -> None:
+        if payload.get("session_checkpoint") is not None:
+            self._save_session_checkpoint(connection, execution_id, _require_mapping(payload["session_checkpoint"], "session checkpoint"))
         runs = payload.get("runs")
         events = payload.get("events")
         if not isinstance(runs, list) or not isinstance(events, list):
@@ -1583,7 +1878,7 @@ class RunStore:
                     raw_output=redact_output(agent.get("raw_output") or ""),
                     parsed_output=_redact_json(agent.get("parsed_output")),
                     exit_code=agent.get("exit_code"),
-                    session_id=None,
+                    session_id=agent.get("session_id") if agent.get("backend") in {"codex_cli", "claude_code"} else None,
                     active_pid=None,
                     started_at=_required_string(agent.get("started_at"), "agent started_at"),
                     finished_at=_required_string(agent.get("finished_at"), "agent finished_at"),
@@ -1603,6 +1898,10 @@ class RunStore:
                 event_row.get("payload"), run_ids, step_ids
             )
             event_type = _required_string(event_row.get("type"), "event type")
+            if event_type == "agent_activity":
+                from app.runtime.events import AgentActivity
+
+                AgentActivity.model_validate(event_payload.get("activity"))
             facts = {
                 "tests_completed": {"tests_status": "PASS"},
                 "tests_failed": {"tests_status": "FAILED"},
@@ -1840,6 +2139,179 @@ class RunStore:
                 _review_runtime_inputs.c.execution_id.in_(select(
                     _review_executions.c.execution_id
                 ).where(_review_executions.c.status.not_in(("QUEUED", "RUNNING")))),
+            ))
+
+    def create_repository_action_execution(
+        self, execution_id: str, action_id: str, attempt: int,
+        spec: Mapping[str, Any],
+    ) -> None:
+        if not execution_id or not action_id or attempt < 1:
+            raise ValueError("Repository action execution identity is invalid")
+        with self._engine.begin() as connection:
+            existing = connection.execute(select(_repository_action_executions).where(
+                _repository_action_executions.c.execution_id == execution_id
+            )).mappings().first()
+            if existing is not None:
+                if (existing["action_id"], existing["attempt"], existing["spec"]) != (
+                    action_id, attempt, dict(spec)
+                ):
+                    raise ValueError("Repository action execution identity was reused")
+                return
+            connection.execute(insert(_repository_action_executions).values(
+                execution_id=execution_id, action_id=action_id, attempt=attempt,
+                spec=dict(spec), status="QUEUED", created_at=_now(),
+            ))
+
+    def get_repository_action_execution(self, execution_id: str) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_repository_action_executions).where(
+                _repository_action_executions.c.execution_id == execution_id
+            )).mappings().first()
+        return dict(row) if row is not None else None
+
+    def recoverable_repository_action_executions(self) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(_repository_action_executions).where(
+                _repository_action_executions.c.runtime_backend.in_(("docker", "kubernetes")),
+                _repository_action_executions.c.runtime_cleaned_at.is_(None),
+            ).order_by(_repository_action_executions.c.created_at)).mappings()
+            return [dict(row) for row in rows]
+
+    def mark_repository_action_runtime_backend(self, execution_id: str, backend: str) -> None:
+        if backend not in {"docker", "kubernetes"}:
+            raise ValueError("Unsupported repository action runtime backend")
+        with self._engine.begin() as connection:
+            updated = connection.execute(update(_repository_action_executions).where(
+                _repository_action_executions.c.execution_id == execution_id,
+                _repository_action_executions.c.status == "QUEUED",
+            ).values(runtime_backend=backend))
+            if updated.rowcount != 1:
+                raise ValueError("Repository action runtime backend can only change while queued")
+
+    def attach_repository_action_runtime(
+        self, execution_id: str, backend: str, runtime_id: str,
+        metadata: Mapping[str, Any],
+    ) -> None:
+        if backend not in {"docker", "kubernetes"} or not runtime_id.strip():
+            raise ValueError("Invalid repository action runtime identity")
+        if "local_context" in metadata:
+            raise ValueError("Remote runtime metadata cannot contain a local runner context")
+        with self._engine.begin() as connection:
+            updated = connection.execute(update(_repository_action_executions).where(
+                _repository_action_executions.c.execution_id == execution_id,
+                _repository_action_executions.c.status.in_(("QUEUED", "RUNNING")),
+            ).values(runtime_backend=backend, runtime_id=runtime_id,
+                runtime_metadata=dict(metadata), status="RUNNING",
+                started_at=func.coalesce(_repository_action_executions.c.started_at, _now())))
+            if updated.rowcount != 1:
+                raise ValueError("Cannot attach a runtime to a terminal repository action")
+
+    def finish_repository_action_execution(
+        self, execution_id: str, status: str, *,
+        result: Mapping[str, Any] | None = None, error: str | None = None,
+    ) -> None:
+        if status not in {"SUCCESS", "FAILED", "CANCELLED", "INTERRUPTED"}:
+            raise ValueError("Invalid repository action execution status")
+        with self._engine.begin() as connection:
+            updated = connection.execute(update(_repository_action_executions).where(
+                _repository_action_executions.c.execution_id == execution_id,
+                _repository_action_executions.c.status.in_(("QUEUED", "RUNNING")),
+            ).values(status=status, result=_redact_json(dict(result)) if result is not None else None,
+                error=redact_output(error)[:4000] if error else None, finished_at=_now()))
+            if updated.rowcount != 1:
+                existing = connection.execute(select(
+                    _repository_action_executions.c.status,
+                    _repository_action_executions.c.result,
+                ).where(_repository_action_executions.c.execution_id == execution_id)).first()
+                if existing is None or existing.status != status or (
+                    result is not None and existing.result != _redact_json(dict(result))
+                ):
+                    raise ValueError("Repository action execution is already terminal")
+
+    def stage_repository_action_runtime_input(
+        self, execution_id: str, payload: Mapping[str, Any],
+        token_digest: str, expires_at: str,
+    ) -> None:
+        with self._engine.begin() as connection:
+            status = connection.execute(select(_repository_action_executions.c.status).where(
+                _repository_action_executions.c.execution_id == execution_id
+            )).scalar_one_or_none()
+            if status != "QUEUED":
+                raise ValueError("Repository action runtime input can only be staged while queued")
+            connection.execute(delete(_repository_action_runtime_inputs).where(
+                _repository_action_runtime_inputs.c.execution_id == execution_id
+            ))
+            connection.execute(insert(_repository_action_runtime_inputs).values(
+                execution_id=execution_id, payload=dict(payload), token_digest=token_digest,
+                expires_at=expires_at,
+            ))
+
+    def repository_action_runtime_input_for_token(
+        self, execution_id: str, token_digest: str,
+    ) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(
+                _repository_action_runtime_inputs.c.payload,
+                _repository_action_executions.c.spec,
+            ).join(_repository_action_executions,
+                _repository_action_executions.c.execution_id == _repository_action_runtime_inputs.c.execution_id
+            ).where(
+                _repository_action_runtime_inputs.c.execution_id == execution_id,
+                _repository_action_runtime_inputs.c.token_digest == token_digest,
+                _repository_action_runtime_inputs.c.expires_at > _now(),
+                _repository_action_executions.c.status.in_(("QUEUED", "RUNNING")),
+            )).first()
+            return {**row.payload, "execution": row.spec} if row is not None else None
+
+    def persist_repository_action_event(self, execution_id: str, event: Any) -> bool:
+        from app.runtime.events import RunnerEvent
+
+        parsed = RunnerEvent.model_validate(event)
+        if parsed.execution_id != execution_id:
+            raise ValueError("Repository action event belongs to another execution")
+        payload = parsed.model_dump(mode="json")
+        digest = hashlib.sha256(json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+        with self._engine.begin() as connection:
+            existing = connection.execute(select(_repository_action_events.c.payload_hash).where(
+                _repository_action_events.c.execution_id == execution_id,
+                _repository_action_events.c.sequence == parsed.sequence,
+            )).scalar_one_or_none()
+            if existing is not None:
+                if existing != digest:
+                    raise ValueError("Repository action event sequence was reused")
+                return False
+            latest = connection.execute(select(_repository_action_events.c.sequence).where(
+                _repository_action_events.c.execution_id == execution_id,
+            ).order_by(_repository_action_events.c.sequence.desc()).limit(1)).scalar_one_or_none()
+            if latest is not None and parsed.sequence <= latest:
+                return False
+            connection.execute(insert(_repository_action_events).values(
+                execution_id=execution_id, sequence=parsed.sequence,
+                schema_version=parsed.schema_version, type=parsed.type,
+                payload=_redact_json(parsed.payload), payload_hash=digest, received_at=_now(),
+            ))
+        return True
+
+    def repository_action_execution_events(self, execution_id: str) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(_repository_action_events).where(
+                _repository_action_events.c.execution_id == execution_id,
+            ).order_by(_repository_action_events.c.sequence)).mappings()
+            return [dict(row) for row in rows]
+
+    def mark_repository_action_runtime_cleaned(self, execution_id: str) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(update(_repository_action_executions).where(
+                _repository_action_executions.c.execution_id == execution_id,
+                _repository_action_executions.c.status.not_in(("QUEUED", "RUNNING")),
+            ).values(runtime_cleaned_at=_now()))
+            connection.execute(delete(_repository_action_runtime_inputs).where(
+                _repository_action_runtime_inputs.c.execution_id == execution_id,
+                _repository_action_runtime_inputs.c.execution_id.in_(select(
+                    _repository_action_executions.c.execution_id
+                ).where(_repository_action_executions.c.status.not_in(("QUEUED", "RUNNING")))),
             ))
 
     def stage_runtime_input(self, execution_id: str, payload: Mapping[str, Any], token_digest: str, expires_at: str) -> None:
@@ -3006,7 +3478,8 @@ def open_run_store(
     if database_url is not None:
         if not isinstance(database_url, str) or not database_url.strip():
             raise ValueError("database_url must be a nonempty SQLAlchemy URL")
-        store = RunStore(make_url(database_url), initialize_schema=initialize_schema, on_event=on_event)
+        store = RunStore(make_url(database_url), initialize_schema=initialize_schema, on_event=on_event,
+                         checkpoint_max_bytes=config.get("agent_sessions", {}).get("checkpoint_max_bytes", DEFAULT_CHECKPOINT_LIMIT))
     else:
         database_path = config.get("database_path", "data/orchestrator.db")
         if not isinstance(database_path, str) or not database_path.strip():
@@ -3016,6 +3489,7 @@ def open_run_store(
             path if path.is_absolute() else config_root / path,
             initialize_schema=initialize_schema,
             on_event=on_event,
+            checkpoint_max_bytes=config.get("agent_sessions", {}).get("checkpoint_max_bytes", DEFAULT_CHECKPOINT_LIMIT),
         )
 
     if recover:

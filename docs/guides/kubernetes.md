@@ -6,13 +6,30 @@ Se utiliza el [cliente Python oficial](https://github.com/kubernetes-client/pyth
 
 Construir Dockerfile.runner y Dockerfile.control-plane; publicar una imagen por versión, nunca por ticket. Fusionar [config.example.json](../../deploy/kubernetes/config.example.json) con repositorios, workflows, agentes y conexiones actuales. Es un fragmento, no una instalación lista con proveedores configurados.
 
-Seleccionar agent_runner.backend y review_runner.backend como kubernetes. Si se omite el backend de review, hereda tareas. Su bloque kubernetes configura namespace, context opcional para desarrollo, image_pull_policy, image_pull_secrets, secrets (variable → name/key), requests, limits y max_concurrent_jobs (4 por defecto).
+Seleccionar `agent_runner.backend: "kubernetes"`. Ese backend ejecuta también las acciones manuales de `/repositories` como Jobs `repository-action`. Si se omite `review_runner.backend`, las reviews heredan el backend de tareas. Cada bloque `kubernetes` configura namespace, context opcional para desarrollo, image_pull_policy, image_pull_secrets, secrets (variable → name/key), requests, limits y max_concurrent_jobs (4 por defecto).
+
+Para una acción manual, las referencias worker pueden separar lectura y escritura Git:
+
+```json
+"repositories": {
+  "service": {
+    "url": "https://github.example/team/service.git",
+    "local_path": "/var/lib/frog/repositories/service",
+    "base_branch": "main",
+    "credentials": {"username_env": "GIT_READ_USER", "password_env": "GIT_READ_TOKEN"},
+    "push_credentials": {"username_env": "GIT_WRITE_USER", "password_env": "GIT_WRITE_TOKEN"},
+    "pull_request": {"provider": "github", "token_env": "GITHUB_TOKEN"}
+  }
+}
+```
+
+Mapea `GIT_READ_*`, `GIT_WRITE_*` y la credencial del agente bajo `agent_runner.kubernetes.secrets`. Expón `GITHUB_TOKEN` al Deployment del control plane; no lo añadas a Secrets de `frog-runners`. Si se usa el mismo secreto en ambas fronteras, decláralo explícitamente en cada configuración.
 
 Reviews heredan imagen, URL, timeout y bloque Kubernetes de tareas. Un bloque Kubernetes explícito de review **lo reemplaza completo**, permitiendo separar Git de lectura/escritura. Usar mismo namespace/límite en ambos. Dentro del cluster se usa ServiceAccount; fuera, kubeconfig. Ninguna credencial Kubernetes se reenvía al Pod.
 
 1. Aplicar namespace.yaml y rbac.yaml bajo deploy/kubernetes.
-2. Proveer PostgreSQL operado con backups. Crear Secret frog-control-plane en frog con clave database-url (postgresql+psycopg://...). No usar SQLite/PVC. Añadir referencias env explícitas para tracker/forge habilitados al Deployment.
-3. Crear Secrets de agentes y Git en frog-runners. No montar el Secret del control plane, ni usar envFrom en runners.
+2. Proveer PostgreSQL operado con backups. Crear Secret frog-control-plane en frog con clave database-url (postgresql+psycopg://...). No usar SQLite/PVC. Añadir referencias env explícitas para tracker/forge habilitados al Deployment; las plantillas, informes y resultados de acciones se guardan en esa base de datos.
+3. Crear Secrets de agentes y Git en frog-runners. Añadir a `agent_runner.kubernetes.secrets` los nombres usados por `agents`, `repositories.<nombre>.credentials`, `push_credentials` y el runtime de pruebas que necesite el worker. No montar el Secret del control plane, ni usar envFrom en runners.
 4. Crear ConfigMap frog-config con clave config.json del archivo fusionado. Mantener cachés temporales bajo /var/lib/frog.
 5. Ajustar imágenes publicadas y aplicar Deployment, Service y NetworkPolicy.
 6. Conservar replicas=1, estrategia Recreate y un proceso uvicorn.
@@ -20,6 +37,8 @@ Reviews heredan imagen, URL, timeout y bloque Kubernetes de tareas. Un bloque Ku
 El listener usa ORCHESTRATOR_HOST=0.0.0.0 y ORCHESTRATOR_PORT configurable (8000 por defecto). Si cambia, actualizar Service, probes y URL del runner. URL habitual: http://frog.frog.svc.cluster.local:8000. Timeout de Job predeterminado: 7200 segundos. Una vez creado el Job debe descargar el bootstrap antes de expirar el token (15 minutos). La espera por concurrencia ocurre antes de emitirlo.
 
 No hay Ingress. Acceder con `kubectl -n frog port-forward service/frog 8000:8000`. Administrar configuración por ConfigMap: está montada de solo lectura; el asistente de escritura del dashboard no es el mecanismo de configuración de este despliegue. PostgreSQL conserva estado durable; el emptyDir del servidor no guarda configuraciones/reportes permanentes. Recuperar pendientes con el backend/namespace original antes de cambiarlo.
+
+Cada Job usa `emptyDir`, por lo que el filesystem desaparece al finalizar el Pod. La continuidad de una tarea vive en los commits ya publicados a su rama Git remota: antes de crear el Job, el control plane persiste el `start_commit_sha` exacto y el HEAD remoto esperado en `AgentExecutionSpec`. Las acciones de repositorio fijan el SHA analizado; si el Job de corrección desaparece después del push, el siguiente intento comprueba y adopta la rama determinista existente antes de ejecutar otro agente. No se publican PRs desde el worker. Para los invariantes comunes a Docker y Kubernetes, consulta la [arquitectura de AgentRunner](../architecture/agent-runner.md).
 
 ## Red
 
@@ -48,11 +67,13 @@ Usar kubeconfig de pruebas, nunca producción. En PowerShell usar $env:NOMBRE = 
 
 Los tests levantan listeners temporales HTTP/Git en el host y los conectan por ClusterIP/Endpoints. PostgreSQL corre en cluster y el driver lo accede por port-forward. Requieren Git, kubectl, imagen cargada y permisos para namespaces temporales. El fixture usa git:// sin autenticación y omite la validación HTTPS de review solo allí. No hay credenciales reales.
 
-Se verifican eventos, pruebas, commit/push, resultado durable, review/submission/diff, adopción sin runtime_id confirmado, restart con Job vivo o terminado offline, y ausencia de Jobs/Pods de runner. OOM/deadline/API se cubren además con fakes. Los fixtures usan identidad administrativa de desarrollo. El smoke aplica RBAC/Deployment/Service reales, consulta permisos efectivos de Jobs/logs y denegación de lectura de Secrets, y valida el esquema de NetworkPolicy con dry-run. No acredita el aislamiento de red: kindnet no lo aplica.
+Se verifican eventos, pruebas, commit/push, resultado durable, análisis manual en Job, review/submission/diff, adopción sin runtime_id confirmado, restart con Job vivo o terminado offline, y ausencia de Jobs/Pods de runner. OOM/deadline/API se cubren además con fakes. Los fixtures usan identidad administrativa de desarrollo. El smoke aplica RBAC/Deployment/Service reales, consulta permisos efectivos de Jobs/logs y denegación de lectura de Secrets, y valida el esquema de NetworkPolicy con dry-run. No acredita el aislamiento de red: kindnet no lo aplica.
 
 Asegurar retención de logs hasta importar el resultado: la rotación o pérdida de logs puede impedir recovery y requerir intervención.
 
 Queda pendiente el golden E2E con Codex/Azure + Linear/GitHub reales, cuentas/repositorios de prueba y publicación real.
+
+Para desplegar este MVP en Amazon EKS con infraestructura reproducible, consulta la [guía de Terraform para AWS/EKS](aws-eks-terraform.md).
 
 ## Siguiente hito
 

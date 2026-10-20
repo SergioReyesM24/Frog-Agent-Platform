@@ -6,6 +6,18 @@
 
 El control plane resuelve repositorio/SHA base y persiste `AgentExecutionSpec` antes de crear el runtime. Local conserva su contexto de filesystem. Docker y Kubernetes comparten la preparación del bootstrap en `RemoteTaskInput`; ejecutan `python -m app.runner` con el mismo spec portable. El worker clona, fija el SHA, ejecuta workflow/pruebas, valida y hace commit/push.
 
+### Continuidad Git de tareas remotas
+
+Un container Docker o un Job Kubernetes nuevo no conserva el filesystem del intento anterior; la rama Git remota conserva los commits que sí llegaron a publicarse. Antes de lanzar esos runtimes, el control plane resuelve el nombre exacto de la rama de trabajo y consulta su HEAD remoto. Si no existe, `start_commit_sha` queda fijado a `base_commit_sha`; si existe, queda fijado al SHA observado de esa rama. Ambos valores, junto con `expected_remote_head_sha` y el nombre de rama, se guardan en `AgentExecutionSpec` antes del lanzamiento.
+
+`base_commit_sha` identifica el baseline de la rama base. `start_commit_sha` identifica el commit exacto de esta ejecución y puede ser distinto del baseline. El worker descarga el spec, clona y hace checkout de ese SHA; no elige por su cuenta el HEAD remoto como punto de partida. Así, el mismo spec reconstruye el mismo commit inicial y una nueva ejecución continúa los commits publicados aunque el Job anterior haya desaparecido. No se actualiza ni se rebasea la rama del ticket sobre avances posteriores de la rama base.
+
+El worker comprueba que el HEAD de la rama remota sigue siendo `expected_remote_head_sha` antes de preparar el trabajo y antes de publicar. Si la rama se ha movido, registra `REMOTE_BRANCH_MOVED` y aborta; el push es normal y Git también rechaza una carrera posterior como non-fast-forward. No se usa force push, pull, merge ni rebase automáticos.
+
+La recuperación de `AgentExecutionSpec` schema v1 conserva la semántica histórica: `start_commit_sha = base_commit_sha`, sin una instantánea del HEAD remoto. Si esa rama ya había avanzado, v1 puede hacer trabajo obsoleto y acabar con un push normal rechazado; nunca hace force push ni sobrescribe los commits remotos. Los nuevos specs schema v2 persisten `start_commit_sha` y `expected_remote_head_sha`; el worker reconstruye ese commit y aborta con `REMOTE_BRANCH_MOVED` si la rama no coincide con la instantánea esperada. Así, el recovery v2 continúa desde el último commit publicado. Esta protección detecta cambios concurrentes, pero no serializa dos ejecuciones simultáneas: claims, leases y fencing quedan para otro hito.
+
+La ejecución local conserva su selección de workspaces retenidos. Los follow-ups que dependen de un workspace local retenido no consultan ni sustituyen su estado Git con la rama remota.
+
 El worker remoto construye historial en un SQLite **efímero propio**. No accede a la DB del servidor. Los frames stdout versionados por ejecución/secuencia pasan por `_RegistryEventChannel`, que valida e importa con deduplicación durable. El control plane entrega reporting al tracker y publica/adopta PRs por las fronteras actuales. No se montan checkout, DB ni configuración del host.
 
 ## Reviews GitHub y Bitbucket
@@ -16,6 +28,14 @@ El worker remoto construye historial en un SQLite **efímero propio**. No accede
 
 `app.review_runner` clona/fija base y head, hace checkout detached exactamente en head, exige workspace limpio y compara snapshots completos antes/después del reviewer. Devuelve `publication_diff` reconstruido sobre esos SHAs, para publicar anchors sin checkout local. El canal valida execution_id y base/head contra el spec durable. La forge vuelve a comprobar PR abierta y revisión actual antes de publicar. El diff es neutral, sin anchors ni APIs de Bitbucket.
 
+## Acciones manuales de repositorio
+
+Las acciones del dashboard tienen semántica propia: `RepositoryActionExecutionSpec → RemoteRepositoryActionRunner → RepositoryActionRuntimeBackend → Docker/Kubernetes`. No se representan como tareas ni como reviews. `RepositoryActionStore` conserva informes, plantillas, estado de publicación, rama y commit; `RunStore` conserva intento, spec, backend/runtime, eventos ordenados, resultado y cleanup. Ambos usan la misma URL durable, SQLite local o PostgreSQL remoto. La importación heredada de `data/repository-actions/` es idempotente.
+
+`app.repository_action_runner` clona y fija el SHA del informe. Un análisis usa `AgentAccess.READ_ONLY` y compara el snapshot Git completo antes y después. Una corrección ejecuta preparación y pruebas, hace commit y push, y emite el resultado; no llama a la API del forge. El control plane persiste ese resultado antes de limpiar el runtime y crea/adopta la PR después. La búsqueda por rama/base hace idempotente el reintento de publicación.
+
+Si una corrección pierde su Job después del push pero antes de importar el resultado, recovery crea otro intento con el mismo action_id y la misma rama determinista. El worker comprueba que la rama remota desciende del SHA fijado y devuelve su commit existente antes de iniciar otra corrección. Así no repite commit ni push.
+
 ## Bootstrap y credenciales
 
 Los runtimes reciben execution_id, URL del control plane, token efímero `FROG_RUNTIME_TOKEN` e identificador del canal stdout. Descargan el input en `/runtime/executions/{id}/spec` o `/runtime/reviews/{id}/spec`. El servidor guarda solo el hash, vinculado a ejecución/estado y con caducidad de 15 minutos. La respuesta no se cachea; el worker reintenta transporte/5xx, no sigue redirecciones y retira el token antes de ejecutar agentes.
@@ -24,7 +44,7 @@ Se conservan los nombres históricos `Docker*Context`, `Docker*Request` y el cam
 
 Docker importa únicamente variables permitidas. Kubernetes usa `secretKeyRef` a Secrets existentes en runners. El servidor no necesita leer esos Secrets; su RBAC no lo permite. Los valores no entran al spec. El token efímero de bootstrap sí aparece en env del Job: proteger la lectura de Jobs/Pods.
 
-Los runners no reciben DB, tracker, kubeconfig ni ServiceAccount token. Reviews requieren Git de solo lectura separado de publicación. Tareas requieren Git mínimo para clone/push y variables explícitas del workflow. Los valores de Secrets tampoco se importan al entorno del control plane.
+Los runners no reciben DB, tracker, kubeconfig ni ServiceAccount token. Reviews requieren Git de solo lectura separado de publicación. Tareas y correcciones requieren credenciales Git acotadas para clone/push; `push_credentials` permite separar lectura y escritura en las acciones manuales. Los tokens de API de publicación de GitHub/Bitbucket y Linear/Jira se quedan en el control plane. Los valores de Secrets tampoco se importan al entorno del control plane.
 
 ## Recovery
 
@@ -40,8 +60,10 @@ Cada ejecución crea un Job sin retries, restartPolicy Never, deadline derivado 
 
 El despliegue usa PostgreSQL mediante RunStore/SQLAlchemy. **Una sola réplica**, también durante rollout (Recreate). La admisión cuenta Jobs activos y serializa count/create dentro del proceso. Tareas y reviews deben compartir namespace y max_concurrent_jobs. Los tokens se emiten después de esperar capacidad. Esto no es coordinación distribuida.
 
-Las acciones autónomas de repositorio del dashboard se deshabilitan con backend de tareas Kubernetes. Las correcciones independientes de comentarios Bitbucket, todavía locales, se deshabilitan con backend de review Kubernetes. Docker conserva el comportamiento previo de esas correcciones independientes. La imagen de control plane no instala agentes CLI. Resolución de revisiones de tareas/configuración puede seguir usando Git; reviews remotas no requieren checkout local.
+Las acciones manuales de repositorio del dashboard usan el backend seleccionado en `agent_runner.backend`; con Kubernetes, cada análisis o corrección crea un Job `repository-action`. Los informes y plantillas permanecen en PostgreSQL aunque desaparezca el Pod. Las correcciones independientes de comentarios Bitbucket, todavía locales, se deshabilitan con backend de review Kubernetes. Docker conserva el comportamiento previo de esas correcciones independientes. La imagen de control plane no instala agentes CLI. Resolución de revisiones de tareas/configuración puede seguir usando Git; reviews remotas no requieren checkout local.
 
-Pendientes: multi-réplica, claims/leases/fencing, cold resume, workspace remoto retenido, ACK/HTTP de eventos, object storage y autoscaling. La lectura completa de logs consume memoria proporcional al log del Pod. Una referencia a Secret no demuestra que su token tenga permisos mínimos: configurarlos en el proveedor.
+Las [conversaciones de agentes](../guides/agent-conversations.md) añaden cold resume de Codex mediante checkpoints en RunStore y una ejecución/runtime nuevos por turno. Se conserva el mismo lifecycle, bootstrap y recovery; no se retienen Pods ni checkouts.
+
+Pendientes: multi-réplica, claims/leases/fencing, workspace remoto retenido, ACK/HTTP de eventos, object storage y autoscaling. La lectura completa de logs consume memoria proporcional al log del Pod. Una referencia a Secret no demuestra que su token tenga permisos mínimos: configurarlos en el proveedor.
 
 Guías: [Docker](../guides/docker-agent-runner.md), [Kubernetes](../guides/kubernetes.md).

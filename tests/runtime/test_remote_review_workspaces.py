@@ -1,5 +1,6 @@
 """Remote forge processors must never prepare Git on the control plane."""
 
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -16,6 +17,22 @@ from app.reviews.runtime import ReviewWorkerResult
 from app.run_registry import RunRegistry
 
 from .test_review_runtime import _snapshot
+
+
+@pytest.mark.parametrize("processor_class", [GitHubReviewProcessor, BitbucketReviewProcessor])
+def test_remote_processor_starts_without_local_agent_cli(tmp_path, processor_class):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"agents": {"reviewer": {"backend": "codex_cli"}}}))
+    remote_execution = ReviewExecutionService(remote_execute=Mock())
+    processor = processor_class(
+        Mock(), Mock(), config_path, Mock(), RunRegistry(), {},
+        review_execution=remote_execution,
+    )
+    assert processor.agents == {}
+
+    # Local reviews must still reject a configured backend that is unavailable.
+    with pytest.raises(ValueError, match="Unknown agent backend"):
+        processor_class(Mock(), Mock(), config_path, Mock(), RunRegistry(), {})
 
 
 @pytest.mark.parametrize("forge", ["github", "bitbucket"])

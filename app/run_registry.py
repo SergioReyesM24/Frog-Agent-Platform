@@ -21,6 +21,9 @@ class RunRegistry:
             "execution_id",
             "repository",
             "base_branch",
+            "base_commit_sha",
+            "start_commit_sha",
+            "expected_remote_head_sha",
             "branch",
             "workspace",
             "current_agent",
@@ -283,7 +286,7 @@ class RunRegistry:
                 return
             if change["run_id"] != run.get("workflow_run_id"):
                 raise ValueError("Workflow event belongs to another run")
-            if kind == "agent_finished":
+            if kind in {"agent_finished", "agent_activity"}:
                 return
             if kind == "step_started":
                 run["current_step"] = change["step_id"]

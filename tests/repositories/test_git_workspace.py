@@ -4,12 +4,14 @@ import tempfile
 import traceback
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from app.domain import RunIdentity
 from app.repositories.git.execution import GitCommandResult
 from app.repositories.git.workspace import GitError, GitWorkspace
 from app.repositories.namespace import scope_git_workspace
+from app.workflows.tasks import execute_task
 
 
 def git(*arguments: str, cwd: Path) -> str:
@@ -77,11 +79,30 @@ class GitWorkspaceTest(unittest.TestCase):
         git("push", "origin", "develop", cwd=self.seed)
 
         workspace, _branch = self.backend.prepare(
-            "PINNED-1", base_commit_sha=pinned
+            "PINNED-1", start_commit_sha=pinned
         )
 
         self.assertEqual(git("rev-parse", "HEAD", cwd=workspace), pinned)
         self.assertFalse((workspace / "later.txt").exists())
+
+    def test_pinned_base_does_not_rewind_a_retained_local_branch(self):
+        base = self.backend.resolve_commit_sha("develop")
+        workspace, branch = self.backend.prepare("LOCAL-1")
+        git("config", "user.email", "worker@example.test", cwd=workspace)
+        git("config", "user.name", "Worker", cwd=workspace)
+        (workspace / "retained.txt").write_text("local checkpoint\n", encoding="utf-8")
+        git("add", "retained.txt", cwd=workspace)
+        git("commit", "-m", "LOCAL-1: retained checkpoint", cwd=workspace)
+        retained_head = git("rev-parse", "HEAD", cwd=workspace)
+        self.backend.remove_worktree(workspace, "LOCAL-1", branch)
+
+        resumed, resumed_branch = self.backend.prepare(
+            "LOCAL-1", start_commit_sha=base, remote_head_observed=False
+        )
+
+        self.assertEqual(resumed_branch, branch)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=resumed), retained_head)
+        self.assertTrue((resumed / "retained.txt").is_file())
 
     def test_opaque_task_identity_is_safe_and_uses_generic_branch_policy(self):
         task_id = "run-7e2ab2"
@@ -157,6 +178,274 @@ class GitWorkspaceTest(unittest.TestCase):
             git("rev-parse", "refs/heads/agent/ABC-2", cwd=self.remote),
         )
         self.assertTrue(self.backend.has_ticket_commits(workspace))
+
+    def test_clean_worker_continues_remote_ticket_branch_from_exact_head(self):
+        first = GitWorkspace(
+            self.root / "worker-1" / "repository",
+            "develop",
+            self.root / "worker-1" / "worktrees",
+            str(self.remote),
+        )
+        base = first.resolve_commit_sha("develop")
+        workspace, branch = first.prepare(
+            "SER-20",
+            start_commit_sha=base,
+            expected_remote_head_sha=None,
+            remote_head_observed=True,
+        )
+        self.assertEqual(branch, "agent/SER-20")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=workspace), base)
+        git("config", "user.email", "worker@example.test", cwd=workspace)
+        git("config", "user.name", "Worker", cwd=workspace)
+        for filename, contents, message in (
+            ("first.txt", "D\n", "SER-20: first change"),
+            ("second.txt", "E\n", "SER-20: second change"),
+        ):
+            (workspace / filename).write_text(contents, encoding="utf-8")
+            git("add", filename, cwd=workspace)
+            git("commit", "-m", message, cwd=workspace)
+        prior_head = git("rev-parse", "HEAD", cwd=workspace)
+        first.push_from_expected_remote_head(workspace, "SER-20", branch, None)
+        first.remove_worktree(workspace, "SER-20", branch)
+
+        second = GitWorkspace(
+            self.root / "worker-2" / "repository",
+            "develop",
+            self.root / "worker-2" / "worktrees",
+            str(self.remote),
+        )
+        expected_head = second.resolve_remote_branch_sha(branch)
+        self.assertEqual(expected_head, prior_head)
+        workspace, selected_branch = second.prepare(
+            "SER-20",
+            start_commit_sha=expected_head,
+            expected_remote_head_sha=expected_head,
+            remote_head_observed=True,
+            publish_branch_before_work=False,
+        )
+        self.assertEqual(selected_branch, branch)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=workspace), prior_head)
+        git("config", "user.email", "worker@example.test", cwd=workspace)
+        git("config", "user.name", "Worker", cwd=workspace)
+        (workspace / "third.txt").write_text("F\n", encoding="utf-8")
+        git("add", "third.txt", cwd=workspace)
+        git("commit", "-m", "SER-20: third change", cwd=workspace)
+        final_head = git("rev-parse", "HEAD", cwd=workspace)
+        second.push_from_expected_remote_head(
+            workspace, "SER-20", branch, expected_head
+        )
+
+        self.assertEqual(
+            git("--git-dir", str(self.remote), "rev-parse", f"refs/heads/{branch}", cwd=self.root),
+            final_head,
+        )
+        self.assertEqual(
+            git("--git-dir", str(self.remote), "merge-base", "--is-ancestor", prior_head, final_head, cwd=self.root),
+            "",
+        )
+        self.assertEqual(
+            git("--git-dir", str(self.remote), "show", f"{branch}:first.txt", cwd=self.root),
+            "D",
+        )
+        self.assertEqual(
+            git("--git-dir", str(self.remote), "show", f"{branch}:second.txt", cwd=self.root),
+            "E",
+        )
+
+    def test_push_reports_remote_branch_moved_without_overwriting_other_commit(self):
+        branch = "agent/SER-21"
+        seed = self.backend.resolve_commit_sha("develop")
+        setup, _ = self.backend.prepare("SER-21", start_commit_sha=seed)
+        git("config", "user.email", "worker@example.test", cwd=setup)
+        git("config", "user.name", "Worker", cwd=setup)
+        (setup / "prior.txt").write_text("E\n", encoding="utf-8")
+        git("add", "prior.txt", cwd=setup)
+        git("commit", "-m", "SER-21: prior", cwd=setup)
+        expected_head = git("rev-parse", "HEAD", cwd=setup)
+        self.backend.push(setup, "SER-21", branch)
+
+        worker = GitWorkspace(
+            self.root / "worker-moved" / "repository",
+            "develop",
+            self.root / "worker-moved" / "worktrees",
+            str(self.remote),
+        )
+        workspace, _ = worker.prepare(
+            "SER-21",
+            start_commit_sha=expected_head,
+            expected_remote_head_sha=expected_head,
+            remote_head_observed=True,
+            publish_branch_before_work=False,
+        )
+        git("config", "user.email", "worker@example.test", cwd=workspace)
+        git("config", "user.name", "Worker", cwd=workspace)
+        (workspace / "worker.txt").write_text("F\n", encoding="utf-8")
+        git("add", "worker.txt", cwd=workspace)
+        git("commit", "-m", "SER-21: worker", cwd=workspace)
+        worker_head = git("rev-parse", "HEAD", cwd=workspace)
+
+        actor = self.root / "concurrent-actor"
+        git("clone", str(self.remote), str(actor), cwd=self.root)
+        git("checkout", branch, cwd=actor)
+        git("config", "user.email", "actor@example.test", cwd=actor)
+        git("config", "user.name", "Concurrent Actor", cwd=actor)
+        (actor / "actor.txt").write_text("G\n", encoding="utf-8")
+        git("add", "actor.txt", cwd=actor)
+        git("commit", "-m", "SER-21: concurrent change", cwd=actor)
+        concurrent_head = git("rev-parse", "HEAD", cwd=actor)
+
+        push_normally = worker.push
+
+        def move_remote_during_push(workspace, task_id, branch_name):
+            git("push", "origin", branch_name, cwd=actor)
+            return push_normally(workspace, task_id, branch_name)
+
+        with (
+            patch.object(worker, "push", side_effect=move_remote_during_push),
+            self.assertRaises(GitError) as failure,
+        ):
+            worker.push_from_expected_remote_head(
+                workspace, "SER-21", branch, expected_head
+            )
+
+        self.assertEqual(failure.exception.phase, "remote_branch_moved")
+        self.assertIn("REMOTE_BRANCH_MOVED", str(failure.exception))
+        self.assertEqual(
+            git("--git-dir", str(self.remote), "rev-parse", f"refs/heads/{branch}", cwd=self.root),
+            concurrent_head,
+        )
+        self.assertNotEqual(worker_head, concurrent_head)
+        self.assertEqual(
+            git("--git-dir", str(self.remote), "show", f"{branch}:actor.txt", cwd=self.root),
+            "G",
+        )
+
+    def test_task_stops_when_branch_appears_after_absent_snapshot(self):
+        task_id = "SER-23"
+        branch = f"agent/{task_id}"
+        base = self.backend.resolve_commit_sha("develop")
+        self.assertIsNone(self.backend.resolve_remote_branch_sha(branch))
+
+        git("checkout", "-b", branch, cwd=self.seed)
+        (self.seed / "concurrent.txt").write_text("E\n", encoding="utf-8")
+        git("add", "concurrent.txt", cwd=self.seed)
+        git("commit", "-m", f"{task_id}: concurrent work", cwd=self.seed)
+        concurrent_head = git("rev-parse", "HEAD", cwd=self.seed)
+        git("push", "origin", branch, cwd=self.seed)
+
+        worker_root = self.root / "worker-absent-branch"
+        worker = GitWorkspace(
+            worker_root / "repository",
+            "develop",
+            worker_root / "worktrees",
+            str(self.remote),
+        )
+        agent_planner = Mock()
+        agents_factory = Mock()
+        runner_factory = Mock()
+        retention = Mock()
+        context = SimpleNamespace(
+            registry=None,
+            cancellation=None,
+            configuration={},
+            store=Mock(),
+            retention=retention,
+            reporter=Mock(),
+            agent_planner=agent_planner,
+            agents_factory=agents_factory,
+            runner_factory=runner_factory,
+            agent_failure_classifier=Mock(),
+            test_profile_factory=Mock(),
+            runtime_environment={},
+            execution_id="execution-23",
+            base_commit_sha=base,
+            start_commit_sha=base,
+            expected_remote_head_sha=None,
+            remote_head_observed=True,
+            publish_branch_before_work=False,
+        )
+        item = SimpleNamespace(
+            external_id=task_id,
+            source="linear",
+            connection_id="linear-example",
+        )
+        plan = SimpleNamespace(
+            test_command=(),
+            branch_name=branch,
+            followup_finding=None,
+            followup_id=None,
+        )
+
+        with (
+            patch.object(worker, "push") as push,
+            self.assertRaises(GitError) as failure,
+        ):
+            execute_task(item, plan, worker, context)
+
+        self.assertEqual(failure.exception.phase, "remote_branch_moved")
+        self.assertIn("REMOTE_BRANCH_MOVED", str(failure.exception))
+        self.assertEqual(
+            git(
+                "--git-dir",
+                str(self.remote),
+                "rev-parse",
+                f"refs/heads/{branch}",
+                cwd=self.root,
+            ),
+            concurrent_head,
+        )
+        self.assertFalse((worker_root / "worktrees" / task_id).exists())
+        push.assert_not_called()
+        agent_planner.assert_not_called()
+        agents_factory.assert_not_called()
+        runner_factory.assert_not_called()
+        retention.register.assert_not_called()
+
+    def test_prepare_reports_branch_moved_after_the_control_plane_snapshot(self):
+        branch = "agent/SER-22"
+        seed = self.backend.resolve_commit_sha("develop")
+        setup, _ = self.backend.prepare("SER-22", start_commit_sha=seed)
+        git("config", "user.email", "worker@example.test", cwd=setup)
+        git("config", "user.name", "Worker", cwd=setup)
+        (setup / "prior.txt").write_text("E\n", encoding="utf-8")
+        git("add", "prior.txt", cwd=setup)
+        git("commit", "-m", "SER-22: prior", cwd=setup)
+        expected_head = git("rev-parse", "HEAD", cwd=setup)
+        self.backend.push(setup, "SER-22", branch)
+
+        actor = self.root / "concurrent-prepare-actor"
+        git("clone", str(self.remote), str(actor), cwd=self.root)
+        git("checkout", branch, cwd=actor)
+        git("config", "user.email", "actor@example.test", cwd=actor)
+        git("config", "user.name", "Concurrent Actor", cwd=actor)
+        (actor / "actor.txt").write_text("G\n", encoding="utf-8")
+        git("add", "actor.txt", cwd=actor)
+        git("commit", "-m", "SER-22: concurrent change", cwd=actor)
+        concurrent_head = git("rev-parse", "HEAD", cwd=actor)
+        git("push", "origin", branch, cwd=actor)
+
+        worker = GitWorkspace(
+            self.root / "worker-moved-before-start" / "repository",
+            "develop",
+            self.root / "worker-moved-before-start" / "worktrees",
+            str(self.remote),
+        )
+        with self.assertRaises(GitError) as failure:
+            worker.prepare(
+                "SER-22",
+                branch_name=branch,
+                start_commit_sha=expected_head,
+                expected_remote_head_sha=expected_head,
+                remote_head_observed=True,
+            )
+
+        self.assertEqual(failure.exception.phase, "remote_branch_moved")
+        self.assertIn("REMOTE_BRANCH_MOVED", str(failure.exception))
+        self.assertFalse((self.root / "worker-moved-before-start" / "worktrees" / "SER-22").exists())
+        self.assertEqual(
+            git("--git-dir", str(self.remote), "rev-parse", f"refs/heads/{branch}", cwd=self.root),
+            concurrent_head,
+        )
 
     def test_prepares_worktree_from_custom_remote_ticket_branch(self):
         branch = "feature/ABC-42-monitor"
@@ -361,6 +650,8 @@ class GitWorkspaceTest(unittest.TestCase):
             "runtime\n", encoding="utf-8"
         )
         (workspace / "normal.txt").write_text("legitimate\n", encoding="utf-8")
+        git("config", "user.email", "test@example.com", cwd=workspace)
+        git("config", "user.name", "Test", cwd=workspace)
 
         sha = self.backend.commit(workspace, "RUNTIME-1", "Update source")
 

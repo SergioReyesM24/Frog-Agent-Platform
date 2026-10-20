@@ -18,8 +18,11 @@ from app.repositories.action_publication import (
     CorrectionPublisher,
     repository_coordinates,
 )
+from app.repositories.action_storage import RepositoryActionStore
 from app.repositories.catalog import RepositoryCatalog
 from app.repositories.namespace import scope_git_workspace
+from app.runtime.task_runtime import ObservationPaused
+from app.runtime.process_runner import RunCancelled
 from app.repositories.runtime import create_repository_runtime
 from app.runtime.environment import (
     repository_command_environment,
@@ -124,13 +127,19 @@ class RepositoryActions:
         *,
         agents_factory=None,
         publisher_factory=CorrectionPublisher,
+        action_store: RepositoryActionStore | None = None,
+        remote_runner=None,
     ):
         self.config_path = Path(config_path).resolve()
         self.configuration = load_configuration(self.config_path)
-        self.catalog = RepositoryCatalog(self.configuration)
+        self.remote_runner = remote_runner
+        self.catalog = RepositoryCatalog(
+            self.configuration,
+            environment=(remote_runner.environment if remote_runner is not None else None),
+        )
         self.store, self.registry = store, registry
+        self.action_store = action_store or RepositoryActionStore(store.database_url)
         self.root = self.config_path.parent / "data" / "repository-actions"
-        self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._queue = queue.Queue()
         self._stop = threading.Event()
@@ -138,23 +147,58 @@ class RepositoryActions:
         self.running = False
         self._publisher_factory = publisher_factory
         self._agents_factory = agents_factory or self._configured_agents
-        self._settings = self._read(
-            self.root / "settings.json", {"templates": {}, "repositories": {}}
-        )
-        self._jobs = {}
-        for path in self.root.glob("job-*.json"):
-            job = self._read(path)
-            self._jobs[job["id"]] = job
-            if job["status"] == "RUNNING":
+        self._migrate_legacy_files()
+        self._settings = self.action_store.templates()
+        for job in self.action_store.list_actions(limit=10000):
+            if (
+                job["status"] == "RUNNING"
+                and job.get("runtime_backend") in {"docker", "kubernetes"}
+                and self.remote_runner is not None
+            ):
+                self._register(job, phase="RUNNING")
+                self._queue.put(job["id"])
+            elif job["status"] == "RUNNING" and not job.get("runtime_backend"):
                 job.update(
                     status="INTERRUPTED",
                     error="Ejecución interrumpida por el reinicio del servidor",
                     finished_at=_now(),
                 )
                 self._save_job(job)
-            elif job["status"] == "QUEUED":
+            elif job["status"] == "QUEUED" and not job.get("runtime_backend"):
                 self._register(job)
                 self._queue.put(job["id"])
+            elif (
+                job.get("action") == "corrections"
+                and job.get("branch_pushed")
+                and not job.get("pr_url")
+                and job["status"] in {"RUNNING", "INTERRUPTED"}
+            ):
+                job.update(status="QUEUED", error=None, finished_at=None)
+                self._save_job(job)
+                self._register(job)
+                self._queue.put(job["id"])
+
+    def _migrate_legacy_files(self) -> None:
+        """Import the former JSON-owned action state once, without deleting it."""
+        legacy = self._read(
+            self.root / "settings.json", {"templates": {}, "repositories": {}}
+        )
+        stored_templates = self.action_store.templates()
+        for action, template in legacy.get("templates", {}).items():
+            if action not in stored_templates["templates"]:
+                self.action_store.save_template(action, template)
+        for repository, templates in legacy.get("repositories", {}).items():
+            for action, template in templates.items():
+                if action not in stored_templates["repositories"].get(repository, {}):
+                    self.action_store.save_template(action, template, repository)
+        jobs = []
+        for path in self.root.glob("job-*.json"):
+            job = self._read(path)
+            if isinstance(job, dict) and isinstance(job.get("id"), str):
+                jobs.append(job)
+        for job in sorted(jobs, key=lambda value: value.get("created_at", "")):
+            if self.action_store.get_action(job["id"]) is None:
+                self.action_store.create_action(job)
 
     def _agent_settings(self):
         return self.configuration.get("agents") or {
@@ -173,16 +217,8 @@ class RepositoryActions:
             json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
         )
 
-    @staticmethod
-    def _write(path, data):
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        temporary.replace(path)
-
     def _save_job(self, job):
-        self._write(self.root / f"job-{job['id']}.json", job)
+        self.action_store.save_action(job)
 
     def _template(self, action, repository=None):
         if action not in DEFAULT_TEMPLATES:
@@ -202,11 +238,20 @@ class RepositoryActions:
 
     def validate_configuration_change(self, configuration, *, environment=None):
         """Build the next catalog and reject changes that would disrupt active jobs."""
-        catalog = RepositoryCatalog(configuration, environment=environment)
+        catalog = RepositoryCatalog(
+            configuration,
+            environment=(
+                environment
+                if environment is not None
+                else self.remote_runner.environment
+                if self.remote_runner is not None
+                else None
+            ),
+        )
         with self._lock:
             current = self.configuration.get("repositories", {})
             updated = configuration.get("repositories", {})
-            for job in self._jobs.values():
+            for job in self.action_store.list_actions(limit=10000):
                 name = job.get("repository")
                 if job.get("status") in ACTIVE_STATUSES and (
                     not isinstance(updated, dict)
@@ -228,6 +273,11 @@ class RepositoryActions:
         with self._lock:
             self.configuration = configuration
             self.catalog = catalog
+            if self.remote_runner is not None:
+                self.remote_runner.reload_configuration(
+                    configuration,
+                    environment=(environment if environment is not None else self.remote_runner.environment),
+                )
 
     def describe(self):
         with self._lock:
@@ -290,7 +340,9 @@ class RepositoryActions:
         }
         if run.get("source") == "repository_action":
             with self._lock:
-                job = self._jobs.get(run.get("external_id", run.get("issue_key")))
+                job = self.action_store.get_action(
+                    run.get("external_id", run.get("issue_key"))
+                )
                 if job:
                     projection["display_name"] = job["title"]
         return projection
@@ -305,16 +357,8 @@ class RepositoryActions:
                 roles = self._agent_settings()
                 if template["agent"] not in roles:
                     raise ValueError("El agente no está configurado")
-            target = (
-                self._settings["templates"]
-                if repository is None
-                else self._settings["repositories"].setdefault(repository, {})
-            )
-            if template is None:
-                target.pop(action, None)
-            else:
-                target[action] = template
-            self._write(self.root / "settings.json", self._settings)
+            self.action_store.save_template(action, template, repository)
+            self._settings = self.action_store.templates()
             return self._template(action, repository)
 
     def jobs(self, repository=None):
@@ -327,29 +371,23 @@ class RepositoryActions:
                     for key, value in job.items()
                     if key not in {"prompt", "report"}
                 }
-                for job in sorted(
-                    self._jobs.values(), key=lambda job: job["created_at"], reverse=True
-                )
-                if repository is None or job["repository"] == repository
-            ][:100]
+                for job in self.action_store.list_actions(repository, limit=100)
+            ]
 
     def job(self, job_id):
         with self._lock:
-            if job_id not in self._jobs:
+            job = self.action_store.get_action(job_id)
+            if job is None:
                 raise KeyError("Informe no encontrado")
-            return json.loads(json.dumps(self._jobs[job_id]))
+            return json.loads(json.dumps(job))
 
     def enqueue_analysis(self, repository, action):
         if action == "corrections":
             raise ValueError("Las correcciones requieren un informe previo")
         with self._lock:
-            for job in self._jobs.values():
-                if (
-                    job["repository"] == repository
-                    and job["action"] == action
-                    and job["status"] in ACTIVE_STATUSES
-                ):
-                    return self.job(job["id"])
+            active = self.action_store.active_action(repository, action)
+            if active is not None:
+                return active
             template = self._template(action, repository)
             return self._enqueue(repository, action, template)
 
@@ -363,7 +401,7 @@ class RepositoryActions:
             ):
                 raise ValueError("Se necesita un análisis completado con informe")
             self._publisher_factory(self.configuration, report["repository"])
-            for job in reversed(list(self._jobs.values())):
+            for job in self.action_store.children(report_id):
                 if job.get("parent_job_id") == report_id:
                     if job["status"] in ACTIVE_STATUSES or job.get("pr_url"):
                         return self.job(job["id"])
@@ -398,8 +436,7 @@ class RepositoryActions:
             "parent_job_id": parent["id"] if parent else None,
             **template,
         }
-        self._jobs[job["id"]] = job
-        self._save_job(job)
+        self.action_store.create_action(job)
         self._register(job)
         self._queue.put(job["id"])
         return self.job(job["id"])
@@ -407,12 +444,12 @@ class RepositoryActions:
     def _identity(self, job):
         return RunIdentity("repository_action", job["repository"], job["id"])
 
-    def _register(self, job):
+    def _register(self, job, *, phase="QUEUED"):
         identity = self._identity(job)
         self.registry.start(identity)
         self.registry.update(
             identity,
-            "QUEUED",
+            phase,
             repository=job["repository"],
             base_branch=job["base_branch"],
             current_agent=job["agent"],
@@ -432,18 +469,38 @@ class RepositoryActions:
                 except queue.Empty:
                     await asyncio.sleep(0.2)
                     continue
-                await asyncio.to_thread(self.execute, job_id)
+                try:
+                    await asyncio.to_thread(self.execute, job_id)
+                except ObservationPaused:
+                    if not self._stop.is_set():
+                        await asyncio.sleep(1)
+                        self._queue.put(job_id)
         finally:
             self.running = False
 
     def execute(self, job_id):
         """Execute one queued job; also usable by deterministic integration tests."""
         with self._lock:
-            job = self._jobs[job_id]
-            if job["status"] != "QUEUED":
+            job = self.action_store.get_action(job_id)
+            if job is None:
+                raise KeyError("Informe no encontrado")
+            recovering_remote = (
+                job["status"] == "RUNNING"
+                and job.get("runtime_backend") in {"docker", "kubernetes"}
+                and self.remote_runner is not None
+            )
+            if job["status"] != "QUEUED" and not recovering_remote:
                 return
-            job.update(status="RUNNING", started_at=_now())
+            job.update(status="RUNNING", started_at=job.get("started_at") or _now())
+            if self.remote_runner is not None:
+                job["attempt"] = max(1, int(job.get("attempt", 1)))
+                if not job.get("runtime_execution_id"):
+                    job["runtime_backend"] = self.remote_runner.runtime_backend
+                    job["runtime_execution_id"] = self.remote_runner.execution_id(job["id"], job["attempt"])
             self._save_job(job)
+        if self.remote_runner is not None:
+            self._execute_remote(job)
+            return
         identity = self._identity(job)
         cancel = self.registry.cancellation_event(identity)
         self._active_cancel = cancel
@@ -463,7 +520,7 @@ class RepositoryActions:
             else:
                 self.registry.update(identity, "PREPARING_WORKTREE")
                 base_sha = job["base_sha"] or git.resolve_commit_sha(job["base_branch"])
-                workspace, branch = git.prepare(job["id"], base_commit_sha=base_sha)
+                workspace, branch = git.prepare(job["id"], start_commit_sha=base_sha)
                 with self._lock:
                     job.update(
                         base_sha=base_sha, branch=branch, workspace=str(workspace)
@@ -488,6 +545,84 @@ class RepositoryActions:
             job.update(status=status, error=error, finished_at=_now())
             self._save_job(job)
         self.registry.finish(identity, status, error=error)
+
+    def _execute_remote(self, job):
+        identity = self._identity(job)
+        cancel = self.registry.cancellation_event(identity)
+        self._active_cancel = cancel
+        try:
+            if cancel.is_set():
+                raise ProcessCancelled()
+            if job.get("branch_pushed"):
+                self._publish_remote(job, cancel)
+            else:
+                parent = self.job(job["parent_job_id"]) if job.get("parent_job_id") else None
+                repository = self.catalog.repository(job["repository"])
+
+                def on_change(change):
+                    phase = change.get("phase") if isinstance(change, dict) else None
+                    if isinstance(phase, str) and phase:
+                        self.registry.update(identity, phase)
+
+                result = self.remote_runner.run(
+                    job, parent, repository, cancel_event=cancel, on_change=on_change
+                )
+                if result.status != "SUCCESS":
+                    raise ValueError(result.error or "Repository action worker failed")
+                with self._lock:
+                    job.update(
+                        attempt=result.attempt,
+                        runtime_execution_id=result.execution_id,
+                        base_sha=result.base_sha,
+                        report=result.report,
+                        branch=result.branch,
+                        commit_sha=result.commit_sha,
+                        branch_pushed=result.branch_pushed,
+                        publication_status=("PENDING" if result.branch_pushed else "NOT_REQUIRED"),
+                    )
+                    self._save_job(job)
+                if result.branch_pushed:
+                    self._publish_remote(job, cancel)
+            status, error = "SUCCESS", None
+        except (ProcessCancelled, RunCancelled):
+            status, error = "CANCELLED", "Ejecución cancelada"
+        except ObservationPaused:
+            # The runtime result is still recoverable from the container/Job.
+            with self._lock:
+                job["status"] = "RUNNING"
+                self._save_job(job)
+            raise
+        except Exception as exc:
+            status, error = "FAILED", redact_output(str(exc))[:4000]
+            if job.get("branch_pushed") and not job.get("pr_url"):
+                job["publication_status"] = "FAILED"
+        finally:
+            self._active_cancel = None
+        with self._lock:
+            job.update(status=status, error=error, finished_at=_now())
+            self._save_job(job)
+        self.registry.finish(identity, status, error=error)
+
+    def _publish_remote(self, job, cancel):
+        if cancel.is_set():
+            raise ProcessCancelled()
+        if not job.get("branch_pushed") or not job.get("branch") or not job.get("commit_sha"):
+            raise ValueError("La corrección no tiene una rama remota confirmada")
+        self.registry.update(self._identity(job), "PUBLISHING_PR")
+        with self._lock:
+            job["publication_status"] = "PUBLISHING"
+            self._save_job(job)
+        publisher = self._publisher_factory(self.configuration, job["repository"])
+        url = publisher.publish(
+            job["branch"],
+            job["base_branch"],
+            f"[Frog] Correcciones: {job['repository']}",
+            f"Correcciones del informe {job.get('parent_job_id')}.\n\n{job.get('report') or ''}"[:20000],
+        )
+        with self._lock:
+            job.update(pr_url=url, publication_status="PUBLISHED")
+            self._save_job(job)
+        return url
 
     def _publish(self, job, git, workspace, cancel):
         if cancel.is_set():

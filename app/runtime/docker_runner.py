@@ -100,7 +100,7 @@ class DockerAgentRunner:
         except ProcessCancelled as error:
             raise ObservationPaused("Server stopped observing Docker") from error
 
-    def launch(self, execution: AgentExecutionSpec, local: LocalRunnerContext) -> RuntimeHandle:
+    def launch(self, execution: AgentExecutionSpec, local: LocalRunnerContext | DockerRunnerContext) -> RuntimeHandle:
         credential_names = self.validate(execution, local)
         if self._input_store is None:
             raise ValueError("Docker runtime requires a persisted input store")

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.codex_cli import CodexCliSettings
+from app.agents.policy import CONVERSATION_AGENT_ROLE
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
     DockerAgentRunnerRequest,
@@ -81,7 +82,7 @@ class RemoteTaskInput:
         self._database_environment: list[str] = []
 
     def validate(
-        self, execution: AgentExecutionSpec, local: LocalRunnerContext
+        self, execution: AgentExecutionSpec, local: LocalRunnerContext | DockerRunnerContext
     ) -> list[str]:
         if execution.repository_url is None:
             raise ValueError(
@@ -140,7 +141,7 @@ class RemoteTaskInput:
         )
         return credentials
 
-    def prepare(self, execution: AgentExecutionSpec, local: LocalRunnerContext) -> DockerAgentRunnerRequest:
+    def prepare(self, execution: AgentExecutionSpec, local: LocalRunnerContext | DockerRunnerContext) -> DockerAgentRunnerRequest:
         configuration = _worker_configuration(self._configuration, execution.repository, self._database_configuration)
         if isinstance(configuration.get("agents"), dict):
             configuration["agents"] = {
@@ -177,6 +178,7 @@ def _worker_configuration(
         "repository_profile",
         "python_version",
         "evidence",
+        "agent_sessions",
     )
     result = {
         name: _json_value(source[name]) for name in allowed if name in source
@@ -201,6 +203,9 @@ def _worker_configuration(
         for settings in agents.values():
             if isinstance(settings, dict):
                 settings["session_persistence"] = "transient"
+        implementer = agents.get(CONVERSATION_AGENT_ROLE)
+        if isinstance(implementer, dict) and implementer.get("backend") == "codex_cli":
+            implementer["session_persistence"] = "resumable"
     result["repository_runtime"] = {"mode": "local"}
     result["workspace_root"] = "/workspace/worktrees"
     result.update(database_configuration)
@@ -209,7 +214,7 @@ def _worker_configuration(
 
 def _required_credentials(
     execution: AgentExecutionSpec,
-    local: LocalRunnerContext,
+    local: LocalRunnerContext | DockerRunnerContext,
     configuration: Mapping[str, Any],
     environment: Mapping[str, str],
     *,

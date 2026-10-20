@@ -13,6 +13,15 @@ from kubernetes.client.exceptions import ApiException
 from app.domain import RunIdentity
 from app.reviews.kubernetes import KubernetesReviewRunner
 from app.reviews.remote import ReviewResultChannel
+from app.repositories.action_runtime import (
+    DockerRepositoryActionContext,
+    DockerRepositoryActionRequest,
+    RepositoryActionExecutionSpec,
+)
+from app.repositories.kubernetes_actions import (
+    KubernetesRepositoryActionRuntime,
+    KubernetesRepositoryActionSettings,
+)
 from app.runtime.agent_runner import resume_persisted_execution
 from app.runtime.events import EVENT_MARKER, RunnerEvent
 from app.runtime.kubernetes_jobs import LABEL, KubernetesJobs, KubernetesJobSettings
@@ -104,6 +113,55 @@ def test_launch_adopts_after_create_response_loss_and_has_portable_identity(jobs
     assert set(handle.metadata) == {"namespace", "event_token", "created_at", "timeout_seconds"}
     assert jobs.find("review", "test-execution", 1) is None
     assert jobs.find("task", "test-execution", 2) is None
+
+
+def test_repository_action_job_uses_its_own_worker_contract_and_secret_allowlist(jobs):
+    from app.runtime.kubernetes_jobs import SecretKeyReference
+
+    settings = KubernetesRepositoryActionSettings(
+        image="runner:test",
+        control_plane_url="http://control.test",
+        timeout_seconds=30,
+        kubernetes=KubernetesJobSettings(
+            secrets={
+                "OPENAI_API_KEY": SecretKeyReference(name="agent", key="api-key"),
+                "GIT_READ_TOKEN": SecretKeyReference(name="git", key="read-token"),
+            }
+        ),
+    )
+    jobs.settings = settings.kubernetes
+    runtime = KubernetesRepositoryActionRuntime(settings, jobs=jobs)
+    spec = RepositoryActionExecutionSpec(
+        execution_id="repository-action-test",
+        action_id="action-test",
+        attempt=1,
+        repository="service",
+        repository_url="https://example.test/service.git",
+        action="code-review",
+        prompt="Inspect the repository",
+        agent="reviewer",
+        timeout_minutes=5,
+        base_branch="main",
+        test_command=["python", "-m", "pytest"],
+        agent_provider="codex_cli",
+    )
+    request = DockerRepositoryActionRequest(
+        execution=spec,
+        docker=DockerRepositoryActionContext(
+            control_plane_url="http://control.test",
+            configuration={},
+            credential_environment=["OPENAI_API_KEY", "GIT_READ_TOKEN"],
+        ),
+    )
+    handle = runtime.launch(request, lambda: "bootstrap-token")
+    assert runtime.find(spec).runtime_id == handle.runtime_id
+    container = jobs.batch.body["spec"]["template"]["spec"]["containers"][0]
+    assert container["command"] == ["python", "-m", "app.repository_action_runner"]
+    environment = {value["name"]: value for value in container["env"]}
+    assert environment["OPENAI_API_KEY"]["valueFrom"]["secretKeyRef"]["key"] == "api-key"
+    assert environment["GIT_READ_TOKEN"]["valueFrom"]["secretKeyRef"]["key"] == "read-token"
+    assert "DATABASE_URL" not in environment
+    assert jobs.find("review", spec.execution_id, spec.attempt) is None
 
 
 def test_job_has_minimal_bootstrap_and_restricted_security(jobs):

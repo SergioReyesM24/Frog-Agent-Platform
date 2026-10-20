@@ -22,6 +22,11 @@ def recovered_tracker_services(configuration, execution, store):
     from app.integrations.forges.publication import publish_configured_pull_request
 
     publish = lambda execution_id: publish_configured_pull_request(configuration, store, execution_id)
+    if execution.continuation is not None:
+        # Conversation turns update Git/PR and their own durable UI, without
+        # replaying the ticket's initial claim, labels or completion comments.
+        yield RecoveredTaskServices(None, lambda _status: None, publish)
+        return
     item = execution.work_item
     identity = RunIdentity(item.source, item.connection_id, item.external_id)
     if item.source == "linear":

@@ -4,6 +4,10 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+# Task conversations continue the implementer's session; other workflow roles
+# keep their existing invocation/session policies.
+CONVERSATION_AGENT_ROLE = "implementer"
+
 
 class AgentAccess(str, Enum):
     READ_ONLY = "read_only"

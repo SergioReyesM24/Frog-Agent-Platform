@@ -63,6 +63,8 @@ class AgentRequest:
     policy: AgentPolicy
     on_output: Callable[[str, str], None] | None = None
     cancel_event: Event | None = None
+    resume_session_id: str | None = None
+    on_activity: Callable[[dict[str, Any]], None] | None = None
 
 
 @dataclass

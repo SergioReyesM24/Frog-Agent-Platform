@@ -99,6 +99,10 @@ class TaskExecutionContext:
     cancellation: Any | None = None
     execution_id: str | None = None
     base_commit_sha: str | None = None
+    start_commit_sha: str | None = None
+    expected_remote_head_sha: str | None = None
+    remote_head_observed: bool = False
+    publish_branch_before_work: bool = True
     protected_regression_tests: tuple[Mapping[str, str], ...] | None = None
     runtime_factory: Callable[..., Any] = create_repository_runtime
     runner_factory: Callable[..., ProcessRunner] = ProcessRunner
@@ -196,8 +200,14 @@ def execute_task(
         cancellation.check()
     _advance(registry, identity, "FETCHING_REPOSITORY")
     prepare_options = {"branch_name": branch_name}
-    if context.base_commit_sha is not None:
-        prepare_options["base_commit_sha"] = context.base_commit_sha
+    if context.start_commit_sha is not None:
+        prepare_options["start_commit_sha"] = context.start_commit_sha
+    if context.expected_remote_head_sha is not None:
+        prepare_options["expected_remote_head_sha"] = context.expected_remote_head_sha
+    if context.remote_head_observed:
+        prepare_options["remote_head_observed"] = True
+    if not context.publish_branch_before_work:
+        prepare_options["publish_branch_before_work"] = False
     workspace, branch = git.prepare(
         key,
         progress if registry is not None else None,
@@ -212,6 +222,9 @@ def execute_task(
         "PREPARING_WORKTREE",
         branch=branch,
         workspace=str(workspace),
+        base_commit_sha=context.base_commit_sha,
+        start_commit_sha=context.start_commit_sha,
+        expected_remote_head_sha=context.expected_remote_head_sha,
     )
     retention.register(git, key, branch)
     if cancellation is not None:
@@ -1248,17 +1261,39 @@ def execute_task(
             raise
     _advance(registry, identity, "PUSHING", push_status="RUNNING")
     try:
-        push_output = git.push(workspace, key, branch)
+        if context.remote_head_observed:
+            push_output = git.push_from_expected_remote_head(
+                workspace,
+                key,
+                branch,
+                context.expected_remote_head_sha,
+            )
+        else:
+            push_output = git.push(workspace, key, branch)
     except (GitError, OSError) as error:
+        failure_code = (
+            "REMOTE_BRANCH_MOVED"
+            if isinstance(error, GitError)
+            and error.phase == "remote_branch_moved"
+            else "PUSH_FAILED"
+        )
         run_store.record_event(
             work_item_id,
             "push_failed",
             {
                 "run_id": result.run_id,
+                "code": failure_code,
+                "branch": branch,
+                "commit_sha": sha,
                 "detail": redact_output(str(error), git.url)[:4000],
             },
         )
-        lifecycle_failed("PUSH_FAILED")
+        lifecycle_failed(failure_code)
+        if failure_code == "REMOTE_BRANCH_MOVED":
+            raise GitError(
+                "remote_branch_moved",
+                f"{redact_output(str(error), git.url)}; commit {sha} was not published",
+            ) from error
         raise GitError("push", f"Push failed; commit retained: {sha}") from error
     run_store.record_event(work_item_id, "push_completed", {"run_id": result.run_id})
     if registry is not None:

@@ -311,6 +311,7 @@ function RunDetail({ run, activity, repository, onRefresh }: { run: Run; activit
   return <>
     <a className="back" href={`/runs${backQuery.size ? `?${backQuery}` : ""}`}>← Volver a ejecuciones</a>
     <div className="detail-head"><h2>{id || "Detalle"}</h2><Badge status={overallStatus(run)} />
+      {run.agent_session_id && run.runtime_backend !== "local" && <a className="pr-link" href={`/runs?session_id=${encodeURIComponent(run.agent_session_id)}`}>Continue conversation ↗</a>}
       {externalUrl && <a className="pr-link" href={externalUrl} target="_blank" rel="noopener noreferrer">{run.external_link_label || "Ver tarea"}</a>}
       {activeAgent && <button className="cancel-button" type="button" disabled={run.cancellation_requested} onClick={async () => {
         try { await jsonRequest(`/api/executions/${encodeURIComponent(runId)}/cancel`, { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest" } }); setMessage("Cancelación solicitada."); onRefresh(); }

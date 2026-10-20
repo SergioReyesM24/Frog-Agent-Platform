@@ -420,7 +420,7 @@ class SetupApiTest(unittest.TestCase):
             "/api/setup/repositories",
             json={
                 "name": "frontend",
-                "local_path": ".\\service",
+                "local_path": "./service",
                 "url": "https://git.example.test/frontend.git",
                 "base_branch": "main",
                 "verified": True,

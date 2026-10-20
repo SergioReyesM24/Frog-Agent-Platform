@@ -67,6 +67,7 @@ class AgentExecutionContext:
     test_command: tuple[str, ...]
     managed_test_runtime: bool
     test_writer_context: Callable[[Path], TestWriterContext] | None = None
+    on_activity: Callable[[dict], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,7 @@ def generic_agent_plan(
         policy=AgentPolicy(),
         on_output=context.on_output,
         cancel_event=context.cancel_event,
+        on_activity=context.on_activity,
     )
     return PreparedAgentStep(request)
 
@@ -209,6 +211,8 @@ class WorkflowEngine:
                 if self._repository_test_profile is not None
                 else None
             ),
+            on_activity=lambda activity: self._emit(work_item_id, "agent_activity", run_id=run_id,
+                step_id=step.id, activity=activity),
         )
         prepared = self._agent_planner(item, step, context)
         started_at = _now()

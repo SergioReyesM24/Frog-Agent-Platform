@@ -16,7 +16,21 @@ RunnerEventType = Literal[
     "execution_history_chunk", "execution_history_end", "runner_error", "task_report",
     "review_result",
     "review_progress",
+    "repository_action_result",
+    "repository_action_progress",
 ]
+
+
+class AgentActivity(BaseModel):
+    """Application activity, independent of provider transcripts and stdout lines."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    type: Literal["command", "tool", "changes", "search"]
+    summary: str = Field(max_length=4000)
+    status: str = Field(max_length=64)
+    exit_code: int | None = None
+    output: str = Field(default="", max_length=4000)
 
 
 class RunnerEvent(BaseModel):

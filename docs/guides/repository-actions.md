@@ -10,11 +10,11 @@ Los informes distinguen entre hallazgos verificados y casos que requieren datos 
 
 En **Prompts y agentes** se pueden editar la plantilla común, el agente configurado y el tiempo máximo. La opción **Este repositorio** guarda una personalización; **Usar plantilla común** vuelve a heredarla. La plantilla **Correcciones desde un informe** configura el agente que aplica los hallazgos. Los trabajos encolados conservan el prompt que tenían al lanzarlos.
 
-Los informes y ajustes se conservan junto a la configuración, en `data/repository-actions/`. Los workflows y sus logs usan la base de datos existente. Los trabajos en espera se recuperan al reiniciar; los que estaban ejecutándose se marcan interrumpidos. La cola ejecuta una acción manual cada vez. Los pollers mantienen su funcionamiento independiente.
+Los informes, ajustes y plantillas se guardan en la base de datos compartida: SQLite en ejecución local y PostgreSQL en Kubernetes. La antigua carpeta `data/repository-actions/` se importa una vez si existe, y deja de ser la fuente de verdad. El historial, los eventos ordenados y el ciclo de vida de los runtimes se guardan en `RunStore`.
 
 ## Generar una PR
 
-Abre un informe completado y pulsa **Generar PR con correcciones**. Esta es una ejecución nueva: parte de la revisión analizada, aplica las correcciones, prepara el entorno de pruebas y ejecuta el perfil de validación configurado para ese repositorio. Solo tras superar las pruebas se hace commit, push y publicación. Si no hay cambios o las pruebas fallan, no se publica una PR.
+Abre un informe completado y pulsa **Generar PR con correcciones**. Esta es una ejecución nueva: parte del SHA analizado, aplica las correcciones, prepara el entorno de pruebas y ejecuta el perfil de validación configurado para ese repositorio. Solo tras superar las pruebas se hace commit y push. El control plane publica después la PR. Si no hay cambios o las pruebas fallan, no se publica una PR.
 
 Las ramas generadas usan el prefijo `codex/`. El publicador crea PRs en borrador en GitHub y PRs abiertas para revisión en Bitbucket Data Center. No realiza merges. Los reintentos de publicación buscan la PR existente por rama y evitan repetir el trabajo del agente si la rama ya se publicó.
 
@@ -32,9 +32,15 @@ GitHub público se reconoce por el remoto. Para GitHub Enterprise o un servidor 
 
 Para Bitbucket Data Center se usa `provider: "bitbucket"`, `api_url` con su URL base, `owner` con la clave del proyecto y `repository` con el slug. Si la URL base coincide con la conexión Bitbucket configurada, el remoto permite resolver el proyecto y el slug automáticamente.
 
-Se reutilizan las credenciales del proveedor o las credenciales Git explícitas del repositorio; `token_env` permite elegir un token distinto para GitHub. Los secretos siguen en variables de entorno o en el `.env` cargado por la plataforma. Deben tener permisos para publicar la rama y crear la PR. Si el destino o las credenciales no están configurados, la vista explica el motivo y mantiene disponible el análisis.
+Las credenciales API de publicación permanecen en el control plane. En GitHub se seleccionan con `pull_request.token_env` o `github.token_env`; Bitbucket usa `BITBUCKET_USERNAME`/`BITBUCKET_EMAIL` y `BITBUCKET_API_TOKEN`/`BITBUCKET_TOKEN`. La contraseña Git de clone o push no se usa como token de API. Se puede configurar la misma referencia de secreto en ambos sitios cuando el proveedor solo ofrece un token, pero son permisos y usos independientes.
 
-La ejecución manual usa el backend CLI de procesos configurado, como las revisiones de PR. El perfil de pruebas respeta la configuración local o Docker del repositorio. La configuración `agent_runner` de workflows completos para tickets no se utiliza en estas acciones.
+Las acciones usan `agent_runner.backend`: `local` ejecuta en el servidor, mientras `docker` y `kubernetes` crean un worker remoto. El contrato `RepositoryActionExecutionSpec` es común a ambos runtimes. Los análisis usan acceso de solo lectura y se rechazan si cambia el snapshot Git. Las correcciones fijan el SHA del informe, ejecutan pruebas y suben la rama desde el worker; la llamada de forge ocurre en el control plane y busca una PR abierta existente antes de crearla.
+
+En runtimes remotos, `repositories.<nombre>.credentials` define las credenciales Git de lectura. `push_credentials` puede definir otro par para las correcciones; si se omite, se reutiliza el par de lectura. Los análisis reciben credenciales de lectura y del agente elegido. Solo las correcciones reciben credenciales de escritura y variables explícitas de runtime/instalación para preparar y probar cambios. Ningún worker recibe tokens de Linear/Jira, credenciales API de GitHub/Bitbucket, `DATABASE_URL` ni credenciales Kubernetes.
+
+Para Kubernetes, cada nombre de entorno del agente, `credentials`, `push_credentials`, runtime o registro de paquetes que necesite el worker debe tener una referencia en `agent_runner.kubernetes.secrets`. Los informes y plantillas quedan en PostgreSQL, así que no dependen del `emptyDir` del Pod del control plane.
+
+Los Jobs se nombran de forma determinista por ejecución e intento. Tras un reinicio, el control plane adopta el Job y reproduce sus eventos antes de guardarlos como resultado y limpiarlo. Si el worker ya subió una rama pero el control plane cayó antes de guardarla, un worker nuevo reconoce esa rama determinista y la adopta; la publicación de la PR vuelve a consultar la forge y no duplica la PR.
 
 Contratos de publicación: [GitHub Pull Requests](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request) y [Bitbucket Data Center Pull Requests](https://developer.atlassian.com/server/bitbucket/rest/v814/api-group-pull-requests/).
 

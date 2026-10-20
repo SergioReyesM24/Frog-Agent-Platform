@@ -15,6 +15,8 @@ function currentSection(): Section {
   return "runs";
 }
 
+import { ConversationPage } from "./ConversationPage";
+
 function PlatformApp() {
   const section = currentSection();
   const setupAvailable = document.getElementById("root")?.getAttribute("data-setup-available") !== "false";
@@ -41,7 +43,8 @@ function PlatformApp() {
 
   const page = section === "setup" ? <Setup />
     : section === "repositories" ? <RepositoriesPage />
-      : <RunsPage />;
+      : new URLSearchParams(window.location.search).get("session_id")
+        ? <ConversationPage sessionId={new URLSearchParams(window.location.search).get("session_id")!} /> : <RunsPage />;
 
   return <>
     <PointerGlow />

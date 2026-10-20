@@ -74,7 +74,10 @@ class BitbucketReviewProcessor:
         reviewer = settings.get("reviewer", {"backend": "codex_cli"})
         if not isinstance(reviewer, dict):
             raise TypeError("agents.reviewer must be an object")
-        self.agents = configured_agents({"reviewer": reviewer}, available_backends)
+        self.agents = (
+            {} if self.review_execution.is_remote
+            else configured_agents({"reviewer": reviewer}, available_backends)
+        )
 
     async def __call__(
         self,

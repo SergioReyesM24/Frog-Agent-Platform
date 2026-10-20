@@ -246,6 +246,9 @@ class DockerRunnerIntegrationTest(unittest.TestCase):
             git,
             configuration,
             base_commit_sha=base_sha,
+            start_commit_sha=base_sha,
+            expected_remote_head_sha=None,
+            remote_head_observed=True,
             execution_id=str(uuid4()),
             attempt=store.next_task_execution_attempt(
                 RunIdentity(item.source, item.connection_id, item.external_id)

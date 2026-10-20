@@ -1,5 +1,7 @@
 # Docker para AgentRunner
 
+Para continuar una tarea Codex después de eliminar su contenedor, usa [conversaciones de agentes](agent-conversations.md). Cada mensaje crea una ejecución y un contenedor nuevos; el historial del proveedor se restaura desde un checkpoint de RunStore y el código desde Git. El rechazo de workspaces retenidos descrito en esta guía corresponde al mecanismo legacy local.
+
 El backend Docker de `AgentRunner` ejecuta un workflow Jira o Linear completo en un contenedor Linux efímero. También puedes ejecutar la review de PR en Docker con `review_runner.backend: "docker"`; ese recorrido usa `ReviewExecutionSpec`, clona los SHA base/head, ejecuta el reviewer en modo read-only y devuelve una `ReviewSubmission`. GitHub o Bitbucket vuelven a validar la PR y publican desde el control plane.
 
 ## Requisitos
@@ -79,6 +81,8 @@ El runner mantiene un SQLite temporal en `/tmp`, dentro del tmpfs del contenedor
 El historial se envía en fragmentos para mantener acotado cada frame stdout. Los fragmentos también se guardan en la DB; el frame final los valida e importa en una transacción. El receptor avanza su cursor después de procesar el evento y conserva en orden los pendientes si falla la persistencia. Reintenta al recibir más salida y hasta tres veces al cerrar el canal. Mientras el workflow corre, el proceso servidor recibe también los eventos de estado existentes. Si el runtime termina sin entregar el historial final, la finalización atómica cierra los workflows y pasos recibidos que sigan en `RUNNING`.
 
 La ejecución conserva `validation_status` y `publication_status` independientes de su estado global, además de la rama y commit resultantes. La API y el dashboard exponen los estados, el backend, runtime ID y SHA base disponibles. Así, una ejecución puede estar `FAILED`, con validación `FAILED` y publicación `PUSHED`.
+
+Cada container nuevo clona el repositorio; no reutiliza el filesystem del intento anterior. El control plane resuelve antes del lanzamiento la rama de trabajo y su HEAD remoto, y persiste el `start_commit_sha` exacto en `AgentExecutionSpec`. Una rama remota existente continúa desde su HEAD; si aún no existe, la ejecución parte de `base_commit_sha`. El worker comprueba ese SHA al reconstruir el checkout y antes de publicar. Si la rama cambió mientras trabajaba, la ejecución falla con `REMOTE_BRANCH_MOVED`; no hace pull, merge, rebase ni force push. Las ejecuciones locales siguen usando sus workspaces retenidos. Kubernetes aplica la misma semántica con Jobs y `emptyDir`; consulta [su guía](kubernetes.md).
 
 El worker Docker emite solicitudes semánticas de reporting (`completed`, `failed`, investigación y etapas de bugs). El control plane las persiste, valida y ejecuta con su propio `TaskReporter` y la identidad original del ticket. Guarda la confirmación de publicación para deduplicar reenvíos confirmados. El modo local conserva su reporting directo y sus capacidades de retención de workspaces.
 

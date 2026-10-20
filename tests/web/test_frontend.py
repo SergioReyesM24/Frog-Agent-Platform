@@ -182,6 +182,7 @@ class FrontendTest(unittest.TestCase):
                 {
                     "id": "inspect",
                     "type": "agent",
+                    "role": None,
                     "status": "SUCCESS",
                     "started_at": "2026-09-25T09:00:01+00:00",
                     "finished_at": "2026-09-25T09:00:03+00:00",

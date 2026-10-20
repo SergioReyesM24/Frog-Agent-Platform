@@ -156,6 +156,14 @@ class KubernetesJobs:
 
     def create(self, kind, execution_id, attempt, *, image, timeout_seconds,
                 control_plane_url, event_token, issue_bootstrap_token, environment_names):
+        worker_modules = {
+            "task": "app.runner",
+            "review": "app.review_runner",
+            "repository-action": "app.repository_action_runner",
+        }
+        worker_module = worker_modules.get(kind)
+        if worker_module is None:
+            raise ValueError("Unsupported Kubernetes runner workload")
         existing = self.find(kind, execution_id, attempt)
         if existing:
             return existing
@@ -189,7 +197,7 @@ class KubernetesJobs:
                              "volumes": [{"name": key, "emptyDir": {}} for key in directories],
                              "containers": [{"name": "worker", "image": image,
                                  "imagePullPolicy": self.settings.image_pull_policy,
-                                 "command": ["python", "-m", "app.runner" if kind == "task" else "app.review_runner"],
+                                 "command": ["python", "-m", worker_module],
                                  "args": [f"--execution-id={execution_id}", f"--control-plane-url={control_plane_url}",
                                           f"--event-token={event_token}", "--cancel-file=/tmp/frog-runtime-cancel"], "env": env,
                                  "securityContext": {"allowPrivilegeEscalation": False,

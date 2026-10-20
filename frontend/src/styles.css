@@ -1,6 +1,20 @@
 /* Wizard styles. Platform chrome and design tokens live in app/web/ui. */
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .5; }
+.conversation-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: 24px; }
+.conversation-messages { list-style: none; padding: 0; display: grid; gap: 20px; }
+.conversation-message { padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.conversation-message.user { margin-left: 32px; border-color: var(--accent-line); }
+.conversation-message.assistant { margin-right: 16px; }
+.conversation-message > div { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin: 12px 0; }
+.conversation-message > a { font-size: 11px; }
+.conversation-chat form { display: grid; gap: 12px; margin-top: 24px; }
+.conversation-chat textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+.conversation-console section { padding: 16px 0; border-bottom: 1px solid var(--line); }
+.conversation-console pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 350px; overflow: auto; font-size: 11px; }
+.conversation-console li { margin: 8px 0; }
+.conversation-tool-activity code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 5px; font-size: 11px; }
+@media (max-width: 900px) { .conversation-layout { grid-template-columns: 1fr; } }
 .setup-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 20px; padding: 8px 0 32px; border-bottom: 1px solid var(--line); }
 .setup-heading h1 { margin: 12px 0; }
 .setup-heading p:not(.eyebrow) { margin: 0; color: var(--muted); font-size: 13px; }

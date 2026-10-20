@@ -7,23 +7,25 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.runner import _prepare_cli_home_directories, _structured_error, execute_input
 from app.domain import RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle, EvidenceStatus, LogRecord
 from app.repositories.git.auth import GitCredentials
 from app.repositories.git.workspace import GitWorkspace
 from app.run_registry import RunRegistry
+from app.runner import _prepare_cli_home_directories, _structured_error, execute_input
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
+    FollowupWorkspaceIdentity,
     LocalAgentRunner,
     LocalAgentRunnerRequest,
     LocalRunnerContext,
     LocalWorkspaceProvider,
-    run_persisted_execution,
+    prepare_agent_execution,
     require_shared_database,
+    run_persisted_execution,
 )
-from app.runtime.process_runner import ProcessResult
 from app.runtime.events import RunnerEvent
+from app.runtime.process_runner import ProcessResult
 from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
 from app.workflows.router import WorkflowRoute
@@ -215,6 +217,9 @@ class AgentExecutionSpecTest(unittest.TestCase):
             self.git,
             self.configuration,
             base_commit_sha="a" * 40,
+            start_commit_sha="a" * 40,
+            expected_remote_head_sha=None,
+            remote_head_observed=True,
             execution_id="execution-1",
             attempt=1,
         )
@@ -259,6 +264,135 @@ class AgentExecutionSpecTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "version does not match"):
             AgentExecutionSpec.model_validate_json(json.dumps(payload))
+
+    def test_spec_rejects_a_start_commit_outside_the_observed_snapshot(self):
+        execution, _local = self.input()
+        payload = execution.model_dump(mode="json")
+        payload["start_commit_sha"] = "f" * 40
+
+        with self.assertRaisesRegex(ValueError, "remote branch snapshot"):
+            AgentExecutionSpec.model_validate_json(json.dumps(payload))
+
+    def test_legacy_v1_spec_keeps_its_historical_base_start(self):
+        execution, _local = self.input()
+        payload = execution.model_dump(mode="json")
+        payload["schema_version"] = 1
+        payload.pop("start_commit_sha")
+        payload.pop("expected_remote_head_sha")
+        payload.pop("remote_head_observed")
+
+        restored = AgentExecutionSpec.model_validate_json(json.dumps(payload))
+
+        self.assertEqual(restored.schema_version, 1)
+        self.assertEqual(restored.start_commit_sha, execution.base_commit_sha)
+        self.assertIsNone(restored.expected_remote_head_sha)
+        self.assertFalse(restored.remote_head_observed)
+
+    def test_remote_execution_pins_branch_head_before_launch(self):
+        store = RunStore(self.root / "runs.db")
+        self.addCleanup(store.close)
+        configuration = {
+            **self.configuration,
+            "agent_runner": {"backend": "kubernetes"},
+        }
+        with (
+            patch.object(self.git, "resolve_commit_sha", return_value="c" * 40),
+            patch.object(self.git, "resolve_remote_branch_sha", return_value="e" * 40) as resolve_head,
+        ):
+            execution, _local = prepare_agent_execution(
+                self.item,
+                self.plan,
+                self.git,
+                configuration,
+                config_path=self.root / "config.json",
+                config_root=self.root,
+                store=store,
+            )
+
+        resolve_head.assert_called_once_with("agent/ABC-1")
+        self.assertEqual(execution.branch_name, "agent/ABC-1")
+        self.assertEqual(execution.base_commit_sha, "c" * 40)
+        self.assertEqual(execution.start_commit_sha, "e" * 40)
+        self.assertEqual(execution.expected_remote_head_sha, "e" * 40)
+        self.assertTrue(execution.remote_head_observed)
+
+    def test_remote_execution_starts_from_base_when_branch_is_absent(self):
+        store = RunStore(self.root / "runs.db")
+        self.addCleanup(store.close)
+        configuration = {
+            **self.configuration,
+            "agent_runner": {"backend": "docker"},
+        }
+        with (
+            patch.object(self.git, "resolve_commit_sha", return_value="c" * 40),
+            patch.object(self.git, "resolve_remote_branch_sha", return_value=None),
+        ):
+            execution, _local = prepare_agent_execution(
+                self.item,
+                self.plan,
+                self.git,
+                configuration,
+                config_path=self.root / "config.json",
+                config_root=self.root,
+                store=store,
+            )
+
+        self.assertEqual(execution.start_commit_sha, "c" * 40)
+        self.assertIsNone(execution.expected_remote_head_sha)
+        self.assertTrue(execution.remote_head_observed)
+
+    def test_local_execution_keeps_its_existing_workspace_selection(self):
+        store = RunStore(self.root / "runs.db")
+        self.addCleanup(store.close)
+        with (
+            patch.object(self.git, "resolve_commit_sha", return_value="c" * 40),
+            patch.object(self.git, "resolve_remote_branch_sha") as resolve_head,
+        ):
+            execution, _local = prepare_agent_execution(
+                self.item,
+                self.plan,
+                self.git,
+                self.configuration,
+                config_path=self.root / "config.json",
+                config_root=self.root,
+                store=store,
+            )
+
+        resolve_head.assert_not_called()
+        self.assertEqual(execution.start_commit_sha, "c" * 40)
+        self.assertIsNone(execution.expected_remote_head_sha)
+        self.assertFalse(execution.remote_head_observed)
+        self.assertIsNone(execution.branch_name)
+
+    def test_followup_execution_does_not_resolve_or_replace_retained_git_state(self):
+        store = RunStore(self.root / "runs.db")
+        self.addCleanup(store.close)
+        configuration = {
+            **self.configuration,
+            "agent_runner": {"backend": "kubernetes"},
+        }
+        followup = FollowupWorkspaceIdentity(
+            repository="backend", base_branch="main", branch="agent/ABC-1"
+        )
+        with (
+            patch.object(self.git, "resolve_commit_sha", return_value="c" * 40),
+            patch.object(self.git, "resolve_remote_branch_sha") as resolve_head,
+        ):
+            execution, _local = prepare_agent_execution(
+                self.item,
+                self.plan,
+                self.git,
+                configuration,
+                config_path=self.root / "config.json",
+                config_root=self.root,
+                store=store,
+                followup_workspace=followup,
+            )
+
+        resolve_head.assert_not_called()
+        self.assertEqual(execution.start_commit_sha, "c" * 40)
+        self.assertIsNone(execution.expected_remote_head_sha)
+        self.assertFalse(execution.remote_head_observed)
 
     def test_local_repository_source_stays_in_local_context(self):
         self.git.url = str(self.root / "remote.git")
@@ -323,6 +457,8 @@ class AgentExecutionSpecTest(unittest.TestCase):
         persisted = store.get_task_execution(execution.execution_id)
         self.assertEqual(persisted["status"], "SUCCESS")
         self.assertEqual(persisted["spec"]["base_commit_sha"], "a" * 40)
+        self.assertEqual(persisted["spec"]["start_commit_sha"], "a" * 40)
+        self.assertIsNone(persisted["spec"]["expected_remote_head_sha"])
         self.assertNotIn(str(self.root), json.dumps(persisted["spec"]))
         self.assertEqual(runner.received, (execution, local))
         self.assertNotIn("work_item_db_id", persisted["spec"])

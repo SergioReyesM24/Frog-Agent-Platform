@@ -4,6 +4,7 @@ import ctypes
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -206,6 +207,7 @@ def create_terminal_launcher(
 
 
 def process_exists(pid: int) -> bool:
+    """Return whether a process can still run, excluding Linux zombies."""
     if os.name == "nt":
         return _windows_process_exists(pid)
     try:
@@ -216,6 +218,16 @@ def process_exists(pid: int) -> bool:
         return True
     except OSError:
         return False
+    if sys.platform.startswith("linux"):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        state = stat.rsplit(")", 1)[1].split(maxsplit=1)[0]
+        if state in {"Z", "X"}:
+            return False
     return True
 
 

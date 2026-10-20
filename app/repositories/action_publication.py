@@ -7,7 +7,6 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from app.integrations.forges.bitbucket.client import BitbucketCredentials
-from app.repositories.git.auth import configured_git_credentials
 from app.runtime.redaction import redactions
 
 
@@ -73,17 +72,12 @@ class CorrectionPublisher:
                 "La URL de la API de PR debe ser HTTP(S), sin credenciales"
             )
         self.transport = transport
-        git_credentials = configured_git_credentials(
-            settings.get("credentials"), os.environ
-        )
         if self.provider == "github":
             token = os.environ.get(
                 target.get("token_env", github.get("token_env", "GITHUB_TOKEN"))
             )
-            if not token and git_credentials and "token_env" not in target:
-                token = git_credentials.password
             if not token:
-                raise ValueError("Faltan las credenciales de GitHub para crear PRs")
+                raise ValueError("Falta el token de la API de GitHub para crear PRs")
             redactions.register_secret(token, purpose="Repository correction PR")
             self.headers = {
                 "Authorization": f"Bearer {token}",
@@ -91,11 +85,7 @@ class CorrectionPublisher:
             }
             self.auth = None
         else:
-            credentials = (
-                BitbucketCredentials(git_credentials.username, git_credentials.password)
-                if git_credentials
-                else BitbucketCredentials.load()
-            )
+            credentials = BitbucketCredentials.load()
             redactions.register_secret(
                 credentials.token, purpose="Repository correction PR"
             )

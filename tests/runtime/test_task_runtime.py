@@ -1,12 +1,22 @@
-import pytest
+import json
+from unittest.mock import Mock
 
-from .test_runner_protocol import execution_context, prepare_store
+import pytest
+from sqlalchemy import select
+
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
-from app.runtime.agent_runner import run_persisted_execution, resume_persisted_execution
-from app.runtime.task_runtime import RuntimeHandle, RuntimeStatus, ObservationPaused
-from app.storage.persistence import RunStore
+from app.runtime.agent_runner import (
+    AgentExecutionSpec,
+    resume_persisted_execution,
+    run_persisted_execution,
+)
+from app.runtime.events import EVENT_MARKER, RunnerEvent
+from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeStatus
+from app.storage.persistence import RunStore, _runner_events
 from app.storage.recovery import detect_interrupted_runs
+
+from .test_runner_protocol import execution_context, prepare_store  # noqa: F401
 
 
 class Runtime:
@@ -28,6 +38,7 @@ class Runtime:
 
     def find(self, execution):
         self.actions.append("find")
+        self.found_execution = execution
         return self.handle
 
     def status(self, runtime_id):
@@ -76,7 +87,7 @@ def test_paused_observation_preserves_runtime_for_recovery(tmp_path, execution_c
 
 
 def test_recovery_adopts_container_created_before_id_was_saved(tmp_path, execution_context):
-    item, spec, local = execution_context
+    item, spec, _local = execution_context
     store = RunStore(tmp_path / "state.db")
     item_id = store.save_work_item(item)
     identity = RunIdentity(item.source, item.connection_id, item.external_id)
@@ -86,6 +97,92 @@ def test_recovery_adopts_container_created_before_id_was_saved(tmp_path, executi
     runtime = Runtime(store, spec)
     assert resume_persisted_execution(runtime, spec, store)
     assert runtime.actions == ["find", "observe", "cleanup"]
+
+
+def test_recovery_uses_the_durable_start_commit_without_resolving_remote_head(
+    tmp_path, execution_context
+):
+    item, initial_spec, _local = execution_context
+    spec = initial_spec.model_copy(
+        update={
+            "branch_name": "agent/TASK-1",
+            "start_commit_sha": "e" * 40,
+            "expected_remote_head_sha": "e" * 40,
+            "remote_head_observed": True,
+        }
+    )
+    store, _item_id = prepare_store(tmp_path / "state.db", item, spec)
+    persisted_spec = AgentExecutionSpec.model_validate_json(
+        json.dumps(store.get_task_execution(spec.execution_id)["spec"])
+    )
+    runtime = Runtime(store, persisted_spec)
+
+    assert resume_persisted_execution(runtime, persisted_spec, store)
+
+    assert runtime.found_execution.start_commit_sha == "e" * 40
+    assert runtime.found_execution.expected_remote_head_sha == "e" * 40
+    assert runtime.found_execution.branch_name == "agent/TASK-1"
+
+
+def test_remote_branch_moved_error_is_durable_and_reported_explicitly(
+    tmp_path, execution_context
+):
+    _item, spec, local = execution_context
+    store = RunStore(tmp_path / "state.db")
+    moved_message = (
+        "REMOTE_BRANCH_MOVED: remote branch agent/TASK-1 expected "
+        + "e" * 40
+        + " but points to "
+        + "g" * 40
+    )
+    event = RunnerEvent(
+        execution_id=spec.execution_id,
+        sequence=1,
+        type="runner_error",
+        payload={
+            "phase": "remote_branch_moved",
+            "message": moved_message,
+        },
+    )
+
+    class MovedRuntime(Runtime):
+        def observe(self, handle, on_output, cancel_event=None):
+            row = self.store.get_task_execution(self.spec.execution_id)
+            assert row["status"] == "RUNNING"
+            on_output(
+                "stdout",
+                EVENT_MARKER + "token:" + json.dumps(event.model_dump(mode="json")) + "\n",
+            )
+            self.actions.append("observe")
+            return RuntimeStatus("FAILED", 2, error="container exited with code 2")
+
+    runtime = MovedRuntime(store, spec)
+    reporter = Mock()
+    try:
+        assert not run_persisted_execution(
+            runtime,
+            spec,
+            local,
+            store,
+            reporter=reporter,
+        )
+
+        row = store.get_task_execution(spec.execution_id)
+        assert row["status"] == "FAILED"
+        assert row["error"] == moved_message
+        reporter.failed.assert_called_once()
+        assert reporter.failed.call_args.args[2] == "REMOTE_BRANCH_MOVED"
+        with store._engine.connect() as connection:
+            stored_event = connection.execute(
+                select(_runner_events).where(
+                    _runner_events.c.execution_id == spec.execution_id,
+                    _runner_events.c.type == "runner_error",
+                )
+            ).mappings().one()
+        assert stored_event["payload"]["phase"] == "remote_branch_moved"
+        assert stored_event["payload"]["message"] == moved_message
+    finally:
+        store.close()
 
 
 def test_startup_recovery_does_not_interrupt_live_docker_children(tmp_path, execution_context):
@@ -100,7 +197,7 @@ def test_startup_recovery_does_not_interrupt_live_docker_children(tmp_path, exec
 
 
 def test_missing_runtime_interrupts_execution_and_unfinished_children(tmp_path, execution_context):
-    item, spec, local = execution_context
+    item, spec, _local = execution_context
     store, item_id = prepare_store(tmp_path / "state.db", item, spec)
     runtime = Runtime(store, spec)
     store.attach_task_runtime(spec.execution_id, "docker", runtime.handle.runtime_id, runtime.handle.metadata)

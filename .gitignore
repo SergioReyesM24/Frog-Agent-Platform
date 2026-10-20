@@ -17,3 +17,17 @@ node_modules/
 *.log
 /.pytest-*-results.txt
 /docs_local
+
+# Terraform local state, plans, and downloaded providers/modules.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.auto.tfvars
+*.tfvars
+!*.tfvars.example
+crash.log
+crash.*.log
+
+# Local Kubernetes configuration, which may contain workspace-specific settings.
+/deploy/kubernetes/config.dev.json

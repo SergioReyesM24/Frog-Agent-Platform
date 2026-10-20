@@ -12,7 +12,6 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -29,8 +28,13 @@ from app.run_registry import RunRegistry
 from app.runtime.async_bridge import run_coroutine_sync
 from app.runtime.events import EVENT_MARKER, RunnerEvent, RunnerEventEmitter
 from app.runtime.process_runner import ProcessRequest, ProcessRunner, RunCancelled
-from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeStatus, TaskRuntimeBackend
 from app.runtime.redaction import redact_output
+from app.runtime.task_runtime import (
+    ObservationPaused,
+    RuntimeHandle,
+    RuntimeStatus,
+    TaskRuntimeBackend,
+)
 from app.storage.persistence import RunStore, TaskExecutionAttemptConflict
 from app.workflows.models import Workflow
 from app.workflows.tasks import TaskExecutionPlan, TaskReporter
@@ -234,18 +238,34 @@ class LocalRunnerContext(BaseModel):
         )
 
 
+class ConversationContinuation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    session_id: str = Field(min_length=1)
+    provider_session_id: str = Field(min_length=1)
+    checkpoint_execution_id: str = Field(min_length=1)
+    previous_execution_id: str = Field(min_length=1)
+    agent_role: str = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=100_000)
+
+
 class AgentExecutionSpec(BaseModel):
     """Portable, durable description of one complete task execution."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     execution_id: str = Field(min_length=1)
     attempt: int = Field(ge=1)
     repository: str = Field(min_length=1)
     repository_url: str | None
     base_branch: str = Field(min_length=1)
     base_commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    start_commit_sha: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    expected_remote_head_sha: str | None = Field(
+        pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    )
+    remote_head_observed: bool
     work_item: WorkItemInput
     workflow_id: str = Field(min_length=1)
     workflow_version: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -257,6 +277,19 @@ class AgentExecutionSpec(BaseModel):
     followup_id: int | None = None
     followup_workspace: FollowupWorkspaceIdentity | None = None
     protected_regression_tests: list[dict[str, str]] = Field(default_factory=list)
+    continuation: ConversationContinuation | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_legacy_git_start(cls, value: Any) -> Any:
+        """Keep v1 executions pinned to their historic base commit on recovery."""
+        if not isinstance(value, Mapping) or value.get("schema_version", 1) != 1:
+            return value
+        migrated = dict(value)
+        migrated.setdefault("start_commit_sha", migrated.get("base_commit_sha"))
+        migrated.setdefault("expected_remote_head_sha", None)
+        migrated.setdefault("remote_head_observed", False)
+        return migrated
 
     @model_validator(mode="after")
     def validate_snapshot_identity(self) -> AgentExecutionSpec:
@@ -264,6 +297,19 @@ class AgentExecutionSpec(BaseModel):
             raise ValueError("Workflow ID does not match the embedded workflow")
         if self.workflow_version != _workflow_version(self.workflow):
             raise ValueError("Workflow version does not match the embedded workflow")
+        if self.remote_head_observed:
+            expected_start = self.expected_remote_head_sha or self.base_commit_sha
+            if self.start_commit_sha != expected_start:
+                raise ValueError(
+                    "Start commit does not match the persisted remote branch snapshot"
+                )
+        elif self.expected_remote_head_sha is not None:
+            raise ValueError("An unobserved remote branch cannot have an expected head")
+        if self.continuation is not None:
+            if self.followup_workspace is not None or self.followup_finding is not None or not self.branch_name:
+                raise ValueError("Conversation continuation requires a branch and cannot bind a legacy follow-up")
+            if self.agent_provider.get(self.continuation.agent_role) != "codex_cli":
+                raise ValueError("Cold conversation continuation currently requires Codex")
         if (
             self.repository_url is not None
             and _portable_repository_url(self.repository_url) != self.repository_url
@@ -280,8 +326,12 @@ class AgentExecutionSpec(BaseModel):
         configuration: Mapping[str, Any],
         *,
         base_commit_sha: str,
+        start_commit_sha: str,
+        expected_remote_head_sha: str | None,
+        remote_head_observed: bool,
         execution_id: str,
         attempt: int,
+        branch_name: str | None = None,
         protected_regression_tests: list[dict[str, str]] | None = None,
         followup_workspace: FollowupWorkspaceIdentity | None = None,
     ) -> AgentExecutionSpec:
@@ -295,13 +345,16 @@ class AgentExecutionSpec(BaseModel):
             repository_url=repository_url,
             base_branch=git.base_branch,
             base_commit_sha=base_commit_sha,
+            start_commit_sha=start_commit_sha,
+            expected_remote_head_sha=expected_remote_head_sha,
+            remote_head_observed=remote_head_observed,
             work_item=WorkItemInput.from_work_item(item),
             workflow_id=plan.workflow.name,
             workflow_version=workflow_version,
             workflow=plan.workflow,
             test_command=list(plan.test_command),
             agent_provider=providers,
-            branch_name=plan.branch_name,
+            branch_name=branch_name if branch_name is not None else plan.branch_name,
             followup_finding=(
                 dict(plan.followup_finding)
                 if plan.followup_finding is not None
@@ -362,6 +415,7 @@ class DockerAgentRunnerRequest(BaseModel):
 
     execution: AgentExecutionSpec
     docker: DockerRunnerContext
+    checkpoint: dict[str, Any] | None = None
 
 
 class AgentRunner(Protocol):
@@ -630,10 +684,6 @@ class LocalAgentRunner:
             from app.repositories.git.workspace import GitError
 
             raise GitError("persistence", channel.persistence_error)
-        if result.exit_code == 0:
-            return True
-        if result.exit_code == 1:
-            return False
         if channel.error is not None:
             phase = channel.error.get("phase")
             message = channel.error.get("message")
@@ -641,6 +691,10 @@ class LocalAgentRunner:
                 from app.repositories.git.workspace import GitError
 
                 raise GitError(phase, message)
+        if result.exit_code == 0:
+            return True
+        if result.exit_code == 1:
+            return False
         details = result.stderr.strip() or "AgentRunner process failed"
         from app.repositories.git.workspace import GitError
 
@@ -852,12 +906,22 @@ def prepare_agent_execution(
 ) -> tuple[AgentExecutionSpec, LocalRunnerContext]:
     """Pin and split task data from host-local inputs before dispatch."""
     require_shared_database(configuration)
-    base_ref = (
-        git.base_branch
-        if followup_workspace is not None
-        else plan.branch_name or git.base_branch
+    base_commit_sha = git.resolve_commit_sha(git.base_branch)
+    runner_settings = configuration.get("agent_runner", {})
+    backend = (
+        runner_settings.get("backend", "local")
+        if isinstance(runner_settings, Mapping)
+        else "local"
     )
-    base_commit_sha = git.resolve_commit_sha(base_ref)
+    remote_runtime = backend in {"docker", "kubernetes"}
+    branch_name = plan.branch_name or git.default_branch(item.external_id)
+    remote_head_observed = remote_runtime and followup_workspace is None
+    expected_remote_head_sha = (
+        git.resolve_remote_branch_sha(branch_name)
+        if remote_head_observed
+        else None
+    )
+    start_commit_sha = expected_remote_head_sha or base_commit_sha
     identity = RunIdentity(item.source, item.connection_id, item.external_id)
     execution = AgentExecutionSpec.from_task(
         item,
@@ -865,8 +929,12 @@ def prepare_agent_execution(
         git,
         configuration,
         base_commit_sha=base_commit_sha,
+        start_commit_sha=start_commit_sha,
+        expected_remote_head_sha=expected_remote_head_sha,
+        remote_head_observed=remote_head_observed,
         execution_id=str(uuid4()),
         attempt=store.next_task_execution_attempt(identity),
+        branch_name=branch_name if remote_runtime and followup_workspace is None else None,
         protected_regression_tests=store.protected_regression_tests(
             item.source,
             item.external_id,
@@ -903,7 +971,7 @@ def run_persisted_execution(
         validate(execution, local)
     item = execution.work_item
     host_item = item.to_work_item(
-        local.workspace_root / item.external_id,
+        Path() if isinstance(runner, TaskRuntimeBackend) else local.workspace_root / item.external_id,
         repository=execution.repository,
         base_branch=execution.base_branch,
         branch=execution.branch_name
@@ -928,6 +996,9 @@ def run_persisted_execution(
             )
     backend = getattr(runner, "runtime_backend", "local")
     store.update_task_execution_runtime(execution.execution_id, backend)
+    session_id = store.ensure_agent_conversation(execution.execution_id)
+    LOGGER.info("Task conversation session_id=%s execution_id=%s runtime_backend=%s",
+                session_id, execution.execution_id, backend)
     if not isinstance(runner, TaskRuntimeBackend):
         store.update_task_execution(execution.execution_id, "RUNNING")
     return _supervise_execution(runner, execution, local, store, registry=registry,
@@ -980,6 +1051,9 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
             from app.runtime.reporting import publish_task_report
 
             sequence = value["sequence"]
+            if execution.continuation is not None:
+                store.mark_runner_report_published(execution.execution_id, sequence)
+                return None
             if reporter is None:
                 raise ValueError("Runner reporting requires a control-plane TaskReporter")
             if not store.runner_report_published(execution.execution_id, sequence):
@@ -1020,6 +1094,8 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
             if handle is None:
                 handle = runner.launch(execution, local)
                 store.attach_task_runtime(execution.execution_id, handle.backend, handle.runtime_id, handle.metadata)
+            LOGGER.info("Observing task session_id=%s execution_id=%s runtime_id=%s",
+                        store.conversation_for_execution(execution.execution_id), execution.execution_id, handle.runtime_id)
             channel = _RegistryEventChannel(handle.metadata["event_token"], registry, identity,
                                             execution.execution_id, expose_workspace=False, event_handler=persist_event)
             runtime_missing = handle.metadata.get("event_token") == "missing"
@@ -1030,28 +1106,37 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
             if channel.persistence_error:
                 raise ObservationPaused(channel.persistence_error)
             succeeded = outcome.state == "SUCCEEDED"
+            terminal_error = (channel.error or {}).get("message") or outcome.error
             terminal_status = "INTERRUPTED" if outcome.state == "MISSING" else "SUCCESS" if succeeded else "FAILED"
             row = store.get_task_execution(execution.execution_id)
             if pull_request_publisher is not None:
                 pull_request_publisher(execution.execution_id)
             if row["status"] in {"QUEUED", "RUNNING"}:
-                store.finish_task_execution(execution.execution_id, terminal_status, outcome.error)
+                store.finish_task_execution(execution.execution_id, terminal_status, terminal_error)
             else:
                 terminal_status = row["status"]
                 succeeded = terminal_status == "SUCCESS"
-            if not succeeded and not failure_reported and not store.runner_report_published(execution.execution_id, 0):
+            store.finalize_conversation_turn(execution.execution_id)
+            if not succeeded and execution.continuation is None and not failure_reported and not store.runner_report_published(execution.execution_id, 0):
                 if reporter is not None:
                     from app.runtime.reporting import reporter_for_delivery
+                    branch_moved = (
+                        (channel.error or {}).get("phase") == "remote_branch_moved"
+                    )
                     reporter_for_delivery(reporter, f"{execution.execution_id}:runtime-failure").failed(
-                        host_item, "runtime", "RUNNER_FAILED", outcome.error or "Task runtime stopped without a successful result")
+                        host_item,
+                        "push" if branch_moved else "runtime",
+                        "REMOTE_BRANCH_MOVED" if branch_moved else "RUNNER_FAILED",
+                        terminal_error or "Task runtime stopped without a successful result",
+                    )
                     store.mark_runner_report_published(execution.execution_id, 0)
                 elif failure_reporter is not None:
-                    failure_reporter(outcome.error or "Task runtime failed")
+                    failure_reporter(terminal_error or "Task runtime failed")
                     store.mark_runner_report_published(execution.execution_id, 0)
             if registry is not None:
                 current = registry.get(identity)
                 if current is not None and current["status"] == "RUNNING":
-                    registry.finish(identity, terminal_status, outcome.error)
+                    registry.finish(identity, terminal_status, terminal_error)
             if not runtime_missing:
                 runner.cleanup(handle.runtime_id)
             store.mark_runtime_cleaned(execution.execution_id)
@@ -1078,7 +1163,13 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
     except ObservationPaused:
         raise
     except RunCancelled:
-        store.finish_task_execution(execution.execution_id, "CANCELLED")
+        try:
+            store.finish_task_execution(execution.execution_id, "CANCELLED")
+            store.finalize_conversation_turn(execution.execution_id)
+        except ValueError as error:
+            if handle is not None:
+                raise ObservationPaused(str(error)) from error
+            raise
         if handle is not None:
             runner.cleanup(handle.runtime_id)
             store.mark_runtime_cleaned(execution.execution_id)
@@ -1094,7 +1185,25 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
         )
         if not failure_reported and failure_reporter is not None:
             try:
-                failure_reporter(redact_output(str(error))[-1500:])
+                from app.repositories.git.workspace import GitError
+
+                if (
+                    isinstance(error, GitError)
+                    and error.phase == "remote_branch_moved"
+                    and reporter is not None
+                ):
+                    from app.runtime.reporting import reporter_for_delivery
+
+                    reporter_for_delivery(
+                        reporter, f"{execution.execution_id}:remote-branch-moved"
+                    ).failed(
+                        host_item,
+                        "push",
+                        "REMOTE_BRANCH_MOVED",
+                        redact_output(str(error))[-1500:],
+                    )
+                else:
+                    failure_reporter(redact_output(str(error))[-1500:])
             except Exception:
                 LOGGER.exception("Could not publish runner failure to tracker")
         current = registry.get(identity) if registry is not None else None
@@ -1111,6 +1220,7 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
         else "FAILED"
     )
     store.finish_task_execution(execution.execution_id, status)
+    store.finalize_conversation_turn(execution.execution_id)
     if pull_request_publisher is not None:
         pull_request_publisher(execution.execution_id)
     return succeeded

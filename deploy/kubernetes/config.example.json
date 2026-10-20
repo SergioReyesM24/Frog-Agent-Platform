@@ -3,7 +3,7 @@
   "workspace_root": "/var/lib/frog/workspaces",
   "agent_runner": {
     "backend": "kubernetes",
-    "image": "frog-agent-runner:latest",
+    "image": "frog-agent-runner:dev",
     "control_plane_url": "http://frog.frog.svc.cluster.local:8000",
     "timeout_seconds": 7200,
     "kubernetes": {

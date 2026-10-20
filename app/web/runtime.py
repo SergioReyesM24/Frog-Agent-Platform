@@ -31,4 +31,16 @@ def runtime_router(store: RunStore) -> APIRouter:
             raise HTTPException(404, "Review runtime input unavailable")
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
+    @router.get("/runtime/repository-actions/{execution_id}/spec")
+    def repository_action_spec(execution_id: str, authorization: str | None = Header(default=None)):
+        scheme, _, token = (authorization or "").partition(" ")
+        payload = (
+            store.repository_action_runtime_input_for_token(execution_id, token_digest(token))
+            if scheme.lower() == "bearer" and token
+            else None
+        )
+        if payload is None:
+            raise HTTPException(404, "Repository action input unavailable")
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
     return router

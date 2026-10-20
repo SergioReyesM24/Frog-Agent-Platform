@@ -5,13 +5,13 @@ from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
-from app.agents.codex_cli import CodexCliSettings
 from app.agents.backend import (
     CommandCliBackend,
     CommandCliCapabilities,
     available_backends,
     configured_agents,
 )
+from app.agents.codex_cli import CodexCliSettings
 from app.agents.policy import SessionPersistence, SubmissionMode
 from app.agents.resume import ResumeBackendRegistry, ResumeCommand, ResumeError
 from app.domain import WorkItem
@@ -224,6 +224,7 @@ def configured_agent_planner(
         item: WorkItem, step: AgentStep, context: AgentExecutionContext
     ) -> PreparedAgentStep:
         prepared = planner(item, step, context)
+        prepared = replace(prepared, request=replace(prepared.request, on_activity=context.on_activity))
         session = sessions.get(step.agent)
         if session is None:
             return prepared

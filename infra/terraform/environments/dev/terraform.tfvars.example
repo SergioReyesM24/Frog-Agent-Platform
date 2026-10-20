@@ -1,0 +1,27 @@
+# Copy this file to terraform.tfvars and replace the sample API endpoint CIDR.
+# Do not add passwords, provider tokens, or other secret values here.
+aws_region = "eu-west-1"
+environment = "dev"
+
+# First two available AZs are selected when this list is empty.
+availability_zones = []
+vpc_cidr           = "10.42.0.0/16"
+
+# Replace with the public IPv4 address used by the operator, for example x.x.x.x/32.
+# This is only for the Kubernetes API endpoint; it does not expose Frog's Service.
+cluster_endpoint_public_access_cidrs = ["203.0.113.10/32"]
+
+kubernetes_version = "1.34"
+
+postgres_engine_major_version     = "16"
+postgres_instance_class           = "db.t4g.micro"
+postgres_allocated_storage_gib    = 20
+database_name                     = "frog"
+database_username                 = "frog_admin"
+postgres_backup_retention_days    = 1
+postgres_deletion_protection      = false
+
+# Explicitly opting out of a final snapshot makes this dev stack fully disposable.
+postgres_skip_final_snapshot = true
+
+ecr_retained_images = 10

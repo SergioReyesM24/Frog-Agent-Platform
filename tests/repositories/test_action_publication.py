@@ -86,8 +86,8 @@ def test_publication_reuses_existing_pr_and_sends_correct_payload(
     assert "test-secret" not in str(requests[0].url)
 
 
-def test_github_publication_can_reuse_repository_git_credentials(monkeypatch):
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+def test_github_publication_uses_api_token_separate_from_git_credentials(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "api-secret")
     monkeypatch.setenv("TEST_GIT_USER", "user")
     monkeypatch.setenv("TEST_GIT_TOKEN", "git-secret")
     configuration = {
@@ -102,7 +102,28 @@ def test_github_publication_can_reuse_repository_git_credentials(monkeypatch):
         }
     }
     publisher = CorrectionPublisher(configuration, "service")
-    assert publisher.headers["Authorization"] == "Bearer git-secret"
+    assert publisher.headers["Authorization"] == "Bearer api-secret"
+
+
+def test_github_publication_does_not_treat_git_password_as_api_token(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("TEST_GIT_USER", "user")
+    monkeypatch.setenv("TEST_GIT_TOKEN", "git-secret")
+    with pytest.raises(ValueError, match="API de GitHub"):
+        CorrectionPublisher(
+            {
+                "repositories": {
+                    "service": {
+                        "url": "https://github.com/acme/service.git",
+                        "credentials": {
+                            "username_env": "TEST_GIT_USER",
+                            "password_env": "TEST_GIT_TOKEN",
+                        },
+                    }
+                }
+            },
+            "service",
+        )
 
 
 def test_unknown_forge_requires_explicit_target():

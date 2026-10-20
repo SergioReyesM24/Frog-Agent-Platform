@@ -9,8 +9,10 @@ from fastapi.testclient import TestClient
 from app.agents.policy import AgentAccess
 from app.domain import AgentResult
 from app.repositories.actions import RepositoryActions
+from app.repositories.action_runtime import RepositoryActionWorkerResult
 from app.run_registry import RunRegistry
 from app.runtime.process_runner import ProcessResult
+from app.runtime.task_runtime import ObservationPaused
 from app.storage.persistence import RunStore
 from app.web.repository_actions import repository_actions_router
 
@@ -195,9 +197,8 @@ def test_prompt_inheritance_snapshots_and_restart_recovery(actions):
         == common["prompt"]
     )
     interrupted = service.enqueue_analysis("service", "dead-code")
-    path = service.root / f"job-{interrupted['id']}.json"
     interrupted["status"] = "RUNNING"
-    path.write_text(json.dumps(interrupted), encoding="utf-8")
+    service.action_store.save_action(interrupted)
     queued = service.enqueue_analysis("service", "bug-search")
     restored = RepositoryActions(
         service.config_path,
@@ -305,3 +306,238 @@ def test_action_api_validation_and_reports(actions):
         report = client.get(f"/api/repository-actions/runs/{job['id']}").json()
         assert report["status"] == "SUCCESS"
         assert "prompt" not in client.get("/api/repository-actions/runs").json()[0]
+
+
+def test_unavailable_actions_still_describe_configured_repositories():
+    app = FastAPI()
+    app.include_router(repository_actions_router(
+        None,
+        repository_catalog=[{
+            "name": "service",
+            "display_name": "Service",
+            "base_branch": "main",
+        }],
+    ))
+    with TestClient(app) as client:
+        result = client.get("/api/repository-actions").json()
+        assert result["available"] is False
+        assert result["reason"] == "remote_actions_not_configured"
+        assert result["repositories"] == [{
+            "name": "service",
+            "display_name": "Service",
+            "base_branch": "main",
+        }]
+
+
+def test_action_storage_imports_legacy_json_state(actions):
+    service, _ = actions
+    legacy = {
+        "id": "legacy-action",
+        "repository": "service",
+        "action": "code-review",
+        "title": "Revisión de código",
+        "status": "SUCCESS",
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "base_branch": "main",
+        "base_sha": "a" * 40,
+        "prompt": "legacy prompt",
+        "agent": "reviewer",
+        "timeout_minutes": 30,
+        "report": "legacy report",
+    }
+    service.root.mkdir(parents=True, exist_ok=True)
+    (service.root / "settings.json").write_text(json.dumps({
+        "templates": {"code-review": {"prompt": "legacy template", "agent": "reviewer", "timeout_minutes": 7}},
+        "repositories": {},
+    }), encoding="utf-8")
+    (service.root / "job-legacy-action.json").write_text(json.dumps(legacy), encoding="utf-8")
+
+    restored = RepositoryActions(
+        service.config_path,
+        service.store,
+        RunRegistry(),
+        agents_factory=service._agents_factory,
+        publisher_factory=service._publisher_factory,
+    )
+    assert restored.job("legacy-action")["report"] == "legacy report"
+    assert restored.describe()["templates"][0]["prompt"] == "legacy template"
+
+
+def test_remote_actions_publish_corrections_from_the_control_plane(actions):
+    service, state = actions
+    base_sha = git(state.remote.parent, "--git-dir", str(state.remote), "rev-parse", "refs/heads/main")
+
+    class RemoteRunner:
+        runtime_backend = "kubernetes"
+        environment = {}
+
+        @staticmethod
+        def execution_id(action_id, attempt):
+            return f"remote-{action_id}-{attempt}"
+
+        def run(self, job, parent, repository, *, cancel_event=None, on_change=None):
+            if job["action"] == "corrections":
+                return RepositoryActionWorkerResult(
+                    execution_id=self.execution_id(job["id"], job["attempt"]),
+                    action_id=job["id"],
+                    attempt=job["attempt"],
+                    status="SUCCESS",
+                    base_sha=base_sha,
+                    report="Correction summary",
+                    branch="codex/manual-correction",
+                    commit_sha="b" * 40,
+                    branch_pushed=True,
+                )
+            return RepositoryActionWorkerResult(
+                execution_id=self.execution_id(job["id"], job["attempt"]),
+                action_id=job["id"],
+                attempt=job["attempt"],
+                status="SUCCESS",
+                base_sha=base_sha,
+                report="# Verified report",
+            )
+
+    remote_service = RepositoryActions(
+        service.config_path,
+        service.store,
+        RunRegistry(),
+        agents_factory=service._agents_factory,
+        publisher_factory=service._publisher_factory,
+        remote_runner=RemoteRunner(),
+    )
+    report = remote_service.enqueue_analysis("service", "code-review")
+    remote_service.execute(report["id"])
+    assert remote_service.job(report["id"])["status"] == "SUCCESS"
+
+    correction = remote_service.enqueue_corrections(report["id"])
+    remote_service.execute(correction["id"])
+    correction = remote_service.job(correction["id"])
+    assert correction["status"] == "SUCCESS"
+    assert correction["publication_status"] == "PUBLISHED"
+    assert correction["pr_url"] == "https://example.test/pull/1"
+    assert state.publications[0][0:2] == ("codex/manual-correction", "main")
+
+
+def test_remote_report_is_recovered_after_control_plane_restart(actions):
+    service, state = actions
+    base_sha = git(state.remote.parent, "--git-dir", str(state.remote), "rev-parse", "refs/heads/main")
+
+    class RemoteRunner:
+        runtime_backend = "kubernetes"
+        environment = {}
+
+        def __init__(self):
+            self.results = {}
+            self.calls = 0
+
+        @staticmethod
+        def execution_id(action_id, attempt):
+            return f"remote-{action_id}-{attempt}"
+
+        def run(self, job, parent, repository, *, cancel_event=None, on_change=None):
+            self.calls += 1
+            result = self.results.setdefault(job["id"], RepositoryActionWorkerResult(
+                execution_id=self.execution_id(job["id"], job["attempt"]),
+                action_id=job["id"],
+                attempt=job["attempt"],
+                status="SUCCESS",
+                base_sha=base_sha,
+                report="# Persisted report",
+            ))
+            if self.calls == 1:
+                raise ObservationPaused("simulated control-plane restart after worker result")
+            return result
+
+    remote = RemoteRunner()
+    first = RepositoryActions(
+        service.config_path,
+        service.store,
+        RunRegistry(),
+        remote_runner=remote,
+    )
+    queued = first.enqueue_analysis("service", "code-review")
+    with pytest.raises(ObservationPaused):
+        first.execute(queued["id"])
+    assert first.job(queued["id"])["status"] == "RUNNING"
+
+    restarted = RepositoryActions(
+        service.config_path,
+        service.store,
+        RunRegistry(),
+        remote_runner=remote,
+    )
+    restarted.execute(queued["id"])
+    restored = restarted.job(queued["id"])
+    assert restored["status"] == "SUCCESS"
+    assert restored["report"] == "# Persisted report"
+    assert len(restarted.jobs()) == 1
+    assert remote.calls == 2
+
+
+def test_remote_pr_publication_is_idempotent_after_control_plane_restart(actions):
+    service, state = actions
+    base_sha = git(state.remote.parent, "--git-dir", str(state.remote), "rev-parse", "refs/heads/main")
+
+    class RemoteRunner:
+        runtime_backend = "kubernetes"
+        environment = {}
+
+        @staticmethod
+        def execution_id(action_id, attempt):
+            return f"remote-{action_id}-{attempt}"
+
+        def run(self, job, parent, repository, *, cancel_event=None, on_change=None):
+            correction = job["action"] == "corrections"
+            return RepositoryActionWorkerResult(
+                execution_id=self.execution_id(job["id"], job["attempt"]),
+                action_id=job["id"],
+                attempt=job["attempt"],
+                status="SUCCESS",
+                base_sha=base_sha,
+                report="# Correction report" if correction else "# Analysis report",
+                branch="codex/manual-correction" if correction else None,
+                commit_sha="b" * 40 if correction else None,
+                branch_pushed=correction,
+            )
+
+    class IdempotentPublisher:
+        def publish(self, *args):
+            state.publication_calls = getattr(state, "publication_calls", 0) + 1
+            if not state.publications:
+                state.publications.append(args)
+            if state.publication_calls == 1:
+                raise ObservationPaused("simulated lost response after the PR was created")
+            return "https://example.test/pull/1"
+
+    remote = RemoteRunner()
+    first = RepositoryActions(
+        service.config_path,
+        service.store,
+        RunRegistry(),
+        remote_runner=remote,
+        publisher_factory=lambda config, name: IdempotentPublisher(),
+    )
+    report = first.enqueue_analysis("service", "code-review")
+    first.execute(report["id"])
+    correction = first.enqueue_corrections(report["id"])
+    with pytest.raises(ObservationPaused):
+        first.execute(correction["id"])
+    interrupted = first.job(correction["id"])
+    assert interrupted["status"] == "RUNNING"
+    assert interrupted["branch_pushed"] is True
+    assert interrupted["pr_url"] is None
+
+    restarted = RepositoryActions(
+        service.config_path,
+        service.store,
+        RunRegistry(),
+        remote_runner=remote,
+        publisher_factory=lambda config, name: IdempotentPublisher(),
+    )
+    restarted.execute(correction["id"])
+    published = restarted.job(correction["id"])
+    assert published["status"] == "SUCCESS"
+    assert published["publication_status"] == "PUBLISHED"
+    assert published["pr_url"] == "https://example.test/pull/1"
+    assert len(state.publications) == 1
+    assert state.publication_calls == 2

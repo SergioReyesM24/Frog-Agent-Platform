@@ -37,7 +37,9 @@ def execution_context(tmp_path):
     spec = AgentExecutionSpec(
         execution_id="execution-1", attempt=1, repository="backend",
         repository_url="https://example.invalid/repo.git", base_branch="main",
-        base_commit_sha="a" * 40, work_item=WorkItemInput.from_work_item(item),
+        base_commit_sha="a" * 40, start_commit_sha="a" * 40,
+        expected_remote_head_sha=None, remote_head_observed=True,
+        work_item=WorkItemInput.from_work_item(item),
         workflow_id=workflow.name, workflow_version=_workflow_version(workflow),
         workflow=workflow, test_command=["python", "-m", "pytest"],
         agent_provider={"implementer": "synthetic"},
