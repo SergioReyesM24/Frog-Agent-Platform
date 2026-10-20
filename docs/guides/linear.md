@@ -4,6 +4,8 @@ El adaptador Linear permite ejecutar manualmente una issue con el mismo motor qu
 
 `python -m app run` consulta periódicamente las issues con `ready_label`. `TrackerLifecycleService` reclama la issue, ejecuta el workflow y publica su estado terminal; el adaptador Linear traduce esos estados a `processing_label`, `done_label`, `failed_label` o `cancelled_label`. Las etiquetas de estado se crean en el equipo si todavía no existen. `--source linear` sigue disponible para ejecutar una issue manualmente.
 
+La etiqueta `ready_label` es la señal de ejecución y reintento, independientemente del estado de la issue o de intentos anteriores. Al reclamarla, el poller la sustituye por `processing_label`; al terminar, la sustituye por `done_label` o `failed_label`. Para reintentar una ejecución fallida, vuelve a añadir `ready_label`. El cursor persistido conserva el último intento, pero no bloquea una issue que vuelva a llevar esa etiqueta.
+
 ## Configuración
 
 Añade estos bloques a una configuración propia, conservando las definiciones de agentes y workflows que necesites:

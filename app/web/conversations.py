@@ -54,12 +54,17 @@ def conversation_router(conversations: AgentConversations) -> APIRouter:
         async def stream():
             previous = None
             while not await request.is_disconnected():
-                current = json.dumps(
-                    await asyncio.to_thread(snapshot, session_id), ensure_ascii=False
+                revision = await asyncio.to_thread(
+                    conversations.store.conversation_revision, session_id
                 )
-                if current != previous:
+                if revision != previous:
+                    # Read revision first: a concurrent commit is picked up next tick.
+                    current = json.dumps(
+                        await asyncio.to_thread(snapshot, session_id),
+                        ensure_ascii=False,
+                    )
                     yield f"event: conversation\ndata: {current}\n\n"
-                    previous = current
+                    previous = revision
                 else:
                     yield ": heartbeat\n\n"
                 await asyncio.sleep(1)

@@ -273,7 +273,7 @@ class AgentExecutionSpecTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remote branch snapshot"):
             AgentExecutionSpec.model_validate_json(json.dumps(payload))
 
-    def test_legacy_v1_spec_keeps_its_historical_base_start(self):
+    def test_spec_rejects_unsupported_v1_schema(self):
         execution, _local = self.input()
         payload = execution.model_dump(mode="json")
         payload["schema_version"] = 1
@@ -281,12 +281,25 @@ class AgentExecutionSpecTest(unittest.TestCase):
         payload.pop("expected_remote_head_sha")
         payload.pop("remote_head_observed")
 
-        restored = AgentExecutionSpec.model_validate_json(json.dumps(payload))
+        with self.assertRaisesRegex(ValueError, "Unsupported AgentExecutionSpec schema_version=1"):
+            AgentExecutionSpec.model_validate_json(json.dumps(payload))
 
-        self.assertEqual(restored.schema_version, 1)
-        self.assertEqual(restored.start_commit_sha, execution.base_commit_sha)
-        self.assertIsNone(restored.expected_remote_head_sha)
-        self.assertFalse(restored.remote_head_observed)
+    def test_spec_requires_explicit_schema_version(self):
+        execution, _local = self.input()
+        payload = execution.model_dump(mode="json")
+        payload.pop("schema_version")
+
+        with self.assertRaisesRegex(ValueError, "Unsupported AgentExecutionSpec schema_version=None"):
+            AgentExecutionSpec.model_validate_json(json.dumps(payload))
+
+    def test_start_and_expected_remote_head_are_required_fields(self):
+        execution, _local = self.input()
+        for field in ("start_commit_sha", "expected_remote_head_sha"):
+            with self.subTest(field=field):
+                payload = execution.model_dump(mode="json")
+                payload.pop(field)
+                with self.assertRaisesRegex(ValueError, field):
+                    AgentExecutionSpec.model_validate_json(json.dumps(payload))
 
     def test_remote_execution_pins_branch_head_before_launch(self):
         store = RunStore(self.root / "runs.db")

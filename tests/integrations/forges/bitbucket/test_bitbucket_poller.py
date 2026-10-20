@@ -395,10 +395,11 @@ class BitbucketPollerTest(unittest.IsolatedAsyncioTestCase):
         await self.poller._poll_once()
         self.assertEqual(len(self.processed), 1)
 
-    async def test_failed_requested_review_is_retried_without_consuming_request(self):
+    async def test_failed_requested_review_waits_for_a_new_resolution(self):
         await self.poller._poll_once()
+        request = self.request_comment(resolved_at=2000)
         self.client.context.activities.append(
-            {"id": 1, "createdDate": 100, "comment": self.request_comment()}
+            {"id": 1, "createdDate": 100, "comment": request}
         )
 
         async def fail(*args):
@@ -412,12 +413,32 @@ class BitbucketPollerTest(unittest.IsolatedAsyncioTestCase):
             self.get_cursor(
                 "bitbucket_pr_rereview", self.client.ref.external_id
             )["cursor"],
-            "0:0",
+            "2000:30",
         )
         self.poller.process = process
         await self.poller._poll_once()
         await self.poller._poll_once()
+        self.assertEqual(len(self.processed), 1)
+
+        request["threadResolvedDate"] = 3000
+        await self.poller._poll_once()
         self.assertEqual(len(self.processed), 2)
+        await self.poller._poll_once()
+        self.assertEqual(len(self.processed), 2)
+
+    async def test_failed_initial_review_is_not_repeated(self):
+        async def fail(*args):
+            raise RuntimeError("Review failed")
+
+        self.poller.process = fail
+        with self.assertLogs("app.integrations.forges.bitbucket.poller", level="ERROR"):
+            await self.poller._poll_once()
+        await self.poller._poll_once()
+
+        self.assertEqual(
+            self.get_cursor("bitbucket_pr", self.client.ref.external_id)["cursor"],
+            "0:0",
+        )
 
     async def test_request_arriving_during_review_is_kept_for_next_poll(self):
         await self.poller._poll_once()

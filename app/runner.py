@@ -262,7 +262,8 @@ def _run_container_task(
             if not restored:
                 if git.head_state(work_item.workspace)[1] != execution.start_commit_sha:
                     raise ValueError("Continuation Git commit differs from the expected commit")
-                restore_codex_session(saved, store.checkpoint_max_bytes)
+                restore_codex_session(saved, store.checkpoint_max_bytes,
+                                      expected_session_id=continuation.provider_session_id)
                 restored = True
             return replace(prepared, request=replace(prepared.request,
                 prompt=continuation.message, resume_session_id=continuation.provider_session_id,

@@ -1,11 +1,13 @@
 {
-  "session_id": "6a2f64b7-163a-4934-a902-b6ea2f1c2944",
-  "provider_session_id": "01a1585a-994c-79c0-917e-ecb5718da9ee",
-  "initial_runtime_id": "frog-e2e-44feaffd3f/frog-task-db765134bbaad947d858bf2954b5d399",
-  "followup_runtime_id": "frog-e2e-44feaffd3f/frog-task-84bb272a25025f45182d1c0bc0e02976",
+  "session_id": "c4f1585e-50a9-4424-9761-b03889efa573",
+  "provider_session_id": "01a159d2-5109-7f12-82e8-da7d1d0c5d2e",
+  "initial_runtime_id": "frog-e2e-9ea40ad510/frog-task-2b7d22a52745e4e3a6d9dd7d97382cfd",
+  "followup_runtime_id": "frog-e2e-9ea40ad510/frog-task-076bb6848cfd7d9effdf128eb902084b",
   "adopted_same_job": true,
   "finished_offline": true,
   "context_verified": true,
   "checkpoint_persisted": true,
+  "provider_version": "0.162.1",
+  "retained_checkpoints": 1,
   "jobs_and_pods_cleaned": true
 }

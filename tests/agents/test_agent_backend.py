@@ -168,11 +168,11 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(process_request, ExecutionSpec)
         self.assertEqual(process_request.executable, "codex.cmd")
         self.assertEqual(
-            process_request.args[:5],
-            ("exec", "--sandbox", "read-only", "--json", "--ephemeral"),
+            process_request.args[:7],
+            ("exec", "--sandbox", "read-only", "--json", "-c", "shell_environment_policy.ignore_default_excludes=false", "--ephemeral"),
         )
-        self.assertEqual(process_request.args[5], "-c")
-        self.assertIn("submit_review", process_request.args[6])
+        self.assertEqual(process_request.args[7], "-c")
+        self.assertIn("submit_review", process_request.args[8])
         self.assertEqual(process_request.cwd, self.request.cwd)
         self.assertEqual(process_request.stdin, self.request.prompt)
         self.assertEqual(process_request.env, {"KEEP": "value"})
@@ -320,8 +320,8 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
             result = await backend.execute(self.request)
             process_request = runner.run.await_args.args[0]
             self.assertEqual(
-                process_request.args[:5],
-                ("exec", "--sandbox", "read-only", "--json", "--ephemeral"),
+                process_request.args[:7],
+                ("exec", "--sandbox", "read-only", "--json", "-c", "shell_environment_policy.ignore_default_excludes=false", "--ephemeral"),
             )
             self.assertIsNone(result.session_id)
 

@@ -15,8 +15,8 @@ from app.runtime.agent_runner import (
     _workflow_version,
 )
 from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
-from app.runtime.process_runner import ProcessResult, RunCancelled
 from app.runtime.events import RunnerEvent
+from app.runtime.process_runner import ProcessResult, RunCancelled
 from app.runtime.task_runtime import ObservationPaused
 from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
@@ -126,6 +126,7 @@ class DockerAgentRunnerTest(unittest.TestCase):
             source_metadata={"linear": {"issue_id": "linear-uuid"}},
         )
         self.execution = AgentExecutionSpec(
+            schema_version=2,
             execution_id="execution-docker-test",
             attempt=1,
             repository="backend",

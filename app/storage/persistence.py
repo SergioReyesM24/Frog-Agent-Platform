@@ -40,7 +40,7 @@ from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
-from app.agents.checkpoints import DEFAULT_CHECKPOINT_LIMIT
+from app.agents.checkpoints import DEFAULT_CHECKPOINT_LIMIT, DEFAULT_CHECKPOINT_RETENTION
 from app.agents.policy import CONVERSATION_AGENT_ROLE
 from app.domain import RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle
@@ -814,7 +814,11 @@ class RunStore:
         with self._engine.connect() as connection:
             row = connection.execute(select(_session_checkpoints).where(
                 _session_checkpoints.c.execution_id == execution_id)).mappings().first()
-            return {**row["metadata"], "data": base64.b64encode(row["payload"]).decode("ascii")} if row else None
+            if row is None:
+                return None
+            if not isinstance(row["metadata"], Mapping):
+                raise ValueError("Provider checkpoint metadata is invalid")
+            return {**row["metadata"], "data": base64.b64encode(row["payload"]).decode("ascii")}
 
     def session_checkpoint_available(self, execution_id: str) -> bool:
         with self._engine.connect() as connection:
@@ -822,18 +826,98 @@ class RunStore:
                 _session_checkpoints.c.execution_id == execution_id)).scalar_one_or_none()
             return metadata is not None and metadata["size"] <= self.checkpoint_max_bytes
 
+    def conversation_checkpoint_usage(self, session_id: str) -> dict[str, int]:
+        """Physical retained bytes, without reading or exposing transcripts."""
+        with self._engine.connect() as connection:
+            count, size = connection.execute(select(func.count(), func.coalesce(func.sum(
+                func.length(_session_checkpoints.c.payload)), 0)).select_from(_session_checkpoints.join(
+                    _conversation_turns, _conversation_turns.c.execution_id == _session_checkpoints.c.execution_id
+                )).where(_conversation_turns.c.session_id == session_id)).one()
+            return {"count": count, "compressed_bytes": size}
+
+    def prune_conversation_checkpoints(self, session_id: str) -> int:
+        """Idempotent GC; current and recoverable references always win over retention."""
+        with self._engine.begin() as connection:
+            return self._prune_conversation_checkpoints(connection, session_id)
+
+    def _prune_conversation_checkpoints(self, connection: Connection, session_id: str) -> int:
+        # Serialize with the session CAS/finalization, including on SQLite (write first).
+        connection.execute(update(_agent_conversations).where(
+            _agent_conversations.c.id == session_id).values(id=session_id))
+        current = connection.execute(select(_agent_conversations.c.checkpoint_execution_id).where(
+            _agent_conversations.c.id == session_id)).scalar_one_or_none()
+        if current is None:
+            return 0  # No replacement was confirmed: never garbage-collect the last valid state.
+        replacement = connection.execute(select(_session_checkpoints).where(
+            _session_checkpoints.c.execution_id == current)).mappings().first()
+        if replacement is None or not isinstance(replacement["metadata"], Mapping):
+            return 0
+        # Damage discovered later must not turn maintenance into loss of an older valid state.
+        import base64
+        from app.agents.checkpoints import ProviderCheckpoint
+        from app.agents.codex_sessions import validate_codex_checkpoint
+        try:
+            validate_codex_checkpoint(ProviderCheckpoint.model_validate({**replacement["metadata"],
+                "data": base64.b64encode(replacement["payload"]).decode("ascii")}), self.checkpoint_max_bytes)
+        except ValueError:
+            return 0
+        protected = set(connection.execute(select(_agent_conversations.c.checkpoint_execution_id)).scalars())
+        protected.update(connection.execute(select(_agent_conversations.c.active_execution_id)).scalars())
+        for row in connection.execute(select(_task_executions.c.execution_id, _task_executions.c.spec).where(
+            (_task_executions.c.status.in_(("QUEUED", "RUNNING"))) |
+            ((_task_executions.c.runtime_backend.in_(("docker", "kubernetes"))) &
+             _task_executions.c.runtime_cleaned_at.is_(None)))).mappings():
+            protected.add(row["execution_id"])
+            continuation = row["spec"].get("continuation")
+            if continuation:
+                protected.add(continuation["checkpoint_execution_id"])
+        candidates = list(connection.execute(select(_session_checkpoints.c.execution_id).join(
+            _conversation_turns, _conversation_turns.c.execution_id == _session_checkpoints.c.execution_id
+        ).join(_task_executions, _task_executions.c.execution_id == _session_checkpoints.c.execution_id).where(
+            _conversation_turns.c.session_id == session_id).order_by(_task_executions.c.attempt.desc())).scalars())
+        previous = [eid for eid in candidates if eid != current]
+        protected.update(previous[:self.checkpoint_retention_count])
+        obsolete = set(candidates) - protected
+        if not obsolete:
+            return 0
+        return connection.execute(delete(_session_checkpoints).where(
+            _session_checkpoints.c.execution_id.in_(obsolete))).rowcount
+
     def list_agent_conversations(self, limit: int = 50) -> list[str]:
         with self._engine.connect() as connection:
             return list(connection.execute(select(_agent_conversations.c.id).order_by(
                 _agent_conversations.c.updated_at.desc()).limit(limit)).scalars())
 
+    def conversation_revision(self, session_id: str) -> str:
+        """Cheap durable SSE change detection; no history, logs or checkpoint blobs."""
+        with self._engine.connect() as connection:
+            session = connection.execute(select(_agent_conversations.c.updated_at).where(
+                _agent_conversations.c.id == session_id)).scalar_one_or_none()
+            turns = select(_conversation_turns.c.execution_id).where(_conversation_turns.c.session_id == session_id)
+            executions = connection.execute(select(_task_executions.c.execution_id, _task_executions.c.status,
+                _task_executions.c.runtime_id, _task_executions.c.runtime_cleaned_at, _task_executions.c.publication_status,
+                _task_executions.c.validation_status, _task_executions.c.result_commit_sha,
+                _task_executions.c.error).where(_task_executions.c.execution_id.in_(turns)).order_by(
+                    _task_executions.c.execution_id)).all()
+            workflows = connection.execute(select(_workflow_runs.c.id, _workflow_runs.c.status,
+                _workflow_runs.c.finished_at, _workflow_runs.c.current_step).where(
+                    _workflow_runs.c.execution_id.in_(turns)).order_by(_workflow_runs.c.id)).all()
+            steps = connection.execute(select(_step_runs.c.id, _step_runs.c.status, _step_runs.c.exit_code).join(
+                _workflow_runs, _step_runs.c.workflow_run_id == _workflow_runs.c.id).where(
+                    _workflow_runs.c.execution_id.in_(turns)).order_by(_step_runs.c.id)).all()
+            events = connection.execute(select(func.max(_events.c.id)).where(_events.c.work_item_id.in_(
+                select(_task_executions.c.work_item_db_id).where(_task_executions.c.execution_id.in_(turns))
+            ))).scalar_one()
+            return hashlib.sha256(repr((session, executions, workflows, steps, events)).encode()).hexdigest()
+
     def _save_session_checkpoint(self, connection: Connection, execution_id: str, value: Mapping[str, Any]) -> None:
         import base64
 
         from app.agents.checkpoints import ProviderCheckpoint
+        from app.agents.codex_sessions import validate_codex_checkpoint
 
         checkpoint = ProviderCheckpoint.model_validate(value)
-        checkpoint.unpack(self.checkpoint_max_bytes)
+        validate_codex_checkpoint(checkpoint, self.checkpoint_max_bytes)
         session = connection.execute(select(_agent_conversations).join(_conversation_turns,
             _conversation_turns.c.session_id == _agent_conversations.c.id).where(
             _conversation_turns.c.execution_id == execution_id)).mappings().first()
@@ -844,6 +928,8 @@ class RunStore:
         continuation = execution["spec"].get("continuation")
         if continuation and checkpoint.provider_session_id != continuation["provider_session_id"]:
             raise ValueError("Resumed provider returned a different session identity")
+        if continuation and continuation["session_id"] != session["id"]:
+            raise ValueError("Checkpoint execution belongs to another conversation")
         if "codex_cli" not in execution["spec"].get("agent_provider", {}).values():
             raise ValueError("Checkpoint provider does not match the execution")
         previous = connection.execute(select(_session_checkpoints.c.metadata).where(
@@ -880,6 +966,14 @@ class RunStore:
                 _agent_conversations.c.id == session_id)).mappings().one()
             initial = connection.execute(select(_task_executions).where(
                 _task_executions.c.execution_id == session["initial_execution_id"])).mappings().one()
+            # CAS protects concurrency; validate both references before committing a new turn.
+            owned = set(connection.execute(select(_conversation_turns.c.execution_id).where(
+                _conversation_turns.c.session_id == session_id)).scalars())
+            if not {spec["continuation"]["previous_execution_id"], spec["continuation"]["checkpoint_execution_id"]} <= owned:
+                raise ValueError("Continuation references another conversation")
+            if connection.execute(select(_session_checkpoints.c.execution_id).where(
+                _session_checkpoints.c.execution_id == spec["continuation"]["checkpoint_execution_id"])).first() is None:
+                raise ValueError("Continuation checkpoint is missing")
             connection.execute(insert(_task_executions).values(execution_id=execution_id,
                 source=initial["source"], connection_id=initial["connection_id"], work_item_id=initial["work_item_id"],
                 work_item_db_id=initial["work_item_db_id"], attempt=spec["attempt"], base_commit_sha=spec["base_commit_sha"],
@@ -892,7 +986,7 @@ class RunStore:
                 role="user", content=redact_output(spec["continuation"]["message"]), created_at=_now()))
 
     def finalize_conversation_turn(self, execution_id: str) -> None:
-        """Publish conversation results after checkpoint durability, before runtime cleanup."""
+        """Publish task and conversation results before runtime cleanup."""
         with self._engine.begin() as connection:
             session = connection.execute(select(_agent_conversations).join(_conversation_turns,
                 _conversation_turns.c.session_id == _agent_conversations.c.id).where(
@@ -909,7 +1003,6 @@ class RunStore:
                 .join(_workflow_runs, _step_runs.c.workflow_run_id == _workflow_runs.c.id).where(
                 _workflow_runs.c.execution_id == execution_id).order_by(_agent_runs.c.id)).mappings().all()
             resumed = execution["spec"].get("continuation")
-            # Missing checkpoint after an actual resumable invocation preserves the runtime for recovery.
             self._require_conversation_checkpoint(connection, execution_id)
             agent = next((a for a in reversed(agents) if checkpoint and a["session_id"] == checkpoint["provider_session_id"]), None)
             if checkpoint and agent is None and resumed is None:
@@ -927,10 +1020,17 @@ class RunStore:
                               agent_role=agent["role"] if agent else resumed["agent_role"])
             elif resumed:
                 # A failed turn with unknown provider state must never resume an older checkpoint silently.
-                values["provider_session_id"] = None
+                values.update(
+                    provider=agent["backend"] if agent else session["provider"],
+                    provider_session_id=agent["session_id"] if agent else None,
+                )
             elif agent:
-                values["provider"] = agent["backend"]
+                values.update(
+                    provider=agent["backend"],
+                    provider_session_id=agent["session_id"],
+                )
             connection.execute(update(_agent_conversations).where(_agent_conversations.c.id == session["id"]).values(**values))
+            self._prune_conversation_checkpoints(connection, session["id"])
 
     def _require_conversation_checkpoint(self, connection: Connection, execution_id: str) -> None:
         execution = connection.execute(select(_task_executions).join(_conversation_turns,
@@ -1196,10 +1296,14 @@ class RunStore:
         self, database: Path | str | URL, *, initialize_schema: bool = True,
         on_event: Callable[[int], None] | None = None,
         checkpoint_max_bytes: int = DEFAULT_CHECKPOINT_LIMIT,
+        checkpoint_retention_count: int = DEFAULT_CHECKPOINT_RETENTION,
     ):
         if type(checkpoint_max_bytes) is not int or not 0 < checkpoint_max_bytes <= 64 * 1024 * 1024:
             raise ValueError("agent_sessions.checkpoint_max_bytes must be between 1 and 67108864")
         self.checkpoint_max_bytes = checkpoint_max_bytes
+        if type(checkpoint_retention_count) is not int or not 0 <= checkpoint_retention_count <= 100:
+            raise ValueError("agent_sessions.checkpoint_retention_count must be between 0 and 100")
+        self.checkpoint_retention_count = checkpoint_retention_count
         self._on_event = on_event
         database_url: str | URL
         if isinstance(database, URL) or isinstance(database, str) and "://" in database:
@@ -2352,6 +2456,10 @@ class RunStore:
                     _task_executions.c.status.not_in(("QUEUED", "RUNNING")),
                 )),
             ))
+            session_id = connection.execute(select(_conversation_turns.c.session_id).where(
+                _conversation_turns.c.execution_id == execution_id)).scalar_one_or_none()
+            if session_id:
+                self._prune_conversation_checkpoints(connection, session_id)
 
     def save_execution_pull_request(self, execution_id: str, value: Mapping[str, Any]) -> None:
         """Keep the publication identity immutable while allowing draft promotion."""
@@ -3479,7 +3587,8 @@ def open_run_store(
         if not isinstance(database_url, str) or not database_url.strip():
             raise ValueError("database_url must be a nonempty SQLAlchemy URL")
         store = RunStore(make_url(database_url), initialize_schema=initialize_schema, on_event=on_event,
-                         checkpoint_max_bytes=config.get("agent_sessions", {}).get("checkpoint_max_bytes", DEFAULT_CHECKPOINT_LIMIT))
+                         checkpoint_max_bytes=config.get("agent_sessions", {}).get("checkpoint_max_bytes", DEFAULT_CHECKPOINT_LIMIT),
+                         checkpoint_retention_count=config.get("agent_sessions", {}).get("checkpoint_retention_count", DEFAULT_CHECKPOINT_RETENTION))
     else:
         database_path = config.get("database_path", "data/orchestrator.db")
         if not isinstance(database_path, str) or not database_path.strip():
@@ -3490,6 +3599,7 @@ def open_run_store(
             initialize_schema=initialize_schema,
             on_event=on_event,
             checkpoint_max_bytes=config.get("agent_sessions", {}).get("checkpoint_max_bytes", DEFAULT_CHECKPOINT_LIMIT),
+            checkpoint_retention_count=config.get("agent_sessions", {}).get("checkpoint_retention_count", DEFAULT_CHECKPOINT_RETENTION),
         )
 
     if recover:

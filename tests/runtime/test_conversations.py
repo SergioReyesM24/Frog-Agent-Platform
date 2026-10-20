@@ -25,6 +25,7 @@ from .test_runner_protocol import prepare_store
 
 @pytest.fixture
 def ready_session(tmp_path, execution_context, monkeypatch):
+    monkeypatch.setattr("app.agents.codex_sessions.codex_runtime_version", lambda: "0.162.1")
     item, spec, local = execution_context
     spec = spec.model_copy(
         update={
@@ -68,7 +69,7 @@ def ready_session(tmp_path, execution_context, monkeypatch):
         json.dumps({"type": "session_meta", "payload": {"id": sid}}).encode()
         + b"\nopaque provider transcript\n"
     )
-    checkpoint = ProviderCheckpoint.pack(sid, raw, host.checkpoint_max_bytes)
+    checkpoint = ProviderCheckpoint.pack(sid, raw, host.checkpoint_max_bytes, provider_version="0.162.1")
     history = worker.export_execution_history(spec.execution_id)
     history["session_checkpoint"] = checkpoint.model_dump()
     host.apply_runner_event(
@@ -237,14 +238,15 @@ def test_codec_checks_corruption_size_and_decompression_bombs():
 
 
 def test_provider_capture_restores_only_one_rollout(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.agents.codex_sessions.codex_runtime_version", lambda: "0.162.1")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
     sid = str(uuid4())
     raw = (
         json.dumps({"type": "session_meta", "payload": {"id": sid}}).encode()
         + b"\nopaque\n"
     )
-    checkpoint = ProviderCheckpoint.pack(sid, raw, 10000)
-    restore_codex_session(checkpoint, 10000)
+    checkpoint = ProviderCheckpoint.pack(sid, raw, 10000, provider_version="0.162.1")
+    restore_codex_session(checkpoint, 10000, expected_session_id=sid)
     (tmp_path / "home" / "auth.json").write_text("must not be captured")
     captured = capture_codex_session(sid, 10000)
     assert captured.unpack(10000) == raw
@@ -263,6 +265,7 @@ def test_provider_configuration_change_is_unavailable(ready_session):
 def test_capture_rejects_credentials_without_mutating_the_rollout(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr("app.agents.codex_sessions.codex_runtime_version", lambda: "0.162.1")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("OPENAI_API_KEY", "known-secret-not-for-checkpoints")
     sid = str(uuid4())
@@ -270,7 +273,7 @@ def test_capture_rejects_credentials_without_mutating_the_rollout(
         json.dumps({"type": "session_meta", "payload": {"id": sid}}).encode()
         + b"\nknown-secret-not-for-checkpoints\n"
     )
-    restore_codex_session(ProviderCheckpoint.pack(sid, raw, 10000), 10000)
+    restore_codex_session(ProviderCheckpoint.pack(sid, raw, 10000, provider_version="0.162.1"), 10000, expected_session_id=sid)
     with pytest.raises(ValueError, match="credential"):
         capture_codex_session(sid, 10000)
     assert next((tmp_path / "home" / "sessions").rglob("*.jsonl")).read_bytes() == raw

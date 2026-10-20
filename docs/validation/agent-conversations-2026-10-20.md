@@ -1,5 +1,7 @@
 # Validación de conversaciones de agentes — 20 de octubre de 2026
 
+Este informe corresponde a la implementación inicial. El endurecimiento posterior y su excepción pendiente de transporte están en el [informe de cierre](agent-conversations-hardening-closeout.md).
+
 Implementación y arquitectura: [guía de conversaciones](../guides/agent-conversations.md).
 
 ## Informe funcional

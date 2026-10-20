@@ -49,18 +49,26 @@ def test_linear_ready_issue_query_uses_team_project_and_label_filters():
     assert "IssueFilter!" in payload["query"]
 
 
-def test_linear_poller_attempts_each_ready_issue_only_once(tmp_path):
+def test_linear_poller_retries_an_attempted_issue_when_ready_label_is_readded(tmp_path):
     store = RunStore(tmp_path / "runs.sqlite")
+    issue_labels = {"issue-1": "agent-ready", "issue-2": "agent-ready"}
 
     class Client:
         connection_id = "workspace-1"
 
         def ready_issue_ids(self, team_id, label, project_id):
             assert (team_id, label, project_id) == ("team-1", "agent-ready", None)
-            return ["issue-1", "issue-2"]
+            return [
+                issue_id
+                for issue_id, current_label in issue_labels.items()
+                if current_label == label
+            ]
 
         def change_issue_label(self, issue_id, team_id, expected, replacement):
             transitions.append((issue_id, expected, replacement))
+            if issue_labels[issue_id] != expected:
+                return False
+            issue_labels[issue_id] = replacement
             return True
 
         def close(self):
@@ -86,9 +94,19 @@ def test_linear_poller_attempts_each_ready_issue_only_once(tmp_path):
     asyncio.run(poller._poll_once())
 
     assert calls == ["issue-1", "issue-2"]
+    assert issue_labels == {"issue-1": "agent-done", "issue-2": "agent-failed"}
+
+    # Re-adding the ready label is an explicit retry, even though this issue
+    # already has a durable poll cursor from its failed attempt.
+    issue_labels["issue-2"] = "agent-ready"
+    asyncio.run(poller._poll_once())
+
+    assert calls == ["issue-1", "issue-2", "issue-2"]
     assert transitions == [
         ("issue-1", "agent-ready", "agent-processing"),
         ("issue-1", "agent-processing", "agent-done"),
+        ("issue-2", "agent-ready", "agent-processing"),
+        ("issue-2", "agent-processing", "agent-failed"),
         ("issue-2", "agent-ready", "agent-processing"),
         ("issue-2", "agent-processing", "agent-failed"),
     ]

@@ -1,5 +1,6 @@
 """Durable progress and host-owned reporting across a disposable worker boundary."""
 
+import asyncio
 import hashlib
 import json
 import sqlite3
@@ -11,13 +12,19 @@ from fastapi.testclient import TestClient
 from app.domain import RunIdentity, WorkItem
 from app.integrations.trackers.jira.task_reporting import JiraTaskReporter
 from app.integrations.trackers.linear.task_reporting import LinearTaskReporter
+from app.run_registry import RunRegistry
 from app.runtime.agent_runner import (
-    AgentExecutionSpec, DockerRunnerContext, LocalRunnerContext, WorkItemInput,
-    _RegistryEventChannel, _workflow_version, run_persisted_execution,
+    AgentExecutionSpec,
+    DockerRunnerContext,
+    LocalRunnerContext,
+    WorkItemInput,
+    _RegistryEventChannel,
+    _workflow_version,
+    run_persisted_execution,
 )
 from app.runtime.events import EVENT_MARKER, RunnerEvent
+from app.runtime.recovery import RuntimeRecoveryWorker
 from app.runtime.reporting import EventTaskReporter
-from app.run_registry import RunRegistry
 from app.storage.persistence import RunStore
 from app.web.server import create_app
 from app.workflows.models import AgentStep, Workflow
@@ -35,7 +42,7 @@ def execution_context(tmp_path):
         id="implement", type="agent", agent="implementer"
     )])
     spec = AgentExecutionSpec(
-        execution_id="execution-1", attempt=1, repository="backend",
+        schema_version=2, execution_id="execution-1", attempt=1, repository="backend",
         repository_url="https://example.invalid/repo.git", base_branch="main",
         base_commit_sha="a" * 40, start_commit_sha="a" * 40,
         expected_remote_head_sha=None, remote_head_observed=True,
@@ -84,7 +91,7 @@ def test_progress_survives_worker_loss_without_final_history(tmp_path, execution
     worker, item_id = prepare_store(tmp_path / "worker.db", item, spec, on_event=transfer)
     run_id = worker.start_workflow(item_id, "change", execution_id=spec.execution_id)
     worker.record_event(item_id, "workflow_started", {"run_id": run_id})
-    step_id = worker.start_step(run_id, "implement", "agent")
+    worker.start_step(run_id, "implement", "agent")
     worker.record_event(item_id, "step_started", {"run_id": run_id, "step_id": "implement"})
     host_run_id = host.list_runs()[0]["id"]
     assert host.get_run(host_run_id)["steps"][0]["status"] == "RUNNING"
@@ -221,6 +228,7 @@ def test_reports_are_published_by_host_and_replayed_once(tmp_path, execution_con
 @pytest.mark.parametrize("source", ["linear", "jira"])
 def test_container_task_never_constructs_tracker_clients(execution_context, source):
     import threading
+
     from app.runner import _run_container_task
 
     item, spec, _ = execution_context
@@ -359,3 +367,44 @@ def test_legacy_executions_migrate_without_inventing_outcomes(tmp_path, executio
     assert snapshot["validation_status"] == snapshot["publication_status"] == "UNKNOWN"
     assert snapshot["result_commit_sha"] is None
     store.close()
+
+
+def test_runtime_recovery_rejects_legacy_spec_as_unsupported(
+    tmp_path, execution_context, caplog
+):
+    item, spec, _local = execution_context
+    legacy = spec.model_dump(mode="json")
+    legacy["schema_version"] = 1
+    legacy.pop("start_commit_sha")
+    legacy.pop("expected_remote_head_sha")
+    legacy.pop("remote_head_observed")
+
+    store = RunStore(tmp_path / "state.db")
+    store.create_task_execution(
+        spec.execution_id,
+        RunIdentity(item.source, item.connection_id, item.external_id),
+        spec.attempt,
+        spec.base_commit_sha,
+        legacy,
+    )
+    store.update_task_execution(spec.execution_id, "RUNNING")
+    store.update_task_execution_runtime(spec.execution_id, "docker", "container-1")
+    backend_factory = Mock()
+    recovery = RuntimeRecoveryWorker(
+        store,
+        RunRegistry(),
+        backend_factory,
+        Mock(),
+    )
+
+    async def recover_snapshot():
+        await recovery._recover_until_done(recovery._pending[0])
+
+    try:
+        asyncio.run(recover_snapshot())
+    finally:
+        store.close()
+
+    backend_factory.assert_not_called()
+    assert "unsupported execution spec" in caplog.text
+    assert "schema_version=1" in caplog.text

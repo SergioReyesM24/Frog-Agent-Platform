@@ -1,0 +1,15 @@
+{
+  "image": "frog-agent-runner:conversations",
+  "container_a": "6452661a823ee32ac61c91a91db7a34cd1872cbd71b6d842228d4a107bdc933b",
+  "container_a_removed": true,
+  "provider_version": "2.1.197 (Claude Code)",
+  "status": "blocked",
+  "reason": "authentication_unavailable",
+  "first_home_inventory": [
+    ".claude.json",
+    ".claude/backups/.claude.json.backup.1792507126407",
+    ".claude/projects/-workspace-repo/5086dfa3-79c1-4e80-976c-29d57fc453d7.jsonl"
+  ],
+  "first_home_initial_inventory": [],
+  "context_verified": false
+}

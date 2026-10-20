@@ -12,7 +12,12 @@ from threading import Event
 
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
-from app.runtime.agent_runner import AgentExecutionSpec, resume_persisted_execution
+from app.runtime.agent_runner import (
+    AgentExecutionSpec,
+    UnsupportedAgentExecutionSpecVersion,
+    require_supported_agent_execution_spec_version,
+    resume_persisted_execution,
+)
 from app.runtime.task_runtime import ObservationPaused, TaskRuntimeBackend
 from app.storage.persistence import RunStore
 from app.workflows.tasks import TaskReporter
@@ -56,6 +61,14 @@ class RuntimeRecoveryWorker:
             try:
                 await asyncio.to_thread(self.reconcile, row["execution_id"])
                 return
+            except UnsupportedAgentExecutionSpecVersion as error:
+                LOGGER.error(
+                    "Cannot recover runtime for %s: unsupported execution spec; "
+                    "delete or recreate this execution: %s",
+                    row["execution_id"],
+                    error,
+                )
+                return
             except Exception:
                 LOGGER.exception("Could not reconcile runtime for %s; preserving its execution", row["execution_id"])
                 for _ in range(10):
@@ -67,6 +80,7 @@ class RuntimeRecoveryWorker:
         row = self._store.get_task_execution(execution_id)
         if row is None:
             raise ValueError("Unknown execution during runtime recovery")
+        require_supported_agent_execution_spec_version(row["spec"])
         execution = AgentExecutionSpec.model_validate_json(json.dumps(row["spec"]))
         identity = RunIdentity(execution.work_item.source, execution.work_item.connection_id,
                                execution.work_item.external_id)

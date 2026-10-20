@@ -21,6 +21,11 @@
   //   "base_url": "https://recurso.openai.azure.com/openai/v1",
   //   "model": "nombre-del-deployment"
   // },
+  // Checkpoint actual y dos anteriores; las referencias de recovery siempre se conservan.
+  "agent_sessions": {
+    "checkpoint_max_bytes": 16777216,
+    "checkpoint_retention_count": 2
+  },
   // Workflow predeterminado y workflow para revisiones de PR.
   // Las rutas Jira pueden sobrescribir su rama base; las demás usan jira.base_branch.
   "routing": {

@@ -246,6 +246,7 @@ class RunRegistry:
             "workflow_started",
             "step_started",
             "agent_finished",
+            "agent_activity",
             "step_finished",
             "workflow_finished",
         }:

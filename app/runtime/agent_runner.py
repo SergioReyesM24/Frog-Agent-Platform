@@ -249,12 +249,30 @@ class ConversationContinuation(BaseModel):
     message: str = Field(min_length=1, max_length=100_000)
 
 
+AGENT_EXECUTION_SPEC_SCHEMA_VERSION = 2
+
+
+class UnsupportedAgentExecutionSpecVersion(ValueError):
+    """A persisted task spec uses a schema this worker cannot execute."""
+
+
+def require_supported_agent_execution_spec_version(value: Any) -> None:
+    if not isinstance(value, Mapping):
+        return
+    version = value.get("schema_version")
+    if version != AGENT_EXECUTION_SPEC_SCHEMA_VERSION:
+        raise UnsupportedAgentExecutionSpecVersion(
+            f"Unsupported AgentExecutionSpec schema_version={version!r}; "
+            f"expected {AGENT_EXECUTION_SPEC_SCHEMA_VERSION}"
+        )
+
+
 class AgentExecutionSpec(BaseModel):
     """Portable, durable description of one complete task execution."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    schema_version: Literal[1, 2] = 2
+    schema_version: Literal[2]
     execution_id: str = Field(min_length=1)
     attempt: int = Field(ge=1)
     repository: str = Field(min_length=1)
@@ -281,15 +299,9 @@ class AgentExecutionSpec(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def preserve_legacy_git_start(cls, value: Any) -> Any:
-        """Keep v1 executions pinned to their historic base commit on recovery."""
-        if not isinstance(value, Mapping) or value.get("schema_version", 1) != 1:
-            return value
-        migrated = dict(value)
-        migrated.setdefault("start_commit_sha", migrated.get("base_commit_sha"))
-        migrated.setdefault("expected_remote_head_sha", None)
-        migrated.setdefault("remote_head_observed", False)
-        return migrated
+    def reject_unsupported_schema_version(cls, value: Any) -> Any:
+        require_supported_agent_execution_spec_version(value)
+        return value
 
     @model_validator(mode="after")
     def validate_snapshot_identity(self) -> AgentExecutionSpec:
@@ -339,6 +351,7 @@ class AgentExecutionSpec(BaseModel):
         providers = _agent_providers(plan.workflow, configuration, item.kind)
         workflow_version = _workflow_version(plan.workflow)
         return cls(
+            schema_version=AGENT_EXECUTION_SPEC_SCHEMA_VERSION,
             execution_id=execution_id,
             attempt=attempt,
             repository=item.repository,

@@ -1,0 +1,21 @@
+{
+  "session_id": "0285eed1-1ea0-4517-80cb-6f24b541f59a",
+  "provider_session_id": "01a159cc-4b53-7e61-83db-382ef8b5d145",
+  "runtime_ids": [
+    "f4c3f89acf230a90afb156d03fcc548c8d19abcc221346873e703d3c8cef6713",
+    "53302ca3ef7d1a641b8554a996ea7e9d88df2f56ec8a281ccd7a9e3b4e4ba7e2",
+    "ae2fcb3036a4600bc5bd489bbda2454100f5087eee831931cb73eca8ded4bbb3"
+  ],
+  "turns": 3,
+  "retained_checkpoints": 2,
+  "provider_version": "0.162.1",
+  "commits": [
+    "66cbcd1a928d81e45b9d53f0bd9a615b06a3e7f3",
+    "7beb29a9b8204121f8d7abd69274e8e9abbba787",
+    "be7b59bb4903870640a9500db454c46543f6a38f"
+  ],
+  "same_branch": "agent/CONV-1",
+  "pull_requests": 1,
+  "all_containers_removed": true,
+  "context_verified": true
+}

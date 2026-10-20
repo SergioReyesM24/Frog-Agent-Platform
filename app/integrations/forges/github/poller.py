@@ -136,14 +136,25 @@ class GitHubPoller:
                 intent=intent,
                 new_comment_ids=tuple(comment.id for comment in comments),
             )
-            await self.process(snapshot)
+            try:
+                await self.process(snapshot)
+            except Exception:
+                self._save_cursor(identity, snapshot, previous["comment_id"])
+                raise
+        self._save_cursor(identity, snapshot, previous["comment_id"])
+
+    def _save_cursor(
+        self, identity: str, snapshot: ReviewSnapshot, previous_comment_id: str
+    ) -> None:
+        # Consume this GitHub trigger even when its review fails. A later
+        # commit or human comment is a new trigger and can start another run.
         latest_comment = max(
             (
                 int(comment.id)
                 for comment in snapshot.comments
                 if comment.id.isdecimal() and generated_marker(comment.body) is None
             ),
-            default=int(previous["comment_id"]),
+            default=int(previous_comment_id),
         )
         self.store.set_poll_cursor(
             _CURSOR_SOURCE,
@@ -151,8 +162,8 @@ class GitHubPoller:
             True,
             json.dumps(
                 {
-                    "base_sha": base_sha,
-                    "head_sha": head_sha,
+                    "base_sha": snapshot.base_sha,
+                    "head_sha": snapshot.head_sha,
                     "comment_id": str(latest_comment),
                 },
                 separators=(",", ":"),

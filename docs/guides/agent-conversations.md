@@ -6,7 +6,7 @@ Una conversación durable agrupa varias ejecuciones. Cada mensaje posterior crea
 
 El camino remoto implementado es **Codex CLI 0.162.1**, con Docker y Kubernetes. Se conserva la integración CLI y su política no interactiva. No se ha migrado a un SDK ni a otra API.
 
-Claude sigue funcionando para tareas y reviews normales y conserva su reanudación local histórica. Su cold resume remoto devuelve `provider_not_supported`: todavía falta validar experimentalmente su conjunto mínimo de archivos y añadir captura/restauración. No se presenta un ID de Claude como prueba de que pueda restaurarse.
+Claude sigue funcionando para tareas y reviews normales y conserva su reanudación local histórica. Su cold resume remoto devuelve `provider_not_supported`. El probe real de Claude 2.1.197 quedó bloqueado por autenticación en un contenedor limpio; no hay evidencia de continuidad A→B ni de un conjunto mínimo suficiente. No se presenta un ID de Claude como prueba de que pueda restaurarse.
 
 El backend local conserva la acción histórica de terminal/workspace retenido. Este MVP no convierte esa acción en ejecución de un nuevo turno local. La conversación remota no usa esa implementación.
 
@@ -44,7 +44,7 @@ El rollout sigue siendo contenido opaco del proveedor. Solo el adaptador Codex c
 
 ## Checkpoint en RunStore
 
-El sobre versionado contiene `version=1`, `format=codex-rollout-v1`, `provider`, `provider_session_id`, `compression=gzip`, tamaño original, tamaño comprimido y SHA-256 de los bytes comprimidos. En DB el payload es binario; en el transporte JSON se representa mediante base64.
+El sobre versionado contiene `version=1`, `format=codex-rollout-v1`, `provider`, `provider_session_id`, `provider_version` leída de `codex --version`, `compression=gzip`, tamaño original, tamaño comprimido y SHA-256 de los bytes comprimidos. En DB el payload es binario; en el transporte JSON se representa mediante base64.
 
 La compresión usa un timestamp fijo para producir el mismo payload al repetir una captura. Se verifican tamaño comprimido, checksum, tamaño descomprimido exacto y final del stream. La descompresión está acotada y rechaza datos concatenados y bombas de compresión.
 
@@ -53,16 +53,17 @@ Configuración opcional:
 ```json
 {
   "agent_sessions": {
-    "checkpoint_max_bytes": 16777216
+    "checkpoint_max_bytes": 16777216,
+    "checkpoint_retention_count": 2
   }
 }
 ```
 
 El límite aplica al tamaño original y comprimido; por defecto son 16 MiB y se permite configurar entre 1 byte y 64 MiB. La misma configuración llega al worker. Un checkpoint inválido o demasiado grande no habilita resume ni permite limpiar un runtime que todavía lo necesita.
 
-Se selecciona únicamente el rollout de la sesión. La captura rechaza credenciales conocidas del entorno si aparecen literalmente en el contenido; nunca reescribe silenciosamente un transcript para ocultarlas. El navegador no recibe payloads, runtime tokens ni configuración del bootstrap. Los chunks de transporte que contienen un checkpoint se sustituyen por una marca tras importarlos, conservando sus hashes de replay; así el contenido se conserva una vez en la tabla binaria, no también indefinidamente en los chunks.
+Se selecciona únicamente el rollout de la sesión. Codex CLI se inicia con `shell_environment_policy.ignore_default_excludes=false`, para que los comandos lanzados por el agente filtren automáticamente variables cuyo nombre contiene `KEY`, `SECRET` o `TOKEN`; la clave del proveedor sigue disponible para autenticar al propio CLI. La captura mantiene una segunda comprobación y rechaza credenciales conocidas del entorno si aparecen literalmente en el contenido; nunca reescribe silenciosamente un transcript para ocultarlas. El navegador no recibe payloads, runtime tokens ni configuración del bootstrap. Los logs diagnósticos no imprimen el checkpoint, pero las tramas del transporte actual de historial lo incluyen comprimido/base64 en stdout y, por tanto, en Docker/Pod logs. Base64 no es cifrado: esos logs deben protegerse como transcripts. Esta excepción al requisito literal de no payload en logs está pendiente de decisión en el informe de cierre; no se cambió el transporte general. Los chunks de transporte que contienen un checkpoint se sustituyen por una marca tras importarlos, conservando sus hashes de replay; así el contenido se conserva una vez en la tabla binaria, no también indefinidamente en los chunks.
 
-Un checkpoint puede avanzar mientras su ejecución sigue activa, por ejemplo si el workflow invoca más de una vez el mismo rol. Una ejecución terminal no admite reemplazarlo. Cada turno conserva su checkpoint en la DB; la retención/purga histórica no se automatiza en este MVP. Backups, permisos y cifrado en reposo corresponden a la operación de PostgreSQL/SQLite. El checksum no es cifrado. Los transcripts contienen contenido de código y conversación y deben recibir la misma protección que la DB.
+Un checkpoint puede avanzar mientras su ejecución sigue activa, por ejemplo si el workflow invoca más de una vez el mismo rol. Una ejecución terminal no admite reemplazarlo. Se conserva el checkpoint actual y hasta `checkpoint_retention_count` anteriores (por defecto 2; rango 0–100). Las referencias activas o recuperables pueden superar ese límite. El GC idempotente corre en RunStore al finalizar y al confirmar cleanup, siempre después de confirmar un reemplazo. Protege todas las referencias actuales/activas y los checkpoints de entrada y salida de ejecuciones QUEUED/RUNNING o remotas sin cleanup confirmado. Si el actual falta o está corrupto, no elimina anteriores. `prune_conversation_checkpoints(id)` permite repetir mantenimiento sin scheduler; `conversation_checkpoint_usage(id)` devuelve count y bytes comprimidos sin contenido. Backups, permisos y cifrado en reposo corresponden a la operación de PostgreSQL/SQLite. PostgreSQL/SQLite y sus backups contienen datos sensibles: requieren los controles de acceso y cifrado del entorno de despliegue. El checksum no es cifrado. Los transcripts contienen contenido de código y conversación y deben recibir la misma protección que la DB.
 
 ## Secuencia de ejecución y cleanup
 
@@ -77,7 +78,7 @@ agent termina
 → cleanup del runtime
 ```
 
-`finish_task_execution` exige el checkpoint requerido antes de cerrar el turno remoto. `finalize_conversation_turn` actualiza la conversación antes del cleanup. La prueba de fallo de DB demuestra que no se limpia el contenedor y que recovery adopta el mismo runtime, confirma el checkpoint y solo entonces limpia.
+`finish_task_execution` exige el checkpoint requerido antes de cerrar el turno remoto. `finalize_conversation_turn` confirma mensajes y referencia actual antes de cleanup. Si PostgreSQL falla o falta el checkpoint requerido, el supervisor preserva el runtime; recovery adopta el mismo intento y repite la importación/finalización. La captura fallida no autoriza a limpiar el runtime ni a reutilizar silenciosamente estado anterior.
 
 Si una continuación falla antes de restaurar/invocar al agente, el input todavía contiene el checkpoint anterior íntegro y puede confirmarse como estado sin modificar. Si existe un rollout nuevo pero es inválido, demasiado grande o contiene credenciales, no se sustituye por el anterior.
 
@@ -118,7 +119,7 @@ El POST usa `X-Requested-With: XMLHttpRequest` y rechaza un Origin diferente. Se
 
 La vista está integrada en `/runs?session_id=...`. Desde una ejecución remota aparece **Continue conversation**. Distingue mensajes del usuario/agente, herramientas, comandos, cambios, pruebas y estado de ejecución. La consola técnica es de lectura y conserva enlaces al detalle de ejecución.
 
-Se elige SSE porque solo hace falta enviar eventos del servidor al navegador. Los mensajes se envían mediante POST. Cada conexión empieza con un snapshot completo de DB y el cliente también hace GET al refrescar/reconectar. No depende de eventos en memoria ni de un cursor irrecuperable. No hay PTY, stdin web ni WebSocket adicional.
+Se elige SSE porque solo hace falta enviar eventos del servidor al navegador. Los mensajes se envían mediante POST. Cada conexión empieza con un snapshot completo de DB y el cliente también hace GET al refrescar/reconectar. Antes de reconstruir historial, SSE consulta una revisión durable de metadata de conversación, ejecuciones, steps y eventos. Un heartbeat sin cambios no carga transcripts/logs ni reconstruye snapshots. Al cambiar la revisión se sigue enviando un snapshot completo; el coste de enviarlo crece con la conversación. No depende de eventos en memoria ni de un cursor irrecuperable. No hay PTY, stdin web ni WebSocket adicional.
 
 Las aprobaciones siguen la política no interactiva actual. Un futuro sistema podría usar acciones pendientes durables y approve/reject HTTP; no se implementa en este hito.
 
@@ -129,3 +130,21 @@ No se crea ningún `Protocol` nuevo ni `SessionCheckpointStore`. Se amplía el t
 No hay S3, dependencia AWS, PVC, Pod persistente, shell/terminal remota, SSH, `kubectl exec`, `pods/exec`, permisos Kubernetes adicionales ni credenciales del control plane en runners. Cada Job sigue usando `restartPolicy: Never`, `emptyDir` y el RBAC existente.
 
 Ver resultados y límites de las pruebas en [la validación](../validation/agent-conversations-2026-10-20.md).
+
+## Compatibilidad de versiones
+
+La captura lee la versión real del ejecutable instalado una vez por proceso worker. El payload no se transforma. Antes de escribir el rollout en el nuevo home se exige el mismo `provider_version` y `format=codex-rollout-v1`; no se infiere compatibilidad entre releases. Una incompatibilidad aborta antes de resume y preserva el input durable. No hay matriz especulativa de versiones.
+
+Los checkpoints históricos sin `provider_version` siguen almacenados, pero GET/POST devuelven `provider_version_incompatible`. No se inventa su versión a partir del tag de imagen ni se reescribe su metadata. Para tener preflight antes de lanzar un runtime durante un upgrade puede declararse `agent_sessions.provider_versions.codex_cli` con la versión esperada de la imagen. Sin esa declaración el control plane no conoce el binario remoto: GET comprueba versión presente e integridad, y el worker compara siempre con la versión real antes de restore. Availability es preflight; no promete comprobar un ejecutable remoto sin arrancarlo.
+
+Branch/SHA se verifican en el worker contra Git con el contrato existente. No se añade acceso Git desde GET ni una segunda política de branches. La API añade `execution_status` a cada mensaje: salida assistant no implica que el turno ni sus tests hayan terminado correctamente.
+
+## Probes y siguientes hitos
+
+`python scripts/probe_claude_cold_resume.py --image IMAGEN --report INFORME.json` ejecuta Claude real en home vacío, sin montar credenciales, caches ni repositorio. Solo si A responde con autenticación válida se elimina A y se ensaya B con un único transcript candidato bajo projects. El probe no habilita soporte de producto automáticamente. El resultado actual es [authentication_unavailable](../validation/claude-cold-resume-probe.json); falta una credencial Anthropic válida, roundtrip del nonce, minimización confirmada y E2E de producto Docker/Kubernetes. No se fabricó la segunda mitad de la prueba.
+
+Event transport HTTP/ACK es otro hito: `RunnerEvent → HTTP autenticado → commit DB → ACK`, con replay/deduplicación, backpressure y reconexión. Aquí continúa el transporte de logs existente. Varias réplicas también quedan fuera: el CAS de sesión evita dos turnos simultáneos, pero no coordina supervisores, publicadores, polling ni admisión global. Hace falta ownership/leases/fencing y pruebas split-brain antes de subir replicas.
+
+Para EKS se deja el [procedimiento opt-in](agent-conversations-eks-validation.md). Este trabajo no crea infraestructura AWS ni ejecuta pruebas allí.
+
+Informe del cierre: [auditoría y validación](../validation/agent-conversations-hardening-closeout.md).

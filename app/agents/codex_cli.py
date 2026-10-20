@@ -50,18 +50,22 @@ class CodexCliSettings:
         )
 
     def config_overrides(self) -> tuple[str, ...]:
-        if self.provider != "azure":
-            return ()
-        assert self.model is not None and self.base_url is not None
-        values = (
-            ("model", self.model),
-            ("model_provider", "azure"),
-            ("model_providers.azure.name", "Azure OpenAI"),
-            ("model_providers.azure.base_url", self.base_url),
-            ("model_providers.azure.env_key", self.credential_environment),
-            ("model_providers.azure.wire_api", "responses"),
-            ("model_providers.azure.requires_openai_auth", False),
+        # Codex needs its provider key in its own environment, but shell tools
+        # should not inherit variables named like credentials into transcripts.
+        values: tuple[tuple[str, str | bool], ...] = (
+            ("shell_environment_policy.ignore_default_excludes", False),
         )
+        if self.provider == "azure":
+            assert self.model is not None and self.base_url is not None
+            values += (
+                ("model", self.model),
+                ("model_provider", "azure"),
+                ("model_providers.azure.name", "Azure OpenAI"),
+                ("model_providers.azure.base_url", self.base_url),
+                ("model_providers.azure.env_key", self.credential_environment),
+                ("model_providers.azure.wire_api", "responses"),
+                ("model_providers.azure.requires_openai_auth", False),
+            )
         return tuple(
             argument
             for key, value in values

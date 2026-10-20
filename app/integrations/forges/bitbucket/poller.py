@@ -189,25 +189,27 @@ class BitbucketPoller:
             ),
             default=(0, 0),
         )
-        if initial or latest_request > request_position:
-            await self.process(context, initial, new_comments)
-        # A resolution updates the existing comment, without necessarily creating
-        # a new activity. Save its own cursor only after successful publication.
-        self.store.set_poll_cursor(
-            _REQUEST_SOURCE,
-            ref.external_id,
-            True,
-            _encode_cursor(max(latest_request, request_position)),
-            connection_id=self.connection_id,
-        )
         latest_position = max(context.latest_activity_cursor, cursor_position)
-        self.store.set_poll_cursor(
-            "bitbucket_pr",
-            ref.external_id,
-            True,
-            _encode_cursor(latest_position),
-            connection_id=self.connection_id,
-        )
+        try:
+            if initial or latest_request > request_position:
+                await self.process(context, initial, new_comments)
+        finally:
+            # A failed review consumes its trigger. Another review requires a
+            # later resolution of the explicit "request another review" comment.
+            self.store.set_poll_cursor(
+                _REQUEST_SOURCE,
+                ref.external_id,
+                True,
+                _encode_cursor(max(latest_request, request_position)),
+                connection_id=self.connection_id,
+            )
+            self.store.set_poll_cursor(
+                "bitbucket_pr",
+                ref.external_id,
+                True,
+                _encode_cursor(latest_position),
+                connection_id=self.connection_id,
+            )
 
     def _is_other_human_comment(self, comment: dict[str, Any]) -> bool:
         text = comment_text(comment).strip()

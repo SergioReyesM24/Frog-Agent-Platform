@@ -43,7 +43,7 @@ Al guardar, el asistente muestra el comando de ejecución. Después de cerrar la
 python -m app run --config config.json
 ```
 
-Linear consulta el team (y proyecto opcional) configurado y procesa una sola vez cada issue que tenga la etiqueta de activación. GitHub consulta las PR abiertas del repositorio con una solicitud de revisión para el usuario del token; ejecuta el workflow común en un worktree aislado y vuelve a revisar cambios de código o comentarios nuevos. Los cursores locales evitan repetir issues y revisiones sin cambios.
+Linear consulta el team (y proyecto opcional) configurado y procesa una sola vez cada issue que tenga la etiqueta de activación. GitHub consulta las PR abiertas del repositorio con una solicitud de revisión para el usuario del token; ejecuta el workflow común en un worktree aislado y vuelve a revisar cambios de código o comentarios humanos nuevos. Si una review falla, el sondeo consume ese disparador y no repite la misma review en cada ciclo: GitHub requiere un cambio en los SHA base/head o un comentario humano nuevo; Bitbucket requiere resolver de nuevo el comentario generado «solicitar otra revisión». Los cursores locales también evitan repetir issues y revisiones sin cambios.
 
 El token de GitHub necesita leer el repositorio y publicar comentarios de revisión; la prueba de conexión solo verifica identidad y acceso de lectura, sin escribir en la PR. El repo de Git configurado debe corresponder con `owner/repository` y permitir clonar el commit de la PR.
 

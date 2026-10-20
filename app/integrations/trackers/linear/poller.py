@@ -82,17 +82,9 @@ class LinearPoller:
             self.project_id,
         )
         self.last_ready_issues = issues
-        processed = {
-            row["external_id"]
-            for row in self.store.list_poll_cursors(
-                "linear_issue", connection_id=self.connection_id
-            )
-        }
         for issue_id in issues:
             if self._stop.is_set():
                 break
-            if issue_id in processed:
-                continue
             self.current_issue = issue_id
             try:
                 async def process_issue() -> bool | None:
@@ -115,7 +107,8 @@ class LinearPoller:
                 if execution.claimed:
                     if execution.finalized:
                         self.store.mark_tracker_finalized(RunIdentity("linear", self.connection_id, issue_id))
-                    # Failed attempts stay visible for manual recovery, not replay.
+                    # The ready label is the retry signal; the cursor records
+                    # that this issue was attempted but never suppresses it.
                     self.store.set_poll_cursor(
                         "linear_issue",
                         issue_id,

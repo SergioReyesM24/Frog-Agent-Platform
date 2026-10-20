@@ -50,8 +50,10 @@ def test_codex_new_job_same_conversation_and_recovery(
             "stringData": {"azure-key": key},
         },
     )
+    cluster.store.checkpoint_retention_count = 0
     configuration = {
         "agents": {"implementer": {"backend": "codex_cli"}},
+        "agent_sessions": {"checkpoint_retention_count": 0},
         "codex_cli": {
             "provider": "azure",
             "model": "gpt-6-luna",
@@ -64,7 +66,7 @@ def test_codex_new_job_same_conversation_and_recovery(
             "timeout_seconds": 240.0,
             "kubernetes": {
                 "namespace": cluster.namespace,
-                "image_pull_policy": "Never",
+                "image_pull_policy": os.environ.get("FROG_KUBERNETES_IMAGE_PULL_POLICY", "Never"),
                 "secrets": {
                     "AZURE_OPENAI_API_KEY": {"name": "probe-codex", "key": "azure-key"}
                 },
@@ -200,6 +202,9 @@ def test_codex_new_job_same_conversation_and_recovery(
         and final["runtime_id"] != initial["runtime_id"]
     )
     assert final["runtime_cleaned_at"] and final["status"] == "SUCCESS"
+    assert final["result_branch"] == initial["result_branch"]
+    assert final["result_commit_sha"] != initial["result_commit_sha"]
+    _git(["merge-base", "--is-ancestor", initial["result_commit_sha"], final["result_commit_sha"]], cluster.bare)
     assert service.snapshot(sid)["provider_session_id"] == provider_session_id
     assert len(service.snapshot(sid)["messages"]) == 4
     durable_view = httpx.get(f"{cluster.http_url}/api/agent-sessions/{sid}").json()
@@ -210,6 +215,8 @@ def test_codex_new_job_same_conversation_and_recovery(
         first_snapshot = next(line[6:] for line in events.iter_lines() if line.startswith("data: "))
         assert len(json.loads(first_snapshot)["messages"]) == 4
     assert cluster.store.get_session_checkpoint(eid)
+    assert cluster.store.conversation_checkpoint_usage(sid)["count"] == 1
+    assert cluster.store.get_session_checkpoint(initial["execution_id"]) is None
     assert (
         _git(["show", "agent/TASK-1:kube-resumed.txt"], cluster.bare).strip() == nonce
     )
@@ -240,6 +247,8 @@ def test_codex_new_job_same_conversation_and_recovery(
                 "finished_offline": finished_offline,
                 "context_verified": True,
                 "checkpoint_persisted": True,
+                "provider_version": cluster.store.get_session_checkpoint(eid)["provider_version"],
+                "retained_checkpoints": cluster.store.conversation_checkpoint_usage(sid)["count"],
                 "jobs_and_pods_cleaned": True,
             },
             indent=2,

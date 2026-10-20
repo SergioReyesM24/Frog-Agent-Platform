@@ -6,6 +6,10 @@ it also contains authentication, user configuration, skills and caches.
 
 import json
 import os
+import re
+import shutil
+import subprocess
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
@@ -15,6 +19,41 @@ from app.runtime.redaction import SECRET_ENV_SUFFIXES, redactions
 
 def _session_id(value: str) -> str:
     return str(UUID(value))
+
+
+@lru_cache(maxsize=1)
+def codex_runtime_version() -> str:
+    """Read the installed CLI, never infer compatibility from an image tag."""
+    try:
+        result = subprocess.run(
+            [shutil.which("codex") or "codex", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("Cannot determine Codex runtime version") from error
+    match = re.fullmatch(
+        r"codex-cli (\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)", result.stdout.strip()
+    )
+    if not match:
+        raise ValueError("Cannot determine Codex runtime version")
+    return match[1]
+
+
+def validate_codex_compatibility(
+    checkpoint: ProviderCheckpoint, runtime_version: str | None
+) -> None:
+    # Same-version only until another combination has been experimentally proven.
+    if (
+        checkpoint.provider != "codex_cli"
+        or checkpoint.format != "codex-rollout-v1"
+        or not checkpoint.provider_version
+        or runtime_version is not None
+        and checkpoint.provider_version != runtime_version
+    ):
+        raise ValueError("provider_version_incompatible")
 
 
 def capture_codex_session(session_id: str, limit: int) -> ProviderCheckpoint:
@@ -40,13 +79,36 @@ def capture_codex_session(session_id: str, limit: int) -> ProviderCheckpoint:
         raise ValueError(
             "Codex rollout contains a registered credential; checkpoint rejected"
         )
-    return ProviderCheckpoint.pack(sid, raw, limit)
+    return ProviderCheckpoint.pack(
+        sid, raw, limit, provider_version=codex_runtime_version()
+    )
 
 
-def restore_codex_session(checkpoint: ProviderCheckpoint, limit: int) -> None:
+def validate_codex_checkpoint(
+    checkpoint: ProviderCheckpoint,
+    limit: int,
+    *,
+    expected_session_id: str | None = None,
+) -> bytes:
     sid = _session_id(checkpoint.provider_session_id)
+    if expected_session_id is not None and sid != _session_id(expected_session_id):
+        raise ValueError("Codex checkpoint belongs to another provider session")
     raw = checkpoint.unpack(limit)
     _validate_rollout(raw, sid)
+    return raw
+
+
+def restore_codex_session(
+    checkpoint: ProviderCheckpoint,
+    limit: int,
+    *,
+    expected_session_id: str,
+) -> None:
+    raw = validate_codex_checkpoint(
+        checkpoint, limit, expected_session_id=expected_session_id
+    )
+    validate_codex_compatibility(checkpoint, codex_runtime_version())
+    sid = _session_id(checkpoint.provider_session_id)
     root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
     # A provider-owned relative layout, independent of a previous worker's paths.
     target = (
@@ -66,9 +128,14 @@ def restore_codex_session(checkpoint: ProviderCheckpoint, limit: int) -> None:
 
 def _validate_rollout(raw: bytes, sid: str) -> None:
     # Check identity only. The rest remains opaque and is interpreted by Codex.
-    header = json.loads(raw.split(b"\n", 1)[0])
+    try:
+        header = json.loads(raw.split(b"\n", 1)[0])
+    except (ValueError, UnicodeError):
+        raise ValueError("Invalid Codex rollout identity header") from None
     if (
-        header.get("type") != "session_meta"
-        or header.get("payload", {}).get("id") != sid
+        not isinstance(header, dict)
+        or header.get("type") != "session_meta"
+        or not isinstance(header.get("payload"), dict)
+        or header["payload"].get("id") != sid
     ):
         raise ValueError("Codex rollout belongs to another provider session")

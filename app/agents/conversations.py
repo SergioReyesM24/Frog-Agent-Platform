@@ -7,6 +7,11 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
+from app.agents.checkpoints import ProviderCheckpoint
+from app.agents.codex_sessions import (
+    validate_codex_checkpoint,
+    validate_codex_compatibility,
+)
 from app.domain import RunIdentity
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
@@ -72,10 +77,10 @@ class AgentConversations:
             reason = "local_legacy_resume_only"
         elif session["provider"] != "codex_cli":
             reason = "provider_not_supported"
-        elif (
-            not session["provider_session_id"] or not session["checkpoint_execution_id"]
-        ):
+        elif not session["provider_session_id"]:
             reason = "session_state_missing"
+        elif not session["checkpoint_execution_id"]:
+            reason = "checkpoint_missing"
         elif last["publication_status"] != "PUSHED" or not last["result_commit_sha"]:
             reason = "git_state_not_published"
         elif not session["runtime_policy"]:
@@ -91,10 +96,8 @@ class AgentConversations:
             "codex_cli"
         ) != self.configuration.get("codex_cli"):
             reason = "provider_configuration_changed"
-        elif not self.store.session_checkpoint_available(
-            session["checkpoint_execution_id"]
-        ):
-            reason = "checkpoint_missing"
+        if reason is None:
+            reason = self._checkpoint_unavailable_reason(session)
         activity = []
         for execution in executions:
             history = self.store.get_task_execution_history(execution["execution_id"])
@@ -126,16 +129,43 @@ class AgentConversations:
                         ],
                     }
                 )
+        repository = initial["spec"].get("repository")
+        repository_settings = (
+            self.configuration.get("repositories", {}).get(repository, {})
+            if isinstance(repository, str)
+            else {}
+        )
+        repository_display_name = repository_settings.get("display_name")
+        if (
+            not isinstance(repository_display_name, str)
+            or not repository_display_name.strip()
+        ):
+            repository_display_name = (
+                repository.replace("-", " ").replace("_", " ")
+                if isinstance(repository, str)
+                else None
+            )
         return {
             "id": session_id,
             "provider": session["provider"],
             "provider_session_id": session["provider_session_id"],
             "repository": initial["spec"]["repository"],
+            "repository_display_name": repository_display_name,
             "work_item": initial["spec"]["work_item"]["external_id"],
             "branch": last["result_branch"],
             "status": last["status"],
             "active_execution_id": session["active_execution_id"],
-            "messages": session["messages"],
+            "messages": [
+                {
+                    **message,
+                    "execution_status": next(
+                        e["status"]
+                        for e in executions
+                        if e["execution_id"] == message["execution_id"]
+                    ),
+                }
+                for message in session["messages"]
+            ],
             "created_at": session["created_at"],
             "updated_at": session["updated_at"],
             "resume_available": reason is None,
@@ -162,6 +192,32 @@ class AgentConversations:
             "activity": activity,
         }
 
+    def _checkpoint_unavailable_reason(self, session: dict) -> str | None:
+        try:
+            saved = self.store.get_session_checkpoint(
+                session["checkpoint_execution_id"]
+            )
+            if saved is None:
+                return "checkpoint_missing"
+            checkpoint = ProviderCheckpoint.model_validate(saved)
+            validate_codex_checkpoint(
+                checkpoint,
+                self.store.checkpoint_max_bytes,
+                expected_session_id=session["provider_session_id"],
+            )
+        except ValueError:
+            return "checkpoint_invalid"
+        expected = (
+            self.configuration.get("agent_sessions", {})
+            .get("provider_versions", {})
+            .get("codex_cli")
+        )
+        try:
+            validate_codex_compatibility(checkpoint, expected)
+        except ValueError:
+            return "provider_version_incompatible"
+        return None
+
     async def submit(self, session_id: str, message: str) -> dict:
         if self._stop.is_set():
             raise ConversationUnavailable("Server is shutting down", 503)
@@ -172,17 +228,10 @@ class AgentConversations:
             raise ConversationUnavailable(view["resume_unavailable_reason"])
         session = self.store.get_agent_conversation(session_id)
         assert session is not None
-        from app.agents.checkpoints import ProviderCheckpoint
-
-        try:
-            checkpoint = ProviderCheckpoint.model_validate(
-                self.store.get_session_checkpoint(session["checkpoint_execution_id"])
-            )
-            checkpoint.unpack(self.store.checkpoint_max_bytes)
-            if checkpoint.provider_session_id != session["provider_session_id"]:
-                raise ValueError("Checkpoint identity mismatch")
-        except ValueError as error:
-            raise ConversationUnavailable("checkpoint_invalid") from error
+        # Re-read after the snapshot, using the same rule if another turn advanced it.
+        reason = self._checkpoint_unavailable_reason(session)
+        if reason:
+            raise ConversationUnavailable(reason)
         initial, previous = session["executions"][0], session["executions"][-1]
         identity = RunIdentity(
             previous["source"], previous["connection_id"], previous["work_item_id"]

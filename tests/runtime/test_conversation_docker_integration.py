@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -80,7 +81,7 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
         stderr=subprocess.DEVNULL,
     )
     _wait_for_port(port, daemon)
-    store = RunStore(tmp_path / "state.db")
+    store = RunStore(tmp_path / "state.db", checkpoint_retention_count=1)
     registry = RunRegistry()
     nonce = "FROG_CONTEXT_" + secrets.token_hex(12)
     config = {
@@ -207,6 +208,7 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
         assert service.snapshot(session_id)["resume_available"]
         assert len(GitHubHandler.pulls) == 1
         ids = [first["runtime_id"]]
+        commits = [first["result_commit_sha"]]
         for prompt in [
             "Write the verification nonce I gave you in our first turn to resumed.txt. Do not infer it from files; use our conversation. Keep change.txt. Do not commit.",
             "Append a line containing third to change.txt. Preserve resumed.txt and do not commit.",
@@ -228,6 +230,7 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
             assert current["status"] == "SUCCESS", current
             assert current["runtime_cleaned_at"], current
             ids.append(current["runtime_id"])
+            commits.append(current["result_commit_sha"])
             assert store.conversation_for_execution(eid) == session_id
             assert (
                 service.snapshot(session_id)["provider_session_id"]
@@ -244,7 +247,12 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
                 ).returncode
                 != 0
             )
+        assert store.conversation_checkpoint_usage(session_id)["count"] == 2
+        assert store.get_session_checkpoint(first["execution_id"]) is None
         assert len(set(ids)) == 3
+        assert len(set(commits)) == 3
+        for parent, child in zip(commits, commits[1:]):
+            _git(["merge-base", "--is-ancestor", parent, child], cwd=remote)
         assert len(GitHubHandler.pulls) == 1
         assert _git(["show", "agent/CONV-1:resumed.txt"], cwd=remote).strip() == nonce
         assert "third" in _git(["show", "agent/CONV-1:change.txt"], cwd=remote)
@@ -253,13 +261,17 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
         assert any(
             activity["events"] for activity in service.snapshot(session_id)["activity"]
         )
-        (tmp_path / "proof.json").write_text(
+        proof_path = Path(os.environ["FROG_CONVERSATION_PROOF_DIR"]) if os.environ.get("FROG_CONVERSATION_PROOF_DIR") else tmp_path
+        (proof_path / "agent-conversations-docker-hardening.json").write_text(
             json.dumps(
                 {
                     "session_id": session_id,
                     "provider_session_id": provider_session_id,
                     "runtime_ids": ids,
                     "turns": 3,
+                    "retained_checkpoints": store.conversation_checkpoint_usage(session_id)["count"],
+                    "provider_version": store.get_session_checkpoint(eid)["provider_version"],
+                    "commits": commits,
                     "same_branch": first["result_branch"],
                     "pull_requests": len(GitHubHandler.pulls),
                     "all_containers_removed": True,

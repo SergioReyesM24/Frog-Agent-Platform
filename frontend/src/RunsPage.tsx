@@ -7,6 +7,7 @@ type RunSnapshot = { current: Run[]; recent: Run[] };
 type Lane = "queued" | "running" | "completed" | "failed" | "attention";
 type DateFilter = "all" | "today" | "yesterday" | "last7" | "range" | "day";
 type DateWindow = { start: number; end: number };
+const runFiltersStorageKey = "frog-runs-filters";
 
 const activities = {
   all: "Todas las fuentes de trabajo",
@@ -104,7 +105,24 @@ function safeSummary(value?: string) {
     .slice(0, 240);
 }
 
-function requestUrl(run: Run, view: string, activity: Activity, repository: string) {
+function savedRunFilters() {
+  try { return new URLSearchParams(window.sessionStorage.getItem(runFiltersStorageKey) || ""); }
+  catch { return new URLSearchParams(); }
+}
+
+function saveRunFilters(activity: Activity, repository: string, view: string, dateFilter: DateFilter, dateFrom: string, dateTo: string) {
+  const saved = new URLSearchParams();
+  if (activity !== "all") saved.set("activity", activity);
+  if (repository) saved.set("repository", repository);
+  if (view !== "individual") saved.set("view", view);
+  if (dateFilter !== "all") saved.set("date", dateFilter);
+  if (dateFilter === "day" || dateFilter === "range") saved.set("date_from", dateFrom);
+  if (dateFilter === "range") saved.set("date_to", dateTo);
+  try { window.sessionStorage.setItem(runFiltersStorageKey, saved.toString()); }
+  catch { /* The URL still preserves filters when session storage is unavailable. */ }
+}
+
+function requestUrl(run: Run, view: string, activity: Activity, repository: string, dateFilter: DateFilter, dateFrom: string, dateTo: string) {
   const query = new URLSearchParams();
   if (run.execution_id) query.set("execution_id", run.execution_id);
   else query.set("issue", run.external_id || run.issue_key);
@@ -113,6 +131,9 @@ function requestUrl(run: Run, view: string, activity: Activity, repository: stri
   if (activity !== "all") query.set("activity", activity);
   if (repository) query.set("repository", repository);
   if (view !== "individual") query.set("view", view);
+  if (dateFilter !== "all") query.set("date", dateFilter);
+  if (dateFilter === "day" || dateFilter === "range") query.set("date_from", dateFrom);
+  if (dateFilter === "range") query.set("date_to", dateTo);
   return `/runs?${query}`;
 }
 
@@ -198,7 +219,7 @@ function agentAvatar(run: Run) {
   return { src: "/ui-assets/frog-agent-mark.png", alt: "Agente" };
 }
 
-function RunCard({ run, view, activity, repository }: { run: Run; view: string; activity: Activity; repository: string }) {
+function RunCard({ run, view, activity, repository, dateFilter, dateFrom, dateTo }: { run: Run; view: string; activity: Activity; repository: string; dateFilter: DateFilter; dateFrom: string; dateTo: string }) {
   const executions: Run[] = run.execution_history || [];
   const title = run.display_name || run.workflow_name || run.external_id || run.issue_key || "Ejecución";
   const context = [run.repository || runRepository(run), run.external_id || run.issue_key].filter(Boolean).join(" · ");
@@ -215,14 +236,14 @@ function RunCard({ run, view, activity, repository }: { run: Run; view: string; 
         </span><img className="run-avatar" src={avatar.src} alt={avatar.alt} />
       </summary>
       <ol className="run-group-executions">{executions.map((execution, index) => <li key={execution.execution_id || execution.workflow_run_id || index}>
-        <a href={requestUrl(execution, view, activity, repository)}>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
+        <a href={requestUrl(execution, view, activity, repository, dateFilter, dateFrom, dateTo)}>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
         <Badge status={overallStatus(execution)} />
       </li>)}</ol>
     </details>;
   }
 
   const cardStatus = status === "RUNNING" && statusAppearance[run.phase] === "queued" ? run.phase : status;
-  return <a className="run" href={requestUrl(run, view, activity, repository)}>
+  return <a className="run" href={requestUrl(run, view, activity, repository, dateFilter, dateFrom, dateTo)}>
     <span className="run-card-copy"><strong>{title}</strong>
       {context && <span className="meta card-context">{context}</span>}
       {activityMeta && <span className="meta card-activity">{activityMeta}</span>}
@@ -239,7 +260,7 @@ function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   });
 }
 
-function RunDetail({ run, activity, repository, onRefresh }: { run: Run; activity: Activity; repository: string; onRefresh: () => void }) {
+function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, dateTo, onRefresh }: { run: Run; activity: Activity; repository: string; view: string; dateFilter: DateFilter; dateFrom: string; dateTo: string; onRefresh: () => void }) {
   const [message, setMessage] = useState("");
   const [logsRequested, setLogsRequested] = useState(false);
   const [logs, setLogs] = useState<Run[]>([]);
@@ -254,7 +275,10 @@ function RunDetail({ run, activity, repository, onRefresh }: { run: Run; activit
   const backQuery = new URLSearchParams();
   if (activity !== "all") backQuery.set("activity", activity);
   if (repository) backQuery.set("repository", repository);
-  if (new URLSearchParams(location.search).get("view") === "grouped") backQuery.set("view", "grouped");
+  if (view === "grouped") backQuery.set("view", "grouped");
+  if (dateFilter !== "all") backQuery.set("date", dateFilter);
+  if (dateFilter === "day" || dateFilter === "range") backQuery.set("date_from", dateFrom);
+  if (dateFilter === "range") backQuery.set("date_to", dateTo);
 
   useEffect(() => { setLogs([]); setLogsRequested(false); }, [runId]);
   useEffect(() => {
@@ -348,17 +372,19 @@ function RunDetail({ run, activity, repository, onRefresh }: { run: Run; activit
 
 function RunsPage() {
   const params = new URLSearchParams(window.location.search);
+  const storedFilters = savedRunFilters();
+  const filterValue = (key: string) => params.has(key) ? params.get(key) || "" : storedFilters.get(key) || "";
   const executionId = params.get("execution_id");
   const issue = params.get("issue");
-  const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, params.get("activity") || "") ? params.get("activity") as Activity : "all");
-  const [repository, setRepository] = useState(params.get("repository") || "");
-  const [view, setView] = useState(params.get("view") === "grouped" ? "grouped" : "individual");
+  const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, filterValue("activity")) ? filterValue("activity") as Activity : "all");
+  const [repository, setRepository] = useState(filterValue("repository"));
+  const [view, setView] = useState(filterValue("view") === "grouped" ? "grouped" : "individual");
   const [dateFilter, setDateFilter] = useState<DateFilter>(() => {
-    const value = params.get("date");
+    const value = filterValue("date");
     return ["all", "today", "yesterday", "last7", "range", "day"].includes(value || "") ? value as DateFilter : "all";
   });
-  const [dateFrom, setDateFrom] = useState(() => params.get("date_from") || dateInputValue(new Date()));
-  const [dateTo, setDateTo] = useState(() => params.get("date_to") || dateInputValue(new Date()));
+  const [dateFrom, setDateFrom] = useState(() => filterValue("date_from") || dateInputValue(new Date()));
+  const [dateTo, setDateTo] = useState(() => filterValue("date_to") || dateInputValue(new Date()));
   const [snapshot, setSnapshot] = useState<RunSnapshot>({ current: [], recent: [] });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [health, setHealth] = useState("Conectando…");
@@ -379,7 +405,10 @@ function RunsPage() {
     if (nextDateFilter === "range") url.searchParams.set("date_to", nextDateTo);
     else url.searchParams.delete("date_to");
     window.history.replaceState(null, "", url);
+    saveRunFilters(nextActivity, nextRepository, nextView, nextDateFilter, nextDateFrom, nextDateTo);
   }
+
+  useEffect(() => saveRunFilters(activity, repository, view, dateFilter, dateFrom, dateTo), [activity, repository, view, dateFilter, dateFrom, dateTo]);
 
   const selectedDateWindow = dateWindow(dateFilter, dateFrom, dateTo);
   const dateFilterIncomplete = dateFilter !== "all" && selectedDateWindow === null;
@@ -432,14 +461,14 @@ function RunsPage() {
 
   if (executionId || issue) return <main className="shell run-detail-page">
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIÓN</span><h1>Detalle de ejecución<span className="heading-accent">.</span></h1><p className="muted">Consulta los pasos, resultados y evidencias de esta tarea.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
-    {detail ? <RunDetail run={detail} activity={activity} repository={repository} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
+    {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
   </main>;
 
   const currentCount = filtered.current.length;
   const recentCount = filtered.recent.length;
   const workspacesFiltered = workspaces.filter(workspace => matchesActivity(workspace, activity) && (!repository || runRepository(workspace) === repository));
   const boardCount = grouped ? grouped.length : currentCount + recentCount;
-  const laneRunItems = (lane: Lane) => laneEntries[lane].length ? laneEntries[lane].map((run, index) => <RunCard key={run.execution_id || run.workflow_run_id || `${run.issue_key}-${index}`} run={run} view={view} activity={activity} repository={repository} />) : <p className="empty">Sin ejecuciones en este estado</p>;
+  const laneRunItems = (lane: Lane) => laneEntries[lane].length ? laneEntries[lane].map((run, index) => <RunCard key={run.execution_id || run.workflow_run_id || `${run.issue_key}-${index}`} run={run} view={view} activity={activity} repository={repository} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} />) : <p className="empty">Sin ejecuciones en este estado</p>;
 
   return <main className="shell">
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIONES</span><h1>Tu código, en movimiento<span className="heading-accent">.</span></h1><p className="muted">Sigue cada tarea. Entiende cada paso. Controla el resultado.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
@@ -462,7 +491,7 @@ function RunsPage() {
     <section aria-labelledby="board-title"><div className="section-heading board-heading"><div><h2 id="board-title">Tablero de agentes</h2><p className="meta">El estado de cada ejecución, de un vistazo.</p></div><span className="meta" role="status">{boardCount}{view === "grouped" ? (boardCount === 1 ? " elemento agrupado" : " elementos agrupados") : (boardCount === 1 ? " ejecución" : " ejecuciones")} · Historial reciente: hasta 20</span></div>
       <div className="kanban-board" tabIndex={0} role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">{lanes.map(lane => <section className="kanban-column" data-lane={lane.id} key={lane.id}><div className="kanban-heading"><h3><span className="lane-dot" />{lane.title}</h3><span className="lane-count">{laneEntries[lane.id].length}</span></div><p className="kanban-description">{lane.description}</p><div className="runs">{laneRunItems(lane.id)}</div></section>)}</div>
     </section>
-    {!!workspacesFiltered.length && <section aria-labelledby="retained-title"><div className="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span className="meta">Sesiones que puedes reanudar</span></div><div className="runs">{workspacesFiltered.map(workspace => <a className="run" key={`${workspace.source}-${workspace.connection_id}-${workspace.external_id}`} href={requestUrl(workspace, view, activity, repository)}><span><strong>{workspace.external_id || workspace.issue_key}</strong><span className="meta">{[workspace.repository, workspace.branch, workspace.pinned ? "Fijado" : `Caduca en ${Math.ceil(workspace.seconds_remaining / 3600)} h`].join(" · ")}</span></span><Badge status={workspace.pinned ? "PINNED" : workspace.outcome?.toUpperCase()} /></a>)}</div></section>}
+    {!!workspacesFiltered.length && <section aria-labelledby="retained-title"><div className="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span className="meta">Sesiones que puedes reanudar</span></div><div className="runs">{workspacesFiltered.map(workspace => <a className="run" key={`${workspace.source}-${workspace.connection_id}-${workspace.external_id}`} href={requestUrl(workspace, view, activity, repository, dateFilter, dateFrom, dateTo)}><span><strong>{workspace.external_id || workspace.issue_key}</strong><span className="meta">{[workspace.repository, workspace.branch, workspace.pinned ? "Fijado" : `Caduca en ${Math.ceil(workspace.seconds_remaining / 3600)} h`].join(" · ")}</span></span><Badge status={workspace.pinned ? "PINNED" : workspace.outcome?.toUpperCase()} /></a>)}</div></section>}
   </main>;
 }
 
