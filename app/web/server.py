@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict
 
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
@@ -24,6 +25,15 @@ from app.web.contracts import (
     WorkspaceActions,
 )
 from app.web.presentation import frontend_page
+
+
+class SumRequest(BaseModel):
+    """Two integer operands accepted by the sum endpoint."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    a: int
+    b: int
 
 
 def _registry_run(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -442,6 +452,10 @@ def create_app(
             if workers and all(worker.running for worker in workers)
             else "stopped"
         }
+
+    @app.post("/api/sum")
+    def sum_integers(body: SumRequest) -> dict[str, int]:
+        return {"result": body.a + body.b}
 
     @app.get("/api/runs")
     def list_runs() -> dict[str, list[dict[str, Any]]]:
