@@ -125,7 +125,6 @@ function saveRunFilters(activity: Activity, repository: string, view: string, da
 function requestUrl(run: Run, view: string, activity: Activity, repository: string, dateFilter: DateFilter, dateFrom: string, dateTo: string) {
   const query = new URLSearchParams();
   if (run.execution_id) query.set("execution_id", run.execution_id);
-  else query.set("issue", run.external_id || run.issue_key);
   if (run.source) query.set("source", run.source);
   if (run.connection_id) query.set("connection_id", run.connection_id);
   if (activity !== "all") query.set("activity", activity);
@@ -135,6 +134,16 @@ function requestUrl(run: Run, view: string, activity: Activity, repository: stri
   if (dateFilter === "day" || dateFilter === "range") query.set("date_from", dateFrom);
   if (dateFilter === "range") query.set("date_to", dateTo);
   return `/runs?${query}`;
+}
+
+function executionForWorkspace(workspace: Workspace, snapshot: RunSnapshot) {
+  const externalId = workspace.external_id || workspace.issue_key;
+  return [...snapshot.current, ...snapshot.recent]
+    .filter(run => run.execution_id
+      && run.source === workspace.source
+      && (run.connection_id || "default") === (workspace.connection_id || "default")
+      && (run.external_id || run.issue_key) === externalId)
+    .sort((left, right) => (Date.parse(right.started_at || "") || 0) - (Date.parse(left.started_at || "") || 0))[0];
 }
 
 function matchesActivity(run: Run, activity: Activity) {
@@ -236,20 +245,25 @@ function RunCard({ run, view, activity, repository, dateFilter, dateFrom, dateTo
         </span><img className="run-avatar" src={avatar.src} alt={avatar.alt} />
       </summary>
       <ol className="run-group-executions">{executions.map((execution, index) => <li key={execution.execution_id || execution.workflow_run_id || index}>
-        <a href={requestUrl(execution, view, activity, repository, dateFilter, dateFrom, dateTo)}>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
+        {execution.execution_id
+          ? <a href={requestUrl(execution, view, activity, repository, dateFilter, dateFrom, dateTo)}>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
+          : <span>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</span>}
         <Badge status={overallStatus(execution)} />
       </li>)}</ol>
     </details>;
   }
 
   const cardStatus = status === "RUNNING" && statusAppearance[run.phase] === "queued" ? run.phase : status;
-  return <a className="run" href={requestUrl(run, view, activity, repository, dateFilter, dateFrom, dateTo)}>
+  const content = <>
     <span className="run-card-copy"><strong>{title}</strong>
       {context && <span className="meta card-context">{context}</span>}
       {activityMeta && <span className="meta card-activity">{activityMeta}</span>}
       <span className="card-status"><Badge status={cardStatus} /></span>
     </span><img className="run-avatar" src={avatar.src} alt={avatar.alt} />
-  </a>;
+  </>;
+  return run.execution_id
+    ? <a className="run" href={requestUrl(run, view, activity, repository, dateFilter, dateFrom, dateTo)}>{content}</a>
+    : <div className="run">{content}</div>;
 }
 
 function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -265,7 +279,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
   const [logsRequested, setLogsRequested] = useState(false);
   const [logs, setLogs] = useState<Run[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
-  const runId = run.execution_id || run.workflow_run_id;
+  const runId = run.execution_id;
   const id = run.external_id || run.issue_key;
   const detailQuery = new URLSearchParams();
   if (activity !== "all") detailQuery.set("activity", activity);
@@ -375,7 +389,6 @@ function RunsPage() {
   const storedFilters = savedRunFilters();
   const filterValue = (key: string) => params.has(key) ? params.get(key) || "" : storedFilters.get(key) || "";
   const executionId = params.get("execution_id");
-  const issue = params.get("issue");
   const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, filterValue("activity")) ? filterValue("activity") as Activity : "all");
   const [repository, setRepository] = useState(filterValue("repository"));
   const [view, setView] = useState(filterValue("view") === "grouped" ? "grouped" : "individual");
@@ -438,28 +451,21 @@ function RunsPage() {
         ]);
         let detailResult: Run | null = null;
         if (executionId) detailResult = await jsonRequest<Run>(`/api/executions/${encodeURIComponent(executionId)}`);
-        else if (issue) {
-          const query = new URLSearchParams();
-          if (params.get("source")) query.set("source", params.get("source")!);
-          if (params.get("connection_id")) query.set("connection_id", params.get("connection_id")!);
-          if (params.get("run_id")) query.set("run_id", params.get("run_id")!);
-          detailResult = await jsonRequest<Run>(`/api/runs/${encodeURIComponent(issue)}?${query}`);
-        }
         if (stopped) return;
         setHealth(healthResult.status === "ok" ? "Servicio activo" : "Servicio detenido");
         setSnapshot(runResult);
         setWorkspaces(workspaceResult);
         setUpdated(new Date().toLocaleTimeString("es-ES"));
-        if (executionId || issue) { setDetail(detailResult); setDetailMessage(""); }
+        if (executionId) { setDetail(detailResult); setDetailMessage(""); }
       } catch {
-        if (!stopped) { setHealth("Sin conexión"); if (executionId || issue) setDetailMessage("No se puede actualizar el detalle."); }
+        if (!stopped) { setHealth("Sin conexión"); if (executionId) setDetailMessage("No se puede actualizar el detalle."); }
       } finally { if (!stopped) timer = window.setTimeout(refresh, 1500); }
     };
     void refresh();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [executionId, issue, refreshVersion]);
+  }, [executionId, refreshVersion]);
 
-  if (executionId || issue) return <main className="shell run-detail-page">
+  if (executionId) return <main className="shell run-detail-page">
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIÓN</span><h1>Detalle de ejecución<span className="heading-accent">.</span></h1><p className="muted">Consulta los pasos, resultados y evidencias de esta tarea.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
     {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
   </main>;
@@ -491,7 +497,14 @@ function RunsPage() {
     <section aria-labelledby="board-title"><div className="section-heading board-heading"><div><h2 id="board-title">Tablero de agentes</h2><p className="meta">El estado de cada ejecución, de un vistazo.</p></div><span className="meta" role="status">{boardCount}{view === "grouped" ? (boardCount === 1 ? " elemento agrupado" : " elementos agrupados") : (boardCount === 1 ? " ejecución" : " ejecuciones")} · Historial reciente: hasta 20</span></div>
       <div className="kanban-board" tabIndex={0} role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">{lanes.map(lane => <section className="kanban-column" data-lane={lane.id} key={lane.id}><div className="kanban-heading"><h3><span className="lane-dot" />{lane.title}</h3><span className="lane-count">{laneEntries[lane.id].length}</span></div><p className="kanban-description">{lane.description}</p><div className="runs">{laneRunItems(lane.id)}</div></section>)}</div>
     </section>
-    {!!workspacesFiltered.length && <section aria-labelledby="retained-title"><div className="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span className="meta">Sesiones que puedes reanudar</span></div><div className="runs">{workspacesFiltered.map(workspace => <a className="run" key={`${workspace.source}-${workspace.connection_id}-${workspace.external_id}`} href={requestUrl(workspace, view, activity, repository, dateFilter, dateFrom, dateTo)}><span><strong>{workspace.external_id || workspace.issue_key}</strong><span className="meta">{[workspace.repository, workspace.branch, workspace.pinned ? "Fijado" : `Caduca en ${Math.ceil(workspace.seconds_remaining / 3600)} h`].join(" · ")}</span></span><Badge status={workspace.pinned ? "PINNED" : workspace.outcome?.toUpperCase()} /></a>)}</div></section>}
+    {!!workspacesFiltered.length && <section aria-labelledby="retained-title"><div className="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span className="meta">Sesiones que puedes reanudar</span></div><div className="runs">{workspacesFiltered.map(workspace => {
+      const execution = executionForWorkspace(workspace, snapshot);
+      const key = `${workspace.source}-${workspace.connection_id}-${workspace.external_id}`;
+      const content = <><span><strong>{workspace.external_id || workspace.issue_key}</strong><span className="meta">{[workspace.repository, workspace.branch, workspace.pinned ? "Fijado" : `Caduca en ${Math.ceil(workspace.seconds_remaining / 3600)} h`].join(" · ")}</span></span><Badge status={workspace.pinned ? "PINNED" : workspace.outcome?.toUpperCase()} /></>;
+      return execution
+        ? <a className="run" key={key} href={requestUrl(execution, view, activity, repository, dateFilter, dateFrom, dateTo)}>{content}</a>
+        : <div className="run" key={key}>{content}</div>;
+    })}</div></section>}
   </main>;
 }
 

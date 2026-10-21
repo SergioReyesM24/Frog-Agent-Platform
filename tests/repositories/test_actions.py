@@ -329,7 +329,7 @@ def test_unavailable_actions_still_describe_configured_repositories():
         }]
 
 
-def test_action_storage_imports_legacy_json_state(actions):
+def test_action_storage_ignores_legacy_json_state(actions):
     service, _ = actions
     legacy = {
         "id": "legacy-action",
@@ -345,12 +345,13 @@ def test_action_storage_imports_legacy_json_state(actions):
         "timeout_minutes": 30,
         "report": "legacy report",
     }
-    service.root.mkdir(parents=True, exist_ok=True)
-    (service.root / "settings.json").write_text(json.dumps({
+    legacy_root = service.config_path.parent / "data" / "repository-actions"
+    legacy_root.mkdir(parents=True, exist_ok=True)
+    (legacy_root / "settings.json").write_text(json.dumps({
         "templates": {"code-review": {"prompt": "legacy template", "agent": "reviewer", "timeout_minutes": 7}},
         "repositories": {},
     }), encoding="utf-8")
-    (service.root / "job-legacy-action.json").write_text(json.dumps(legacy), encoding="utf-8")
+    (legacy_root / "job-legacy-action.json").write_text(json.dumps(legacy), encoding="utf-8")
 
     restored = RepositoryActions(
         service.config_path,
@@ -359,8 +360,8 @@ def test_action_storage_imports_legacy_json_state(actions):
         agents_factory=service._agents_factory,
         publisher_factory=service._publisher_factory,
     )
-    assert restored.job("legacy-action")["report"] == "legacy report"
-    assert restored.describe()["templates"][0]["prompt"] == "legacy template"
+    assert restored.action_store.get_action("legacy-action") is None
+    assert restored.action_store.templates() == {"templates": {}, "repositories": {}}
 
 
 def test_remote_actions_publish_corrections_from_the_control_plane(actions):

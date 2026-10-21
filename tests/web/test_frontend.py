@@ -52,17 +52,21 @@ class FrontendTest(unittest.TestCase):
             self.assertEqual(listed["current"][0]["issue_key"], "ABC-1")
             self.assertEqual(listed["recent"][0]["issue_key"], "ABC-2")
             self.assertEqual(listed["recent"][0]["error"], "Run failed")
+            by_issue = {
+                run["issue_key"]: run
+                for run in listed["current"] + listed["recent"]
+            }
             for issue_key in ("ABC-1", "ABC-2"):
                 with self.subTest(issue_key=issue_key):
-                    detail = client.get("/api/runs/" + issue_key).json()
-                    self.assertEqual(detail["issue_key"], issue_key)
                     self.assertEqual(
-                        detail["phase"],
+                        client.get("/api/runs/" + issue_key).status_code, 404
+                    )
+                    self.assertEqual(
+                        by_issue[issue_key]["phase"],
                         self.registry.get(issue_key, source="jira")["phase"],
                     )
             response = client.get("/api/runs/ABC-999")
             self.assertEqual(response.status_code, 404)
-            self.assertEqual(response.json(), {"detail": "Run not found"})
         self.assertEqual(
             self.registry.get("ABC-1", source="jira")["phase"], "RUNNING_TESTS"
         )
@@ -79,10 +83,9 @@ class FrontendTest(unittest.TestCase):
             app = create_app(self.poller, self.registry)
         with TestClient(app) as client:
             listed = client.get("/api/runs").json()
-            jira_run = client.get(f"/api/runs/{issue_key}").json()
-            pr_run = client.get(
-                "/api/runs/" + quote(pull_request, safe="") + "?source=bitbucket_pr"
-            ).json()
+            runs = listed["current"] + listed["recent"]
+            jira_run = next(run for run in runs if run["external_id"] == issue_key)
+            pr_run = next(run for run in runs if run["external_id"] == pull_request)
 
         self.assertEqual(
             jira_run["jira_issue_url"],
@@ -97,7 +100,7 @@ class FrontendTest(unittest.TestCase):
         self.assertNotIn("jira_issue_url", pr_run)
         self.assertNotIn("must-not-leak", str(listed) + str(jira_run))
 
-    def test_dashboard_and_issue_query_serve_safe_polling_html(self):
+    def test_dashboard_ignores_legacy_issue_query(self):
         self.registry.start("ABC-1", source="jira")
         self.registry.event(
             "ABC-1", "Test started: token=private\nraw logs", source="jira"
@@ -117,6 +120,8 @@ class FrontendTest(unittest.TestCase):
         monitor = (Path(__file__).parents[2] / "frontend/src/RunsPage.tsx").read_text(encoding="utf-8")
         for behavior in ("/api/health", "/api/runs", "/api/workspaces", "/api/executions/", "workflow_history", "execution_history", "discard_changes", "changed_files", "run.external_url", "RED_CONFIRMED", "summary"):
             self.assertIn(behavior, monitor)
+        self.assertNotIn('params.get("issue")', monitor)
+        self.assertNotIn("/api/runs/${encodeURIComponent(issue)}", monitor)
         self.assertIn('id="root"', response.text)
         self.assertIn("data-section=\"runs\"", response.text)
         self.assertNotIn("token=private", response.text)
@@ -170,8 +175,7 @@ class FrontendTest(unittest.TestCase):
         )
         with TestClient(create_app(self.poller, self.registry)) as client:
             self.assertEqual(client.get("/api/runs/42").status_code, 404)
-            run = client.get("/api/runs/42?source=bitbucket_pr").json()
-            self.assertEqual(client.get("/api/runs").json()["current"], [run])
+            run = client.get("/api/runs").json()["current"][0]
         self.assertEqual(previous["steps"][0]["status"], "RUNNING")
         self.assertEqual(run["workflow_name"], "review")
         self.assertEqual(run["workflow_status"], "RUNNING")
@@ -263,14 +267,15 @@ class FrontendTest(unittest.TestCase):
             self.assertNotIn(run_id, [run["workflow_run_id"] for run in live["recent"]])
             with TestClient(create_app(self.poller, RunRegistry(), reopened)) as client:
                 listed = client.get("/api/runs").json()
-                response = client.get("/api/runs/42?source=bitbucket_pr")
                 self.assertEqual(client.get("/api/runs/42").status_code, 404)
             self.assertEqual(listed["current"], [])
             self.assertEqual(
                 [run["workflow_name"] for run in listed["recent"]], ["review", "old"]
             )
-            self.assertEqual(response.status_code, 200)
-            run = response.json()
+            run = next(
+                item for item in listed["recent"]
+                if item["workflow_run_id"] == run_id
+            )
             self.assertEqual(run["workflow_run_id"], run_id)
             self.assertEqual(run["workflow_status"], "SUCCESS")
             self.assertEqual(run["steps"][0]["id"], "inspect")
@@ -293,7 +298,7 @@ class FrontendTest(unittest.TestCase):
                 "private commit",
                 "private push",
             ):
-                self.assertNotIn(secret, json.dumps(listed) + response.text)
+                self.assertNotIn(secret, json.dumps(listed))
 
     def test_post_workflow_push_failure_remains_failed_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -328,15 +333,14 @@ class FrontendTest(unittest.TestCase):
                     self.poller, RunRegistry(), RunStore(Path(directory) / "runs.db")
                 )
             ) as client:
-                response = client.get("/api/runs/ABC-1")
-            self.assertEqual(response.status_code, 200)
-            run = response.json()
+                listed = client.get("/api/runs").json()
+            run = listed["recent"][0]
             self.assertEqual(run["workflow_status"], "SUCCESS")
-            self.assertEqual(run["status"], "FAILED")
+            self.assertEqual(run["status"], "HISTORIAL")
             self.assertEqual(run["push_status"], "FAILED")
             self.assertEqual(run["error"], "PUSH_FAILED")
             self.assertEqual(run["error_detail"], "remote rejected: non-fast-forward")
-            self.assertNotIn("hidden", response.text)
+            self.assertNotIn("hidden", json.dumps(listed))
 
     def test_red_confirmation_status_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -371,11 +375,11 @@ class FrontendTest(unittest.TestCase):
                     self.poller, RunRegistry(), RunStore(Path(directory) / "runs.db")
                 )
             ) as client:
-                run = client.get("/api/runs/ABC-1").json()
+                run = client.get("/api/runs").json()["recent"][0]
                 page = client.get("/").text
             self.assertEqual(run["workflow_status"], "SUCCESS")
-            self.assertEqual(run["status"], "RED_CONFIRMED")
-            self.assertEqual(run["phase"], "RED_CONFIRMED")
+            self.assertEqual(run["status"], "HISTORIAL")
+            self.assertEqual(run["phase"], "HISTORIAL")
             self.assertEqual(run["tests_status"], "RED")
             self.assertEqual(run["events"][0]["message"], "RED confirmed")
             monitor = (Path(__file__).parents[2] / "frontend/src/RunsPage.tsx").read_text(encoding="utf-8")
@@ -414,11 +418,11 @@ class FrontendTest(unittest.TestCase):
             with TestClient(
                 create_app(self.poller, RunRegistry(), RunStore(db_path))
             ) as client:
-                run = client.get("/api/runs/ABC-2").json()
+                run = client.get("/api/runs").json()["recent"][0]
                 page = client.get("/").text
             self.assertEqual(run["workflow_status"], "SUCCESS")
             self.assertEqual(run["gate_status"], "FIX_VERIFIED")
-            self.assertEqual(run["status"], "FIX_VERIFIED")
+            self.assertEqual(run["status"], "HISTORIAL")
             self.assertTrue(
                 any("FIX_VERIFIED" in event["message"] for event in run["events"])
             )
@@ -434,7 +438,7 @@ class FrontendTest(unittest.TestCase):
         registry.finish("ABC-3", "FIX_FAILED", "FIX_FAILED", source="jira")
 
         with TestClient(create_app(self.poller, registry)) as client:
-            run = client.get("/api/runs/ABC-3").json()
+            run = client.get("/api/runs").json()["recent"][0]
         self.assertEqual(run["status"], "FIX_FAILED")
         self.assertEqual(run["gate_status"], "FIX_FAILED")
         self.assertEqual(run["error"], "FIX_FAILED")
@@ -479,11 +483,25 @@ class FrontendTest(unittest.TestCase):
             },
             source="bitbucket_pr",
         )
-        with TestClient(create_app(self.poller, self.registry)) as client:
-            self.assertEqual(client.post(f"/api/runs/{issue}/cancel").status_code, 409)
-            response = client.post(
-                "/api/runs/" + quote(pr, safe="") + "/cancel?source=bitbucket_pr"
+        with tempfile.TemporaryDirectory() as directory:
+            store = RunStore(Path(directory) / "runs.db")
+            identity = RunIdentity("bitbucket_pr", "default", pr)
+            execution_id = "execution-pr-17"
+            store.create_task_execution(
+                execution_id, identity, 1, "a" * 40, {"workflow_name": "pr-review"}
             )
+            store.update_task_execution(execution_id, "RUNNING")
+            with TestClient(create_app(self.poller, self.registry, store)) as client:
+                self.assertEqual(
+                    client.post(f"/api/runs/{issue}/cancel").status_code, 404
+                )
+                self.assertEqual(
+                    client.post(
+                        "/api/runs/" + quote(pr, safe="") + "/cancel?source=bitbucket_pr"
+                    ).status_code,
+                    404,
+                )
+                response = client.post(f"/api/executions/{execution_id}/cancel")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "CANCELLING"})
         self.assertTrue(
@@ -542,25 +560,21 @@ class FrontendTest(unittest.TestCase):
 
             issue_key = quote("PROJ:repo#17", safe="")
             with TestClient(create_app(self.poller, store=store)) as client:
-                logs = client.get(f"/api/runs/{issue_key}/logs?source=bitbucket_pr")
-                detail = client.get(f"/api/runs/{issue_key}?source=bitbucket_pr")
+                legacy_logs = client.get(f"/api/runs/{issue_key}/logs?source=bitbucket_pr")
+                legacy_detail = client.get(f"/api/runs/{issue_key}?source=bitbucket_pr")
                 execution = client.get(f"/api/executions/{execution_id}")
                 execution_logs = client.get(f"/api/executions/{execution_id}/logs")
 
-        self.assertEqual(logs.status_code, 200)
-        self.assertEqual(logs.json()["workflow_run_id"], run_id)
-        self.assertEqual(logs.json()["steps"][0]["step_id"], "review")
-        self.assertEqual(logs.json()["steps"][0]["backend"], "codex_cli")
-        self.assertEqual(logs.json()["steps"][0]["role"], "reviewer")
-        self.assertEqual(logs.json()["steps"][0]["stdout"], "Agent output")
-        self.assertEqual(logs.json()["steps"][0]["stderr"], "Agent diagnostic")
-        self.assertNotIn("Private prompt", logs.text)
-        self.assertNotIn("Agent output", detail.text)
+        self.assertEqual(legacy_logs.status_code, 404)
+        self.assertEqual(legacy_detail.status_code, 404)
         self.assertEqual(execution.status_code, 200)
         self.assertEqual(execution.json()["execution_id"], execution_id)
         self.assertEqual(execution.json()["workflows"][0]["workflow_run_id"], run_id)
         self.assertEqual(execution_logs.json()["steps"][0]["workflow_run_id"], run_id)
         self.assertEqual(execution_logs.json()["steps"][0]["stdout"], "Agent output")
+        self.assertEqual(execution_logs.json()["steps"][0]["stderr"], "Agent diagnostic")
+        self.assertNotIn("Private prompt", execution_logs.text)
+        self.assertNotIn("Agent output", execution.text)
 
     def test_bitbucket_fix_attempts_and_validation_share_one_history_card(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -659,14 +673,10 @@ class FrontendTest(unittest.TestCase):
                 },
                 source="bitbucket_pr",
             )
-            issue_url = quote(issue_key, safe="")
             with TestClient(create_app(self.poller, registry, store)) as client:
                 current = client.get("/api/runs").json()
                 registry.finish(issue_key, "FAILED", source="bitbucket_pr")
                 listed = client.get("/api/runs").json()
-                latest = client.get(
-                    f"/api/runs/{issue_url}?source=bitbucket_pr&run_id={latest_agent_run}"
-                ).json()
             with TestClient(create_app(self.poller, RunRegistry(), store)) as client:
                 restarted = client.get("/api/runs").json()
 
@@ -691,8 +701,9 @@ class FrontendTest(unittest.TestCase):
             [step["status"] for step in card["workflow_history"][1]["steps"]],
             ["SUCCESS", "FAILED"],
         )
-        self.assertEqual(latest["workflow_name"], "bitbucket-pr-fix-attempt-2")
-        self.assertEqual(latest["status"], "SUCCESS")
+        latest_history = card["workflow_history"][-1]
+        self.assertEqual(latest_history["workflow_name"], "bitbucket-pr-fix-attempt-2")
+        self.assertEqual(latest_history["status"], "SUCCESS")
         self.assertEqual(len(restarted["recent"]), 1)
         self.assertEqual(
             restarted["recent"][0]["workflow_name"], "Corrección automática de PR"
@@ -825,12 +836,12 @@ class FrontendTest(unittest.TestCase):
                 },
             )
             with TestClient(create_app(self.poller, store=RunStore(path))) as client:
-                response = client.get("/api/runs/ABC-1")
-            run = response.json()
+                listed = client.get("/api/runs").json()
+            run = listed["recent"][0]
             self.assertEqual(run["tests_status"], "FAILED")
             self.assertEqual(run["push_status"], "FAILED")
             self.assertEqual(run["events"][-1]["message"], "Push failed")
-            self.assertNotIn("secret failure output", response.text)
+            self.assertNotIn("secret failure output", json.dumps(listed))
 
 
 if __name__ == "__main__":

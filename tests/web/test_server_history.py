@@ -45,9 +45,9 @@ class StoredRunApiTest(unittest.TestCase):
 
         poller = JiraPoller(3600, search, process)
         with TestClient(create_app(poller, store=RunStore(self.db_path))) as client:
-            response = client.get("/api/runs/ABC-1")
+            response = client.get("/api/runs")
             self.assertEqual(response.status_code, 200)
-            return response.json()
+            return response.json()["recent"][0]
 
     def test_history_preserves_context_and_post_push_failure_status(self):
         work_item_id, run_id = self.start_run()
@@ -70,8 +70,9 @@ class StoredRunApiTest(unittest.TestCase):
         self.store.record_event(work_item_id, "push_completed", {"run_id": run_id})
 
         completed = self.get_reopened_run()
-        self.assertEqual(completed["status"], "SUCCESS")
-        self.assertEqual(completed["phase"], "SUCCESS")
+        self.assertEqual(completed["status"], "HISTORIAL")
+        self.assertEqual(completed["phase"], "HISTORIAL")
+        self.assertEqual(completed["workflow_status"], "SUCCESS")
         self.assertEqual(completed["base_branch"], "main")
         self.assertEqual(completed["changed_files"], ["example.py"])
         self.assertEqual(completed["tests_status"], "SUCCESS")
@@ -85,8 +86,8 @@ class StoredRunApiTest(unittest.TestCase):
         )
         failed = self.get_reopened_run()
         self.assertEqual(failed["workflow_status"], "SUCCESS")
-        self.assertEqual(failed["status"], "FAILED")
-        self.assertEqual(failed["phase"], "FAILED")
+        self.assertEqual(failed["status"], "HISTORIAL")
+        self.assertEqual(failed["phase"], "HISTORIAL")
         self.assertEqual(failed["error"], "JIRA_FAILED")
         self.assertEqual(failed["push_status"], "SUCCESS")
 
@@ -96,8 +97,9 @@ class StoredRunApiTest(unittest.TestCase):
         detect_interrupted_runs(RunStore(self.db_path))
 
         interrupted = self.get_reopened_run()
-        self.assertEqual(interrupted["status"], "INTERRUPTED")
-        self.assertEqual(interrupted["phase"], "INTERRUPTED")
+        self.assertEqual(interrupted["status"], "HISTORIAL")
+        self.assertEqual(interrupted["phase"], "HISTORIAL")
+        self.assertEqual(interrupted["workflow_status"], "INTERRUPTED")
         self.assertEqual(interrupted["current_step"], "tests")
 
     def test_bug_review_history_keeps_prior_tdd_gates_visible(self):
@@ -130,7 +132,8 @@ class StoredRunApiTest(unittest.TestCase):
 
         run = self.get_reopened_run()
         self.assertEqual(run["workflow_name"], "bug-review")
-        self.assertEqual(run["status"], "BUG_COMPLETED")
+        self.assertEqual(run["status"], "HISTORIAL")
+        self.assertEqual(run["gate_status"], "BUG_COMPLETED")
         self.assertEqual(run["tests_status"], "PASS")
         self.assertEqual(
             [event["message"] for event in run["events"]],

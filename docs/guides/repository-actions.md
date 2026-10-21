@@ -10,7 +10,7 @@ Los informes distinguen entre hallazgos verificados y casos que requieren datos 
 
 En **Prompts y agentes** se pueden editar la plantilla común, el agente configurado y el tiempo máximo. La opción **Este repositorio** guarda una personalización; **Usar plantilla común** vuelve a heredarla. La plantilla **Correcciones desde un informe** configura el agente que aplica los hallazgos. Los trabajos encolados conservan el prompt que tenían al lanzarlos.
 
-Los informes, ajustes y plantillas se guardan en la base de datos compartida: SQLite en ejecución local y PostgreSQL en Kubernetes. La antigua carpeta `data/repository-actions/` se importa una vez si existe, y deja de ser la fuente de verdad. El historial, los eventos ordenados y el ciclo de vida de los runtimes se guardan en `RunStore`.
+Los informes, ajustes y plantillas se guardan en la base de datos compartida: SQLite en ejecución local y PostgreSQL en Kubernetes. La base de datos es su única fuente de verdad. El historial, los eventos ordenados y el ciclo de vida de los runtimes se guardan en `RunStore`.
 
 ## Generar una PR
 

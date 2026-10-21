@@ -30,7 +30,7 @@ El worker remoto construye historial en un SQLite **efímero propio**. No accede
 
 ## Acciones manuales de repositorio
 
-Las acciones del dashboard tienen semántica propia: `RepositoryActionExecutionSpec → RemoteRepositoryActionRunner → RepositoryActionRuntimeBackend → Docker/Kubernetes`. No se representan como tareas ni como reviews. `RepositoryActionStore` conserva informes, plantillas, estado de publicación, rama y commit; `RunStore` conserva intento, spec, backend/runtime, eventos ordenados, resultado y cleanup. Ambos usan la misma URL durable, SQLite local o PostgreSQL remoto. La importación heredada de `data/repository-actions/` es idempotente.
+Las acciones del dashboard tienen semántica propia: `RepositoryActionExecutionSpec → RemoteRepositoryActionRunner → RepositoryActionRuntimeBackend → Docker/Kubernetes`. No se representan como tareas ni como reviews. `RepositoryActionStore` conserva informes, plantillas, estado de publicación, rama y commit; `RunStore` conserva intento, spec, backend/runtime, eventos ordenados, resultado y cleanup. Ambos usan la misma URL durable, SQLite local o PostgreSQL remoto. La base de datos es la única fuente de estos datos.
 
 `app.repository_action_runner` clona y fija el SHA del informe. Un análisis usa `AgentAccess.READ_ONLY` y compara el snapshot Git completo antes y después. Una corrección ejecuta preparación y pruebas, hace commit y push, y emite el resultado; no llama a la API del forge. El control plane persiste ese resultado antes de limpiar el runtime y crea/adopta la PR después. La búsqueda por rama/base hace idempotente el reintento de publicación.
 

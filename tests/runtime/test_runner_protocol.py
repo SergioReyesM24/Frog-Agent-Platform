@@ -269,7 +269,7 @@ def test_durable_validation_and_publication_are_independent_in_api(tmp_path, exe
     host.finish_workflow(run_id, "FAILED")
     host.finish_task_execution(spec.execution_id, "FAILED")
     with TestClient(create_app(store=host, default_scope=(item.source, item.connection_id))) as client:
-        response = client.get("/api/runs/TASK-1")
+        response = client.get(f"/api/executions/{spec.execution_id}")
         assert response.status_code == 200
         run = response.json()
         assert run["execution_status"] == "FAILED"

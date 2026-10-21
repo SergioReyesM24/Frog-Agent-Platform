@@ -114,9 +114,8 @@ class RepositoryActions:
     """A durable single-consumer queue; jobs snapshot their resolved prompt and revision.
 
     The queue serializes Git preparation and keeps retries from running the same
-    correction twice. Workflow execution/logs use RunStore; JSON owns only action
-    settings, reports and publication state. Atomic replacements preserve those
-    records across restarts without mixing UI settings into tracker configuration.
+    correction twice. Workflow execution/logs use RunStore; action settings,
+    reports and publication state use RepositoryActionStore.
     """
 
     def __init__(
@@ -139,7 +138,6 @@ class RepositoryActions:
         )
         self.store, self.registry = store, registry
         self.action_store = action_store or RepositoryActionStore(store.database_url)
-        self.root = self.config_path.parent / "data" / "repository-actions"
         self._lock = threading.RLock()
         self._queue = queue.Queue()
         self._stop = threading.Event()
@@ -147,7 +145,6 @@ class RepositoryActions:
         self.running = False
         self._publisher_factory = publisher_factory
         self._agents_factory = agents_factory or self._configured_agents
-        self._migrate_legacy_files()
         self._settings = self.action_store.templates()
         for job in self.action_store.list_actions(limit=10000):
             if (
@@ -178,28 +175,6 @@ class RepositoryActions:
                 self._register(job)
                 self._queue.put(job["id"])
 
-    def _migrate_legacy_files(self) -> None:
-        """Import the former JSON-owned action state once, without deleting it."""
-        legacy = self._read(
-            self.root / "settings.json", {"templates": {}, "repositories": {}}
-        )
-        stored_templates = self.action_store.templates()
-        for action, template in legacy.get("templates", {}).items():
-            if action not in stored_templates["templates"]:
-                self.action_store.save_template(action, template)
-        for repository, templates in legacy.get("repositories", {}).items():
-            for action, template in templates.items():
-                if action not in stored_templates["repositories"].get(repository, {}):
-                    self.action_store.save_template(action, template, repository)
-        jobs = []
-        for path in self.root.glob("job-*.json"):
-            job = self._read(path)
-            if isinstance(job, dict) and isinstance(job.get("id"), str):
-                jobs.append(job)
-        for job in sorted(jobs, key=lambda value: value.get("created_at", "")):
-            if self.action_store.get_action(job["id"]) is None:
-                self.action_store.create_action(job)
-
     def _agent_settings(self):
         return self.configuration.get("agents") or {
             role: {"backend": "codex_cli"}
@@ -210,12 +185,6 @@ class RepositoryActions:
         settings = self._agent_settings()
         configuration = {**self.configuration, "agents": settings}
         return create_configured_agents(runner, configuration, settings)
-
-    @staticmethod
-    def _read(path, default=None):
-        return (
-            json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
-        )
 
     def _save_job(self, job):
         self.action_store.save_action(job)

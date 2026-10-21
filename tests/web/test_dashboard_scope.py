@@ -5,11 +5,12 @@ from app.paths import PROJECT_ROOT
 
 def test_react_monitor_preserves_source_connection_and_filters_in_detail_links():
     source = (PROJECT_ROOT / "frontend/src/RunsPage.tsx").read_text(encoding="utf-8")
-    for parameter in ("execution_id", "issue", "source", "connection_id", "activity", "repository", "view"):
+    for parameter in ("execution_id", "source", "connection_id", "activity", "repository", "view"):
         assert f'query.set("{parameter}"' in source
+    assert 'query.set("issue"' not in source
     assert "function requestUrl" in source
     assert 'window.history.replaceState(null, "", url)' in source
-    assert "run.execution_id || run.workflow_run_id" in source
+    assert "const runId = run.execution_id;" in source
     assert "encodeURIComponent(runId)" in source
 
 

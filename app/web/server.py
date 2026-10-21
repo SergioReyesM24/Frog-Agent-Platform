@@ -744,42 +744,6 @@ def create_app(
         except ServerActionError as error:
             raise HTTPException(status_code=error.status_code, detail=error.detail) from error
 
-    @app.post("/api/runs/{external_id:path}/cancel")
-    def cancel_run(
-        external_id: str, source: str = default_scope[0],
-        connection_id: str = default_scope[1],
-    ) -> dict[str, str]:
-        identity = identity_for(external_id, source, connection_id)
-        if registry is None or not registry.request_cancel(identity):
-            raise HTTPException(
-                status_code=409,
-                detail="No agent process is running for this work item",
-            )
-        return {"status": "CANCELLING"}
-
-    @app.get("/api/runs/{external_id:path}/logs")
-    def get_run_logs(
-        external_id: str, source: str = default_scope[0],
-        connection_id: str = default_scope[1], run_id: int | None = None,
-    ) -> dict[str, Any]:
-        if store is None:
-            raise HTTPException(status_code=404, detail="Run not found")
-        run = (
-            store.get_run(run_id)
-            if run_id is not None
-            else store.find_latest_run(source, external_id, connection_id=connection_id)
-        )
-        if (
-            run is None or run["source"] != source
-            or run.get("connection_id", "default") != connection_id
-            or run["external_id"] != external_id
-        ):
-            raise HTTPException(status_code=404, detail="Run not found")
-        return {"workflow_run_id": run["id"], "steps": store.get_run_logs(run["id"])}
-
-    # Keep the path-capturing detail route after its more specific run routes.
-    app.add_api_route("/api/runs/{external_id:path}", get_run, methods=["GET"])
-
     @app.get("/status")
     def status() -> dict[str, Any]:
         result: dict[str, Any] = {"poller_running": any(w.running for w in workers)}

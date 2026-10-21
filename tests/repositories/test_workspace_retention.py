@@ -658,14 +658,11 @@ class WorkspaceRetentionTest(unittest.TestCase):
         ) as client:
             retained = client.get("/api/workspaces").json()
             self.assertEqual([item["issue_key"] for item in retained], ["ABC-1"])
-            detail = client.get("/api/runs/ABC-1").json()
-            self.assertFalse(detail["workspace_retention"]["pinned"])
+            self.assertFalse(retained[0]["pinned"])
             self.assertEqual(
                 client.post("/api/workspaces/ABC-1/pin").json()["status"], "PINNED"
             )
-            self.assertTrue(
-                client.get("/api/runs/ABC-1").json()["workspace_retention"]["pinned"]
-            )
+            self.assertTrue(client.get("/api/workspaces").json()[0]["pinned"])
             self.assertEqual(
                 client.post("/api/workspaces/ABC-1/unpin").json()["status"], "UNPINNED"
             )

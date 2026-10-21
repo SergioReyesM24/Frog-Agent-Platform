@@ -44,10 +44,13 @@ def test_core_server_composes_arbitrary_sources_without_source_rules():
     )
 
     with TestClient(app) as client:
-        linear = client.get("/api/runs/LIN-4").json()
-        github = client.get(
+        listed = client.get("/api/runs").json()
+        linear = next(run for run in listed["current"] if run["source"] == "linear")
+        github = next(run for run in listed["current"] if run["source"] == "github")
+        assert client.get("/api/runs/LIN-4").status_code == 404
+        assert client.get(
             "/api/runs/GH-9?source=github&connection_id=org-b"
-        ).json()
+        ).status_code == 404
         accepted = client.post(
             "/api/runs/LIN-4/actions/acknowledge",
             json={"reason": "reviewed"},
