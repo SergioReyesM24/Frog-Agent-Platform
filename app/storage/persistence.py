@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import RLock
 from typing import Any
 from uuid import uuid4
 
@@ -40,7 +42,10 @@ from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
-from app.agents.checkpoints import DEFAULT_CHECKPOINT_LIMIT, DEFAULT_CHECKPOINT_RETENTION
+from app.agents.checkpoints import (
+    DEFAULT_CHECKPOINT_LIMIT,
+    DEFAULT_CHECKPOINT_RETENTION,
+)
 from app.agents.policy import CONVERSATION_AGENT_ROLE
 from app.domain import RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle
@@ -102,6 +107,14 @@ _runtime_inputs = Table(
     Column("payload", JSON, nullable=False),
     Column("token_digest", String, nullable=False),
     Column("expires_at", String, nullable=False),
+)
+_runtime_checkpoint_capabilities = Table(
+    "runtime_checkpoint_capabilities",
+    _metadata,
+    Column("execution_id", ForeignKey("task_executions.execution_id", ondelete="CASCADE"), primary_key=True),
+    Column("token_digest", String, nullable=False),
+    Column("revision", Integer, nullable=False, default=0),
+    Column("created_at", String, nullable=False),
 )
 _agent_conversations = Table(
     "agent_conversations", _metadata,
@@ -747,6 +760,14 @@ class TaskExecutionAttemptConflict(ValueError):
     """A concurrent execution already claimed this work item's attempt number."""
 
 
+class RuntimeCheckpointUnauthorized(ValueError):
+    """The capability is not valid for a live conversation execution."""
+
+
+class RuntimeCheckpointConflict(ValueError):
+    """The upload conflicts with the durable checkpoint revision."""
+
+
 @dataclass(frozen=True)
 class NormalizedFixRequest:
     identity: RunIdentity
@@ -854,6 +875,7 @@ class RunStore:
             return 0
         # Damage discovered later must not turn maintenance into loss of an older valid state.
         import base64
+
         from app.agents.checkpoints import ProviderCheckpoint
         from app.agents.codex_sessions import validate_codex_checkpoint
         try:
@@ -910,40 +932,168 @@ class RunStore:
             ))).scalar_one()
             return hashlib.sha256(repr((session, executions, workflows, steps, events)).encode()).hexdigest()
 
-    def _save_session_checkpoint(self, connection: Connection, execution_id: str, value: Mapping[str, Any]) -> None:
-        import base64
-
+    def _validate_session_checkpoint(
+        self, connection: Connection, execution_id: str, value: Mapping[str, Any]
+    ):
         from app.agents.checkpoints import ProviderCheckpoint
         from app.agents.codex_sessions import validate_codex_checkpoint
 
         checkpoint = ProviderCheckpoint.model_validate(value)
-        validate_codex_checkpoint(checkpoint, self.checkpoint_max_bytes)
         session = connection.execute(select(_agent_conversations).join(_conversation_turns,
             _conversation_turns.c.session_id == _agent_conversations.c.id).where(
             _conversation_turns.c.execution_id == execution_id)).mappings().first()
         if session is None:
-            return  # Standalone workers journal history without owning conversations.
-        execution = connection.execute(select(_task_executions.c.spec, _task_executions.c.status).where(
+            raise ValueError("Execution does not belong to an agent conversation")
+        execution = connection.execute(select(_task_executions.c.spec, _task_executions.c.status,
+            _task_executions.c.runtime_backend).where(
             _task_executions.c.execution_id == execution_id)).mappings().one()
         continuation = execution["spec"].get("continuation")
-        if continuation and checkpoint.provider_session_id != continuation["provider_session_id"]:
-            raise ValueError("Resumed provider returned a different session identity")
         if continuation and continuation["session_id"] != session["id"]:
             raise ValueError("Checkpoint execution belongs to another conversation")
-        if "codex_cli" not in execution["spec"].get("agent_provider", {}).values():
+        role = continuation["agent_role"] if continuation else CONVERSATION_AGENT_ROLE
+        providers = execution["spec"].get("agent_provider", {})
+        if providers.get(role) != "codex_cli":
             raise ValueError("Checkpoint provider does not match the execution")
-        previous = connection.execute(select(_session_checkpoints.c.metadata).where(
-            _session_checkpoints.c.execution_id == execution_id)).scalar_one_or_none()
+        previous = connection.execute(select(_session_checkpoints.c.metadata,
+            _session_checkpoints.c.payload).where(
+            _session_checkpoints.c.execution_id == execution_id)).first()
+        expected_session_id = (
+            continuation["provider_session_id"] if continuation else session["provider_session_id"]
+        )
+        if previous is not None:
+            previous_metadata = previous[0]
+            if not isinstance(previous_metadata, Mapping):
+                raise ValueError("Stored provider checkpoint metadata is invalid")
+            expected_session_id = expected_session_id or previous_metadata.get("provider_session_id")
+        expected_provider_version = None
+        if continuation:
+            input_checkpoint = connection.execute(select(_session_checkpoints.c.metadata).where(
+                _session_checkpoints.c.execution_id == continuation["checkpoint_execution_id"]
+            )).scalar_one_or_none()
+            if not isinstance(input_checkpoint, Mapping):
+                raise ValueError("Conversation input checkpoint is missing")
+            expected_provider_version = input_checkpoint.get("provider_version")
+        elif previous is not None:
+            expected_provider_version = previous[0].get("provider_version")
+        validate_codex_checkpoint(
+            checkpoint,
+            self.checkpoint_max_bytes,
+            expected_session_id=expected_session_id,
+            expected_provider_version=expected_provider_version,
+        )
+        agent_sessions = connection.execute(select(_agent_runs.c.session_id).join(
+            _step_runs, _step_runs.c.id == _agent_runs.c.step_run_id
+        ).join(_workflow_runs, _workflow_runs.c.id == _step_runs.c.workflow_run_id).where(
+            _workflow_runs.c.execution_id == execution_id,
+            _agent_runs.c.role == role,
+            _agent_runs.c.backend == "codex_cli",
+            _agent_runs.c.session_id.is_not(None),
+        )).scalars().all()
+        if agent_sessions and checkpoint.provider_session_id not in agent_sessions:
+            raise ValueError("Checkpoint does not match an agent session in this execution")
+        return checkpoint, execution, previous
+
+    def _write_session_checkpoint(
+        self, connection: Connection, execution_id: str, checkpoint, status: str,
+        previous: tuple | None,
+    ) -> None:
+        import base64
+
         metadata = checkpoint.model_dump(exclude={"data"})
         if previous:
-            if previous != metadata:
-                if execution["status"] not in {"QUEUED", "RUNNING"}:
-                    raise ValueError("A terminal execution checkpoint cannot be replaced")
-                connection.execute(update(_session_checkpoints).where(_session_checkpoints.c.execution_id == execution_id)
-                    .values(metadata=metadata, payload=base64.b64decode(checkpoint.data)))
+            previous_metadata, previous_payload = previous
+            payload = base64.b64decode(checkpoint.data)
+            if previous_metadata == metadata and previous_payload == payload:
+                return
+            if status not in {"QUEUED", "RUNNING"}:
+                raise ValueError("A terminal execution checkpoint cannot be replaced")
+            connection.execute(update(_session_checkpoints).where(
+                _session_checkpoints.c.execution_id == execution_id
+            ).values(metadata=metadata, payload=payload))
         else:
             connection.execute(insert(_session_checkpoints).values(execution_id=execution_id,
                 metadata=metadata, payload=base64.b64decode(checkpoint.data), created_at=_now()))
+
+    def _save_session_checkpoint(self, connection: Connection, execution_id: str, value: Mapping[str, Any]) -> None:
+        checkpoint, execution, previous = self._validate_session_checkpoint(
+            connection, execution_id, value
+        )
+        self._write_session_checkpoint(
+            connection, execution_id, checkpoint, execution["status"], previous
+        )
+
+    def save_session_checkpoint(self, execution_id: str, value: Mapping[str, Any]) -> None:
+        """Durably save a checkpoint from a process-local conversation runner."""
+        with self._engine.begin() as connection:
+            self._save_session_checkpoint(connection, execution_id, value)
+
+    def runtime_checkpoint_authorized(self, execution_id: str, capability_digest: str) -> bool:
+        """Check a checkpoint-only capability before reading its bounded request body."""
+        with self._engine.connect() as connection:
+            return connection.execute(select(_runtime_checkpoint_capabilities.c.execution_id).join(
+                _task_executions,
+                _task_executions.c.execution_id == _runtime_checkpoint_capabilities.c.execution_id,
+            ).join(_conversation_turns,
+                _conversation_turns.c.execution_id == _task_executions.c.execution_id,
+            ).where(
+                _runtime_checkpoint_capabilities.c.execution_id == execution_id,
+                _runtime_checkpoint_capabilities.c.token_digest == capability_digest,
+                _task_executions.c.status == "RUNNING",
+                _task_executions.c.runtime_backend.in_(("docker", "kubernetes")),
+            )).first() is not None
+
+    def save_runtime_checkpoint(
+        self,
+        execution_id: str,
+        capability_digest: str,
+        revision: int,
+        value: Mapping[str, Any],
+    ) -> bool:
+        """Commit one ordered, execution-scoped upload before its HTTP ACK."""
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+            raise ValueError("Checkpoint revision is invalid")
+        with self._sqlite_runner_write_lock, self._engine.begin() as connection:
+            # Acquire a row write lock on both PostgreSQL and SQLite before the
+            # capability/revision read, so concurrent uploads serialize.
+            locked = connection.execute(update(_task_executions).where(
+                _task_executions.c.execution_id == execution_id
+            ).values(execution_id=_task_executions.c.execution_id)).rowcount
+            capability = connection.execute(select(
+                _runtime_checkpoint_capabilities.c.revision,
+                _runtime_checkpoint_capabilities.c.token_digest,
+                _task_executions.c.status,
+                _task_executions.c.runtime_backend,
+            ).join(_task_executions,
+                _task_executions.c.execution_id == _runtime_checkpoint_capabilities.c.execution_id,
+            ).join(_conversation_turns,
+                _conversation_turns.c.execution_id == _task_executions.c.execution_id,
+            ).where(
+                _runtime_checkpoint_capabilities.c.execution_id == execution_id,
+                _runtime_checkpoint_capabilities.c.token_digest == capability_digest,
+            )).first()
+            if locked != 1 or capability is None or capability.status != "RUNNING" or capability.runtime_backend not in {"docker", "kubernetes"}:
+                raise RuntimeCheckpointUnauthorized("Runtime checkpoint capability is unavailable")
+
+            checkpoint, execution, previous = self._validate_session_checkpoint(
+                connection, execution_id, value
+            )
+            if revision == capability.revision:
+                import base64
+
+                if previous is not None and previous[0] == checkpoint.model_dump(exclude={"data"}) and previous[1] == base64.b64decode(checkpoint.data):
+                    return True
+                raise RuntimeCheckpointConflict("Checkpoint revision conflicts with the durable value")
+            if revision != capability.revision + 1:
+                raise RuntimeCheckpointConflict("Checkpoint revision is out of order")
+            if previous is not None and previous[0].get("provider_session_id") != checkpoint.provider_session_id:
+                raise RuntimeCheckpointConflict("A different provider session already has a durable checkpoint")
+            self._write_session_checkpoint(
+                connection, execution_id, checkpoint, execution["status"], previous
+            )
+            connection.execute(update(_runtime_checkpoint_capabilities).where(
+                _runtime_checkpoint_capabilities.c.execution_id == execution_id
+            ).values(revision=revision))
+        return True
 
     def create_conversation_turn(self, session_id: str, spec: Mapping[str, Any]) -> None:
         """Claim the conversation, save the message and create a new execution atomically."""
@@ -1314,8 +1464,12 @@ class RunStore:
             database_url = URL.create("sqlite", database=str(db_path))
         self._engine = create_engine(database_url, poolclass=NullPool)
 
+        self._sqlite_runner_write_lock: AbstractContextManager[Any] = nullcontext()
         if self._engine.dialect.name == "sqlite":
             _configure_sqlite_transactions(self._engine)
+            # Event imports and checkpoint PUTs reach this store on different
+            # threads; SQLite permits only one writer at a time.
+            self._sqlite_runner_write_lock = RLock()
 
         if not initialize_schema:
             return
@@ -1655,7 +1809,7 @@ class RunStore:
             if event.type == "execution_history"
             else payload
         )
-        with self._engine.begin() as connection:
+        with self._sqlite_runner_write_lock, self._engine.begin() as connection:
             execution = connection.execute(
                 select(_task_executions.c.execution_id).where(
                     _task_executions.c.execution_id == event.execution_id
@@ -1870,8 +2024,8 @@ class RunStore:
     def _import_runner_history(
         self, connection: Connection, execution_id: str, payload: Mapping[str, Any]
     ) -> None:
-        if payload.get("session_checkpoint") is not None:
-            self._save_session_checkpoint(connection, execution_id, _require_mapping(payload["session_checkpoint"], "session checkpoint"))
+        if "session_checkpoint" in payload:
+            raise ValueError("Runner history cannot contain provider checkpoints")
         runs = payload.get("runs")
         events = payload.get("events")
         if not isinstance(runs, list) or not isinstance(events, list):
@@ -2418,7 +2572,14 @@ class RunStore:
                 ).where(_repository_action_executions.c.status.not_in(("QUEUED", "RUNNING")))),
             ))
 
-    def stage_runtime_input(self, execution_id: str, payload: Mapping[str, Any], token_digest: str, expires_at: str) -> None:
+    def stage_runtime_input(
+        self,
+        execution_id: str,
+        payload: Mapping[str, Any],
+        token_digest: str,
+        expires_at: str,
+        checkpoint_token_digest: str | None = None,
+    ) -> None:
         """Stage worker configuration before creating its runtime; the spec stays in task_executions."""
         with self._engine.begin() as connection:
             execution = connection.execute(select(_task_executions.c.status).where(
@@ -2427,9 +2588,19 @@ class RunStore:
             if execution != "QUEUED":
                 raise ValueError("Runtime input can only be staged for a queued execution")
             connection.execute(delete(_runtime_inputs).where(_runtime_inputs.c.execution_id == execution_id))
+            connection.execute(delete(_runtime_checkpoint_capabilities).where(
+                _runtime_checkpoint_capabilities.c.execution_id == execution_id
+            ))
             connection.execute(insert(_runtime_inputs).values(
                 execution_id=execution_id, payload=dict(payload), token_digest=token_digest, expires_at=expires_at,
             ))
+            if checkpoint_token_digest is not None:
+                connection.execute(insert(_runtime_checkpoint_capabilities).values(
+                    execution_id=execution_id,
+                    token_digest=checkpoint_token_digest,
+                    revision=0,
+                    created_at=_now(),
+                ))
 
     def runtime_input_for_token(self, execution_id: str, token_digest: str) -> dict | None:
         """Authorize one active execution without exposing its token or other tasks."""
@@ -2455,6 +2626,12 @@ class RunStore:
                 _runtime_inputs.c.execution_id.in_(select(_task_executions.c.execution_id).where(
                     _task_executions.c.status.not_in(("QUEUED", "RUNNING")),
                 )),
+            ))
+            connection.execute(delete(_runtime_checkpoint_capabilities).where(
+                _runtime_checkpoint_capabilities.c.execution_id == execution_id,
+                _runtime_checkpoint_capabilities.c.execution_id.in_(select(
+                    _task_executions.c.execution_id
+                ).where(_task_executions.c.status.not_in(("QUEUED", "RUNNING")))),
             ))
             session_id = connection.execute(select(_conversation_turns.c.session_id).where(
                 _conversation_turns.c.execution_id == execution_id)).scalar_one_or_none()

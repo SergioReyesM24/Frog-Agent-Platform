@@ -1,6 +1,6 @@
 # Validación de conversaciones de agentes — 20 de octubre de 2026
 
-Este informe corresponde a la implementación inicial. El endurecimiento posterior y su excepción pendiente de transporte están en el [informe de cierre](agent-conversations-hardening-closeout.md).
+Este informe conserva los resultados de la implementación funcional inicial. La excepción posterior de checkpoint en stdout fue resuelta: consulta el [informe de cierre actualizado](agent-conversations-hardening-closeout.md) para el transporte HTTP, sus pruebas y sus límites vigentes.
 
 Implementación y arquitectura: [guía de conversaciones](../guides/agent-conversations.md).
 
@@ -26,7 +26,7 @@ Implementación y arquitectura: [guía de conversaciones](../guides/agent-conver
 18. **Simulaciones.** Docker/Kubernetes, Git, PostgreSQL y Codex/Azure son reales en las nuevas integraciones. Las APIs de forge/tracker son fixtures o mocks; no se publicó una PR ni se modificó un ticket real. La UI usa mocks de fetch/EventSource en sus tests. Los fallos de DB y la carrera de claims se prueban localmente.
 19. **Legacy.** Se conserva `WorkspaceRetention`/`ResumeBackendRegistry` y el lanzamiento de terminales para local. No se invocan en el camino remoto. No se migran artificialmente ejecuciones antiguas transitorias a sesiones reanudables.
 20. **Exclusiones confirmadas.** La funcionalidad no usa `pods/exec`, `kubectl exec`, shell/terminal remota, Pod persistente, PVC, checkout persistente del control plane, S3 ni dependencia AWS. El navegador no recibe runtime tokens ni credenciales de proveedores. Los cambios de infraestructura ajenos ya presentes en el árbol no forman parte de esta funcionalidad.
-21. **Riesgos.** Compatibilidad del formato interno del CLI al actualizarlo; tamaño/retención de checkpoints; protección de transcripts/backups; pérdida de logs antes de importar estado. Una muerte abrupta antes de producir un checkpoint puede necesitar intervención: se preserva el runtime y no se promete reconstruir archivos inexistentes. Cambios no publicables por la política Git actual no se guardan como workspace y no habilitan resume sobre un estado Git incompleto.
+21. **Riesgos.** Compatibilidad del formato interno del CLI al actualizarlo; tamaño/retención de checkpoints; protección de transcripts/backups. Una muerte abrupta del runtime antes del ACK puede perder el checkpoint que aún solo vive en su filesystem efímero; una caída del control plane no lo pierde mientras el runtime siga vivo y reintentando. Cambios no publicables por la política Git actual no se guardan como workspace y no habilitan resume sobre un estado Git incompleto.
 22. **Varias réplicas.** Faltan ownership/fencing, leases, coordinación de supervisores/publicadores/admisión/polling y pruebas split-brain. El claim transaccional de sesión no sustituye esas garantías. Se mantiene una réplica.
 23. **Diff y entrega.** `git diff --check` ejecutado. Sin commit ni push del repositorio del proyecto. Se preservaron cambios anteriores/concurrentes. Los commits/push de las pruebas van únicamente a remotos temporales de fixture.
 

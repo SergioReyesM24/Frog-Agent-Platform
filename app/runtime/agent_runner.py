@@ -1037,6 +1037,24 @@ def resume_persisted_execution(runner: TaskRuntimeBackend, execution: AgentExecu
                                 reporter=reporter, handle=handle, pull_request_publisher=pull_request_publisher)
 
 
+class _CheckpointDeliveryCancellation(threading.Event):
+    """Defer remote teardown while an unacknowledged checkpoint is in flight."""
+
+    def __init__(self, requested: threading.Event) -> None:
+        super().__init__()
+        self._requested = requested
+        self._delivery_active = threading.Event()
+
+    def begin_delivery(self) -> None:
+        self._delivery_active.set()
+
+    def acknowledge_delivery(self) -> None:
+        self._delivery_active.clear()
+
+    def is_set(self) -> bool:
+        return self._requested.is_set() and not self._delivery_active.is_set()
+
+
 def _supervise_execution(runner, execution, local, store, *, registry=None, reporter=None,
                          failure_reporter=None, handle=None, pull_request_publisher=None) -> bool:
     item = execution.work_item
@@ -1056,9 +1074,27 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
     if registry is not None and current is not None:
         registry.update(identity, current["phase"], execution_id=execution.execution_id)
     failure_reported = store.runner_failure_reported(execution.execution_id)
+    cancellation_event = registry.cancellation_event(identity) if registry is not None else None
+    runtime_cancellation = (
+        _CheckpointDeliveryCancellation(cancellation_event)
+        if remote and cancellation_event is not None
+        else cancellation_event
+    )
 
     def persist_event(value: Mapping[str, Any]) -> Mapping[str, Any] | None:
         nonlocal failure_reported
+        payload = value.get("payload")
+        if (
+            isinstance(runtime_cancellation, _CheckpointDeliveryCancellation)
+            and value.get("type") == "registry"
+            and isinstance(payload, Mapping)
+            and payload.get("operation") == "event"
+        ):
+            message = payload.get("message")
+            if isinstance(message, str) and message.startswith("Checkpoint delivery started "):
+                runtime_cancellation.begin_delivery()
+            elif isinstance(message, str) and message.startswith("Checkpoint delivery acknowledged "):
+                runtime_cancellation.acknowledge_delivery()
         store.apply_runner_event(value)
         if value.get("type") == "task_report":
             from app.runtime.reporting import publish_task_report
@@ -1114,7 +1150,7 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
             runtime_missing = handle.metadata.get("event_token") == "missing"
             outcome = (RuntimeStatus("MISSING", error="Task runtime was not found") if runtime_missing else
                        runner.observe(handle, channel.on_output,
-                                      registry.cancellation_event(identity) if registry else None))
+                                      runtime_cancellation))
             channel.finish()
             if channel.persistence_error:
                 raise ObservationPaused(channel.persistence_error)

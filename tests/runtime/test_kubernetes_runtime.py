@@ -11,8 +11,6 @@ from kubernetes import client
 from kubernetes.client.exceptions import ApiException
 
 from app.domain import RunIdentity
-from app.reviews.kubernetes import KubernetesReviewRunner
-from app.reviews.remote import ReviewResultChannel
 from app.repositories.action_runtime import (
     DockerRepositoryActionContext,
     DockerRepositoryActionRequest,
@@ -22,6 +20,8 @@ from app.repositories.kubernetes_actions import (
     KubernetesRepositoryActionRuntime,
     KubernetesRepositoryActionSettings,
 )
+from app.reviews.kubernetes import KubernetesReviewRunner
+from app.reviews.remote import ReviewResultChannel
 from app.runtime.agent_runner import resume_persisted_execution
 from app.runtime.events import EVENT_MARKER, RunnerEvent
 from app.runtime.kubernetes_jobs import LABEL, KubernetesJobs, KubernetesJobSettings
@@ -88,9 +88,10 @@ def jobs():
 
 
 def launch(jobs, kind="task", identity="test-execution", attempt=1):
+    options = {"issue_checkpoint_token": lambda: "checkpoint-token"} if kind == "task" else {}
     return jobs.create(kind, identity, attempt, image="runner:test", timeout_seconds=20.2,
         control_plane_url="http://control.test", event_token="event-token",
-        issue_bootstrap_token=lambda: "bootstrap-token", environment_names=[])
+        issue_bootstrap_token=lambda: "bootstrap-token", environment_names=[], **options)
 
 
 def pod(job, *, reason=None, exit_code=None):
@@ -110,7 +111,9 @@ def test_launch_adopts_after_create_response_loss_and_has_portable_identity(jobs
     assert handle == launch(jobs)
     assert jobs.batch.creates == 1
     assert handle.runtime_id.startswith("frog-runners/frog-task-")
-    assert set(handle.metadata) == {"namespace", "event_token", "created_at", "timeout_seconds"}
+    assert set(handle.metadata) == {
+        "namespace", "event_token", "created_at", "timeout_seconds", "checkpoint_delivery"
+    }
     assert jobs.find("review", "test-execution", 1) is None
     assert jobs.find("task", "test-execution", 2) is None
 
@@ -168,7 +171,7 @@ def test_job_has_minimal_bootstrap_and_restricted_security(jobs):
     launch(jobs)
     body = jobs.batch.body
     spec = body["spec"]
-    assert spec["backoffLimit"] == 0 and spec["activeDeadlineSeconds"] == 21
+    assert spec["backoffLimit"] == 0 and "activeDeadlineSeconds" not in spec
     template = spec["template"]["spec"]
     assert template["restartPolicy"] == "Never"
     assert template["automountServiceAccountToken"] is False
@@ -179,7 +182,11 @@ def test_job_has_minimal_bootstrap_and_restricted_security(jobs):
     assert {row["mountPath"] for row in container["volumeMounts"]} == {"/workspace", "/tmp", "/home/runner"}
     assert all("emptyDir" in row for row in template["volumes"])
     assert "execution_spec" not in json.dumps(body)
-    assert {row["name"] for row in container["env"]} == {"PYTHONDONTWRITEBYTECODE", "FROG_RUNTIME_TOKEN"}
+    assert {row["name"] for row in container["env"]} == {
+        "PYTHONDONTWRITEBYTECODE", "FROG_RUNTIME_TOKEN", "FROG_CHECKPOINT_TOKEN"
+    }
+    assert container["args"][-1] == "--execution-timeout-seconds=20.2"
+    assert jobs.batch.body["metadata"]["annotations"][LABEL + "checkpoint-delivery"] == "http-v1"
     assert container["resources"]["limits"]["ephemeral-storage"] == "12Gi"
 
 

@@ -47,10 +47,13 @@ class KubernetesAgentRunner:
         if self._store is None:
             raise ValueError("Kubernetes runtime requires a persisted input store")
         request = self._input.prepare(execution, local)
+        runtime_token, checkpoint_token = stage_runtime_input(self._store, request)
         handle = self._jobs.create("task", execution.execution_id, execution.attempt,
             image=self._settings.image, timeout_seconds=self._settings.timeout_seconds,
             control_plane_url=self._settings.control_plane_url, event_token=secrets.token_urlsafe(24),
-            issue_bootstrap_token=lambda: stage_runtime_input(self._store, request), environment_names=request.docker.credential_environment +
+            issue_bootstrap_token=lambda: runtime_token,
+            issue_checkpoint_token=lambda: checkpoint_token,
+            environment_names=request.docker.credential_environment +
             request.docker.runtime_environment + request.docker.ticket_environment)
 
         self.runtime_id = handle.runtime_id

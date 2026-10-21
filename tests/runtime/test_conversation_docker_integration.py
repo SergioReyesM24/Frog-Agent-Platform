@@ -15,6 +15,7 @@ import httpx
 import pytest
 import uvicorn
 
+from app.agents import conversations as conversations_module
 from app.agents.conversations import AgentConversations
 from app.domain import WorkItem
 from app.integrations.forges.publication import publish_configured_pull_request
@@ -184,6 +185,47 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
             git, "backend", config, "linear", config_path, tmp_path
         )
         runner = DockerAgentRunner(config, tmp_path, input_store=store)
+        docker_logs = {}
+        checkpoint_payloads = {}
+        runtime_capabilities = {}
+        cleanup_container = runner.cleanup
+
+        def capture_logs_before_cleanup(runtime_id, cleanup=cleanup_container):
+            inspection = subprocess.run(
+                ["docker", "inspect", runtime_id],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            container = json.loads(inspection.stdout)[0]
+            execution_id = container["Config"]["Labels"]["frog-agent.execution"]
+            runtime_capabilities[execution_id] = [
+                value.partition("=")[2]
+                for value in container["Config"].get("Env", [])
+                if value.startswith(("FROG_RUNTIME_TOKEN=", "FROG_CHECKPOINT_TOKEN="))
+            ]
+            logs = subprocess.run(
+                ["docker", "logs", runtime_id], capture_output=True, text=True, check=True
+            )
+            docker_logs[execution_id] = logs.stdout + logs.stderr
+            if any(
+                capability in docker_logs[execution_id]
+                for capability in runtime_capabilities[execution_id]
+            ):
+                raise AssertionError("Runtime capability leaked into Docker logs")
+            checkpoint_row = store.get_session_checkpoint(execution_id)
+            if checkpoint_row is not None:
+                checkpoint_payloads[execution_id] = checkpoint_row["data"]
+            cleanup(runtime_id)
+
+        def capture_runner_cleanup(conversation_runner):
+            cleanup = conversation_runner.cleanup
+            conversation_runner.cleanup = lambda runtime_id: capture_logs_before_cleanup(
+                runtime_id, cleanup
+            )
+            return conversation_runner
+
+        runner.cleanup = capture_logs_before_cleanup
         publish = lambda eid: publish_configured_pull_request(config, store, eid)
         assert run_persisted_execution(
             runner,
@@ -207,6 +249,14 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
         provider_session_id = service.snapshot(session_id)["provider_session_id"]
         assert service.snapshot(session_id)["resume_available"]
         assert len(GitHubHandler.pulls) == 1
+        original_factory = conversations_module.create_agent_runner
+
+        def create_capturing_runner(*args, **kwargs):
+            return capture_runner_cleanup(original_factory(*args, **kwargs))
+
+        monkeypatch.setattr(
+            conversations_module, "create_agent_runner", create_capturing_runner
+        )
         ids = [first["runtime_id"]]
         commits = [first["result_commit_sha"]]
         for prompt in [
@@ -251,6 +301,15 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
         assert store.get_session_checkpoint(first["execution_id"]) is None
         assert len(set(ids)) == 3
         assert len(set(commits)) == 3
+        assert len(docker_logs) == 3, "Expected logs captured before each container cleanup"
+        assert len(checkpoint_payloads) == 3, "Expected a durable checkpoint for every turn"
+        for execution_id, payload in checkpoint_payloads.items():
+            assert payload not in docker_logs[execution_id], "Checkpoint payload leaked into Docker logs"
+        assert all(
+            capability not in docker_logs[execution_id]
+            for execution_id, capabilities in runtime_capabilities.items()
+            for capability in capabilities
+        ), "Runtime capability leaked into Docker logs"
         for parent, child in zip(commits, commits[1:]):
             _git(["merge-base", "--is-ancestor", parent, child], cwd=remote)
         assert len(GitHubHandler.pulls) == 1
@@ -275,6 +334,8 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
                     "same_branch": first["result_branch"],
                     "pull_requests": len(GitHubHandler.pulls),
                     "all_containers_removed": True,
+                    "docker_logs_checkpoint_free": True,
+                    "docker_logs_capability_free": True,
                     "context_verified": True,
                 },
                 indent=2,

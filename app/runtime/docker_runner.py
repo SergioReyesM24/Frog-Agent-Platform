@@ -112,17 +112,23 @@ class DockerAgentRunner:
         context = request.docker
         from app.runtime.input import stage_runtime_input
 
-        runtime_token = stage_runtime_input(self._input_store, request)
+        runtime_token, checkpoint_token = stage_runtime_input(self._input_store, request)
         args = self._docker_create_arguments(_container_name(execution), context)
         args.extend([
             "--label", f"frog-agent.execution={execution.execution_id}",
             "--label", f"frog-agent.attempt={execution.attempt}",
             "--label", f"frog-agent.event-token={token}",
+            "--label", "frog-agent.checkpoint-delivery=http-v1",
             "--env", "FROG_RUNTIME_TOKEN", self._settings.image,
             f"--event-token={token}", "--cancel-file=/tmp/frog-agent-runner-cancel",
             f"--execution-id={execution.execution_id}",
             f"--control-plane-url={self._settings.control_plane_url}",
         ])
+        if self._settings.timeout_seconds is not None:
+            args.append(f"--execution-timeout-seconds={self._settings.timeout_seconds}")
+        if checkpoint_token:
+            image_index = args.index(self._settings.image)
+            args[image_index:image_index] = ["--env", "FROG_CHECKPOINT_TOKEN"]
         environment = os.environ.copy()
         for name in credential_names + self._settings.environment + self._settings.ticket_environment:
             if name in self._environment:
@@ -130,6 +136,10 @@ class DockerAgentRunner:
             else:
                 environment.pop(name, None)
         environment["FROG_RUNTIME_TOKEN"] = runtime_token
+        if checkpoint_token:
+            environment["FROG_CHECKPOINT_TOKEN"] = checkpoint_token
+        else:
+            environment.pop("FROG_CHECKPOINT_TOKEN", None)
         result = self._command(args, env=environment)
         if result.exit_code != 0:
             # A previous launch may have created the named runtime before the host crashed.
@@ -145,6 +155,7 @@ class DockerAgentRunner:
         return RuntimeHandle("docker", runtime_id, {
             "event_token": token, "created_at": datetime.now(UTC).isoformat(),
             "timeout_seconds": self._settings.timeout_seconds,
+            "checkpoint_delivery": True,
         })
 
     def _inspect(self, runtime_id: str) -> dict | None:
@@ -168,7 +179,11 @@ class DockerAgentRunner:
         token = labels.get("frog-agent.event-token")
         if not isinstance(token, str) or not token:
             raise ValueError("Docker container has no recoverable event channel")
-        return RuntimeHandle("docker", info["Id"], {"event_token": token, "created_at": info["Created"]})
+        return RuntimeHandle("docker", info["Id"], {
+            "event_token": token,
+            "created_at": info["Created"],
+            "checkpoint_delivery": labels.get("frog-agent.checkpoint-delivery") == "http-v1",
+        })
 
     def status(self, runtime_id: str) -> RuntimeStatus:
         info = self._inspect(runtime_id)
@@ -194,7 +209,11 @@ class DockerAgentRunner:
                 started = self._command(["start", handle.runtime_id])
                 if started.exit_code != 0:
                     raise ObservationPaused("Docker start failed: " + started.stderr[-1000:])
-            timeout = handle.metadata.get("timeout_seconds", self._settings.timeout_seconds)
+            timeout = (
+                None
+                if handle.metadata.get("checkpoint_delivery")
+                else handle.metadata.get("timeout_seconds", self._settings.timeout_seconds)
+            )
             if timeout is not None:
                 created = datetime.fromisoformat(handle.metadata["created_at"])
                 timeout = max(0.01, timeout - (datetime.now(UTC) - created).total_seconds())

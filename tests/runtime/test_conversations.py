@@ -71,7 +71,6 @@ def ready_session(tmp_path, execution_context, monkeypatch):
     )
     checkpoint = ProviderCheckpoint.pack(sid, raw, host.checkpoint_max_bytes, provider_version="0.162.1")
     history = worker.export_execution_history(spec.execution_id)
-    history["session_checkpoint"] = checkpoint.model_dump()
     host.apply_runner_event(
         RunnerEvent(
             execution_id=spec.execution_id,
@@ -80,6 +79,7 @@ def ready_session(tmp_path, execution_context, monkeypatch):
             payload=history,
         ).model_dump()
     )
+    host.save_session_checkpoint(spec.execution_id, checkpoint.model_dump(mode="json"))
     host.apply_runner_event(
         RunnerEvent(
             execution_id=spec.execution_id,
@@ -322,9 +322,7 @@ def test_cli_activity_is_application_events_not_chat_stdout():
     ]
 
 
-def test_checkpoint_failure_preserves_runtime_and_recovery_commits_before_cleanup(
-    ready_session, monkeypatch
-):
+def test_recovery_does_not_reconstruct_checkpoint_from_runner_history(ready_session):
     from app.runtime.agent_runner import (
         AgentExecutionSpec,
         _supervise_execution,
@@ -344,7 +342,6 @@ def test_checkpoint_failure_preserves_runtime_and_recovery_commits_before_cleanu
         json.dumps(store.get_task_execution(eid)["spec"])
     )
     history = store.export_execution_history(original.execution_id)
-    history["session_checkpoint"] = checkpoint.model_dump()
 
     class Runtime:
         runtime_backend = "docker"
@@ -383,17 +380,12 @@ def test_checkpoint_failure_preserves_runtime_and_recovery_commits_before_cleanu
             self.cleaned = True
 
     runtime = Runtime()
-    original_save = store._save_session_checkpoint
-    monkeypatch.setattr(
-        store,
-        "_save_session_checkpoint",
-        Mock(side_effect=RuntimeError("database unavailable")),
-    )
     with pytest.raises(ObservationPaused):
         _supervise_execution(runtime, spec, None, store)
     assert not runtime.cleaned and runtime.launches == 1
     assert store.get_task_execution(eid)["status"] == "RUNNING"
     assert store.get_session_checkpoint(eid) is None
-    monkeypatch.setattr(store, "_save_session_checkpoint", original_save)
+    # A normal RunnerEvent replay contains no checkpoint and cannot recover one.
+    store.save_session_checkpoint(eid, checkpoint.model_dump(mode="json"))
     assert resume_persisted_execution(runtime, spec, store)
     assert runtime.cleaned and runtime.launches == 1

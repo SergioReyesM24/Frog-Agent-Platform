@@ -89,12 +89,14 @@ def validate_codex_checkpoint(
     limit: int,
     *,
     expected_session_id: str | None = None,
+    expected_provider_version: str | None = None,
 ) -> bytes:
     sid = _session_id(checkpoint.provider_session_id)
     if expected_session_id is not None and sid != _session_id(expected_session_id):
         raise ValueError("Codex checkpoint belongs to another provider session")
     raw = checkpoint.unpack(limit)
     _validate_rollout(raw, sid)
+    validate_codex_compatibility(checkpoint, expected_provider_version)
     return raw
 
 
@@ -104,10 +106,13 @@ def restore_codex_session(
     *,
     expected_session_id: str,
 ) -> None:
+    runtime_version = codex_runtime_version()
     raw = validate_codex_checkpoint(
-        checkpoint, limit, expected_session_id=expected_session_id
+        checkpoint,
+        limit,
+        expected_session_id=expected_session_id,
+        expected_provider_version=runtime_version,
     )
-    validate_codex_compatibility(checkpoint, codex_runtime_version())
     sid = _session_id(checkpoint.provider_session_id)
     root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
     # A provider-owned relative layout, independent of a previous worker's paths.

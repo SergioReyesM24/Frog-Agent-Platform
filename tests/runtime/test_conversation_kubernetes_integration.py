@@ -37,7 +37,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.mark.parametrize("finished_offline", [False, True])
 def test_codex_new_job_same_conversation_and_recovery(
-    cluster, tmp_path, execution_context, finished_offline
+    cluster, tmp_path, execution_context, finished_offline, monkeypatch
 ):
     key = os.environ["AZURE_OPENAI_API_KEY"]
     cluster.core.create_namespaced_secret(
@@ -106,6 +106,41 @@ def test_codex_new_job_same_conversation_and_recovery(
         }
     )
     runner = KubernetesAgentRunner(configuration, tmp_path, input_store=cluster.store)
+    runtime_logs = {}
+    checkpoint_log_checks = {}
+    capability_log_checks = {}
+
+    def capture_runtime_logs(runtime_id, cleanup):
+        namespace, name = runtime_id.split("/", 1)
+        job = cluster.batch.read_namespaced_job(name, namespace)
+        pod = wait_until(lambda: next(iter(cluster.core.list_namespaced_pod(
+            namespace, label_selector=f"job-name={name}"
+        ).items), None))
+        logs = cluster.core.read_namespaced_pod_log(
+            pod.metadata.name, namespace, container="worker"
+        )
+        execution_id = (job.metadata.annotations or {})[LABEL + "execution-id"]
+        container = job.spec.template.spec.containers[0]
+        capabilities = [
+            variable.value
+            for variable in container.env or []
+            if variable.name in {"FROG_RUNTIME_TOKEN", "FROG_CHECKPOINT_TOKEN"}
+            and variable.value
+        ]
+        if any(capability in logs for capability in capabilities):
+            raise AssertionError("Runtime capability leaked into Kubernetes Pod logs")
+        runtime_logs[execution_id] = logs
+        checkpoint_row = cluster.store.get_session_checkpoint(execution_id)
+        if checkpoint_row is not None:
+            checkpoint_log_checks[execution_id] = checkpoint_row["data"] not in logs
+        capability_log_checks[execution_id] = not any(
+            capability in logs for capability in capabilities
+        )
+        cleanup(runtime_id)
+
+    initial_cleanup = runner.cleanup
+    runner.cleanup = lambda runtime_id: capture_runtime_logs(runtime_id, initial_cleanup)
+
     publisher = Mock()
     publisher.ensure_pull_request.return_value = PublishedPullRequest(
         PullRequestIdentity("github_pr", "fixture", "owner/repo", "1"),
@@ -158,6 +193,9 @@ def test_codex_new_job_same_conversation_and_recovery(
         cluster.store.get_agent_conversation(sid)["runtime_policy"]
     )
     handle = runner.launch(followup, context)
+    cluster.store.attach_task_runtime(
+        eid, handle.backend, handle.runtime_id, handle.metadata
+    )
 
     def started():
         pods = cluster.core.list_namespaced_pod(
@@ -173,11 +211,29 @@ def test_codex_new_job_same_conversation_and_recovery(
     # The real bootstrap/control-plane listener stops; the Job continues alone.
     cluster.server.kill()
     cluster.server.wait(timeout=10)
+    offline_logs = ""
     if finished_offline:
-        wait_until(
-            lambda: runner.status(handle.runtime_id).state in {"SUCCEEDED", "FAILED"},
-            180,
+        def waiting_for_checkpoint_ack():
+            pods = cluster.core.list_namespaced_pod(
+                cluster.namespace, label_selector=LABEL + "managed=runner"
+            ).items
+            if not pods:
+                return False
+            logs = cluster.core.read_namespaced_pod_log(
+                pods[0].metadata.name, cluster.namespace, container="worker"
+            )
+            return "Checkpoint delivery retry" in logs
+
+        wait_until(waiting_for_checkpoint_ack, 180)
+        offline_logs = cluster.core.read_namespaced_pod_log(
+            cluster.core.list_namespaced_pod(
+                cluster.namespace, label_selector=LABEL + "managed=runner"
+            ).items[0].metadata.name,
+            cluster.namespace,
+            container="worker",
         )
+        assert runner.status(handle.runtime_id).state == "RUNNING"
+        assert cluster.store.get_session_checkpoint(eid) is None
     restarted = KubernetesAgentRunner(
         configuration, tmp_path, input_store=cluster.store
     )
@@ -192,6 +248,8 @@ def test_codex_new_job_same_conversation_and_recovery(
     )
     configuration_path = tmp_path / "config.json"
     configuration_path.write_text(json.dumps(configuration))
+    capture_path = tmp_path / "recovered-pod-logs.jsonl"
+    monkeypatch.setenv("FROG_KUBERNETES_E2E_LOG_CAPTURE_PATH", str(capture_path))
     cluster.start_server(configuration_path)
     # A new OS process runs the real RuntimeRecoveryWorker automatically.
     # The parent neither observes nor finalizes this execution.
@@ -222,13 +280,27 @@ def test_codex_new_job_same_conversation_and_recovery(
     )
     assert publisher.ensure_pull_request.call_count == 1
     assert not local.repository_path.exists() and not local.workspace_root.exists()
-    wait_until(
-        lambda: (
-            not cluster.core.list_namespaced_pod(
-                cluster.namespace, label_selector=LABEL + "managed=runner"
-            ).items
+    wait_until(lambda: not cluster.core.list_namespaced_pod(
+        cluster.namespace, label_selector=LABEL + "managed=runner"
+    ).items)
+    recovery_captures = [
+        json.loads(line)
+        for line in capture_path.read_text(encoding="utf-8").splitlines()
+    ]
+    capture_path.unlink()
+    for capture in recovery_captures:
+        runtime_logs[capture["execution_id"]] = capture["logs"]
+        checkpoint_log_checks[capture["execution_id"]] = (
+            capture["checkpoint_present"] and not capture["checkpoint_in_logs"]
         )
-    )
+        capability_log_checks[capture["execution_id"]] = not capture[
+            "capability_in_logs"
+        ]
+    assert len(runtime_logs) == 2, "Expected Pod logs captured before each Job cleanup"
+    assert len(checkpoint_log_checks) == 2 and all(
+        checkpoint_log_checks.values()
+    ), "Checkpoint payload leaked into Kubernetes Pod logs or was not durable"
+    assert all(capability_log_checks.values()), "Runtime capability leaked into Kubernetes Pod logs"
     proof_path = (
         Path(os.environ["FROG_CONVERSATION_PROOF_DIR"])
         if os.environ.get("FROG_CONVERSATION_PROOF_DIR")
@@ -247,6 +319,8 @@ def test_codex_new_job_same_conversation_and_recovery(
                 "finished_offline": finished_offline,
                 "context_verified": True,
                 "checkpoint_persisted": True,
+                "pod_logs_checkpoint_free": True,
+                "finished_offline_waited_for_ack": not finished_offline or bool(offline_logs),
                 "provider_version": cluster.store.get_session_checkpoint(eid)["provider_version"],
                 "retained_checkpoints": cluster.store.conversation_checkpoint_usage(sid)["count"],
                 "jobs_and_pods_cleaned": True,

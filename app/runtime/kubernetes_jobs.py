@@ -129,6 +129,7 @@ class KubernetesJobs:
             "event_token": annotations[LABEL + "event-token"],
             "created_at": job.metadata.creation_timestamp.isoformat(),
             "timeout_seconds": job.spec.active_deadline_seconds,
+            "checkpoint_delivery": annotations.get(LABEL + "checkpoint-delivery") == "http-v1",
         })
 
     @contextmanager
@@ -155,7 +156,8 @@ class KubernetesJobs:
         raise ObservationPaused("Server stopped before Kubernetes admission")
 
     def create(self, kind, execution_id, attempt, *, image, timeout_seconds,
-                control_plane_url, event_token, issue_bootstrap_token, environment_names):
+                control_plane_url, event_token, issue_bootstrap_token, environment_names,
+                issue_checkpoint_token=None):
         worker_modules = {
             "task": "app.runner",
             "review": "app.review_runner",
@@ -178,6 +180,10 @@ class KubernetesJobs:
                       LABEL + "attempt": str(attempt)}
             env = [{"name": "PYTHONDONTWRITEBYTECODE", "value": "1"},
                    {"name": "FROG_RUNTIME_TOKEN", "value": issue_bootstrap_token()}]
+            if issue_checkpoint_token is not None:
+                checkpoint_token = issue_checkpoint_token()
+                if checkpoint_token:
+                    env.append({"name": "FROG_CHECKPOINT_TOKEN", "value": checkpoint_token})
             for name in sorted(set(environment_names)):
                 reference = self.settings.secrets[name]
                 env.append({"name": name, "valueFrom": {"secretKeyRef": reference.model_dump()}})
@@ -207,6 +213,14 @@ class KubernetesJobs:
                              }],
                          }}},
             }
+            if kind == "task":
+                body["metadata"]["annotations"][LABEL + "checkpoint-delivery"] = "http-v1"
+                body["spec"].pop("activeDeadlineSeconds", None)
+                worker_args = [f"--execution-id={execution_id}", f"--control-plane-url={control_plane_url}",
+                               f"--event-token={event_token}", "--cancel-file=/tmp/frog-runtime-cancel"]
+                if timeout_seconds is not None:
+                    worker_args.append(f"--execution-timeout-seconds={timeout_seconds}")
+                body["spec"]["template"]["spec"]["containers"][0]["args"] = worker_args
             try:
                 self.batch.create_namespaced_job(self.settings.namespace, body, _request_timeout=REQUEST_TIMEOUT)
             except ApiException as error:

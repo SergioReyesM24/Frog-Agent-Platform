@@ -8,10 +8,7 @@ from threading import Event
 from uuid import uuid4
 
 from app.agents.checkpoints import ProviderCheckpoint
-from app.agents.codex_sessions import (
-    validate_codex_checkpoint,
-    validate_codex_compatibility,
-)
+from app.agents.codex_sessions import validate_codex_checkpoint
 from app.domain import RunIdentity
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
@@ -193,6 +190,11 @@ class AgentConversations:
         }
 
     def _checkpoint_unavailable_reason(self, session: dict) -> str | None:
+        expected = (
+            self.configuration.get("agent_sessions", {})
+            .get("provider_versions", {})
+            .get("codex_cli")
+        )
         try:
             saved = self.store.get_session_checkpoint(
                 session["checkpoint_execution_id"]
@@ -204,18 +206,12 @@ class AgentConversations:
                 checkpoint,
                 self.store.checkpoint_max_bytes,
                 expected_session_id=session["provider_session_id"],
+                expected_provider_version=expected,
             )
-        except ValueError:
+        except ValueError as error:
+            if str(error) == "provider_version_incompatible":
+                return "provider_version_incompatible"
             return "checkpoint_invalid"
-        expected = (
-            self.configuration.get("agent_sessions", {})
-            .get("provider_versions", {})
-            .get("codex_cli")
-        )
-        try:
-            validate_codex_compatibility(checkpoint, expected)
-        except ValueError:
-            return "provider_version_incompatible"
         return None
 
     async def submit(self, session_id: str, message: str) -> dict:

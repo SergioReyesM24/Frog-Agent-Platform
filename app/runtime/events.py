@@ -72,6 +72,8 @@ class RunnerEventEmitter:
 
     def emit_history(self, payload: Mapping[str, Any]) -> None:
         """Chunk the terminal history so one JSON frame stays comfortably bounded."""
+        if "session_checkpoint" in payload:
+            raise ValueError("Provider checkpoints must use the runtime upload channel")
         encoded = json.dumps(
             dict(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False
         )

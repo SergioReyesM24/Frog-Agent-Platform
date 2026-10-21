@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -73,7 +74,7 @@ def _sanitize_history_paths(value, paths):
 
 
 def _structured_error(error: Exception) -> dict:
-    cause = error
+    cause: BaseException = error
     seen = set()
     while cause.__cause__ is not None and id(cause) not in seen:
         seen.add(id(cause))
@@ -152,7 +153,7 @@ def _checkpoint_conversation(history, execution, limit, input_checkpoint=None):
         # Failure before restore/agent launch leaves the supplied state unchanged.
         # Never substitute it for a present but invalid or oversized rollout.
         checkpoint = ProviderCheckpoint.model_validate(input_checkpoint)
-    history["session_checkpoint"] = checkpoint.model_dump()
+    return checkpoint.model_dump(mode="json")
 
 
 class _WorkerCancellation:
@@ -475,6 +476,10 @@ def execute_input(
     emitter: RunnerEventEmitter,
     cancel_file: Path,
     checkpoint: dict[str, Any] | None = None,
+    *,
+    control_plane_url: str | None = None,
+    checkpoint_token: str | None = None,
+    execution_timeout_seconds: float | None = None,
 ) -> bool:
     config = (
         local.configuration
@@ -537,6 +542,47 @@ def execute_input(
     assert cancellation_event is not None
     watcher = _CancellationFileWatcher(cancel_file, registry, identity)
     watcher.start()
+    timed_out = threading.Event()
+    timeout_finalizing = threading.Event()
+    timeout_timer: threading.Timer | None = None
+    timeout_started_at: float | None = None
+    timeout_budget_seconds = execution_timeout_seconds
+
+    def expire_execution() -> None:
+        timed_out.set()
+        cancellation_event.set()
+
+    def start_execution_timeout(seconds: float) -> None:
+        nonlocal timeout_timer, timeout_started_at, timeout_budget_seconds
+        timeout_budget_seconds = max(0.0, seconds)
+        timeout_started_at = time.monotonic()
+        timeout_timer = threading.Timer(timeout_budget_seconds, expire_execution)
+        timeout_timer.daemon = True
+        timeout_timer.start()
+
+    def pause_execution_timeout() -> float | None:
+        nonlocal timeout_timer, timeout_started_at
+        if timeout_timer is None or timeout_started_at is None or timeout_budget_seconds is None:
+            return None
+        remaining = max(
+            0.0,
+            timeout_budget_seconds - (time.monotonic() - timeout_started_at),
+        )
+        timeout_timer.cancel()
+        timeout_timer = None
+        timeout_started_at = None
+        return remaining
+
+    def resume_execution_timeout(remaining: float | None) -> None:
+        if remaining is None or timeout_finalizing.is_set() or timed_out.is_set():
+            return
+        if remaining <= 0:
+            expire_execution()
+        else:
+            start_execution_timeout(remaining)
+
+    if execution_timeout_seconds is not None:
+        start_execution_timeout(execution_timeout_seconds)
     repository_path = (
         Path(local.repository_path)
     )
@@ -562,22 +608,70 @@ def execute_input(
         else tempfile.TemporaryDirectory(prefix="frog-runner-state-")
     )
 
+    checkpoint_revision = 0
+    last_checkpoint_fingerprint = None
+
+    def persist_checkpoint(value: dict[str, Any]) -> None:
+        nonlocal checkpoint_revision, last_checkpoint_fingerprint
+        fingerprint = (
+            value.get("provider_session_id"), value.get("provider_version"),
+            value.get("format"), value.get("size"), value.get("compressed_size"),
+            value.get("sha256"),
+        )
+        if fingerprint == last_checkpoint_fingerprint:
+            return
+        if isinstance(local, DockerRunnerContext):
+            if not checkpoint_token or not control_plane_url:
+                raise RuntimeError("Runtime checkpoint capability is unavailable")
+            from app.runtime.input import upload_runtime_checkpoint
+
+            checkpoint_revision += 1
+            remaining_timeout = pause_execution_timeout()
+            try:
+                registry.event(
+                    identity,
+                    f"Checkpoint delivery started session_id={value.get('provider_session_id')} revision={checkpoint_revision}",
+                )
+                upload_runtime_checkpoint(
+                    control_plane_url,
+                    execution.execution_id,
+                    checkpoint_token,
+                    checkpoint_revision,
+                    value,
+                )
+                registry.event(
+                    identity,
+                    f"Checkpoint delivery acknowledged session_id={value.get('provider_session_id')} revision={checkpoint_revision}",
+                )
+            finally:
+                resume_execution_timeout(remaining_timeout)
+        else:
+            if control_store is None:
+                raise RuntimeError("Local conversation store is unavailable")
+            control_store.save_session_checkpoint(execution.execution_id, value)
+        last_checkpoint_fingerprint = fingerprint
+
     def publish_change(event_id: int) -> None:
         history = store.export_runner_change(execution.execution_id, event_id)
         if not history["runs"]:
             return
         role = execution.continuation.agent_role if execution.continuation else CONVERSATION_AGENT_ROLE
+        checkpoint_value = None
         if any(event["type"] == "agent_finished" for event in history["events"]) and any(
             agent.get("role") == role and agent.get("backend") == "codex_cli"
             for run in history["runs"] for agent in run["agent_runs"]
         ):
-            _checkpoint_conversation(history, execution, store.checkpoint_max_bytes, checkpoint)
+            checkpoint_value = _checkpoint_conversation(
+                history, execution, store.checkpoint_max_bytes, checkpoint
+            )
         if isinstance(local, LocalRunnerContext):
             history = _sanitize_history_paths(history, (
                 local.config_path, local.config_root, local.repository_path,
                 local.workspace_root, local.ticket_env_source,
             ))
         emitter.emit_history(history)
+        if checkpoint_value is not None:
+            persist_checkpoint(checkpoint_value)
 
     if isinstance(local, DockerRunnerContext):
         store = open_run_store(config, config_root, recover=False, initialize_schema=True, on_event=publish_change)
@@ -673,14 +767,29 @@ def execute_input(
                 "Could not retain cancelled workspace: %s",
                 redact_output(str(error)),
             )
-        if registry.get(identity) is not None:
+        if timed_out.is_set():
+            emitter.emit("runner_error", {
+                "phase": "execution_timeout",
+                "message": "Agent execution timed out",
+            })
+            if registry.get(identity) is not None:
+                registry.finish(identity, "FAILED", "Agent execution timed out")
+        elif registry.get(identity) is not None:
             registry.event(identity, "Execution cancelled")
             registry.finish(identity, "CANCELLED", "Cancelled by user")
         return False
     finally:
+        timeout_finalizing.set()
+        if timeout_timer is not None:
+            timeout_timer.cancel()
+            timeout_timer = None
         try:
             history = store.export_execution_history(execution.execution_id)
-            _checkpoint_conversation(history, execution, store.checkpoint_max_bytes, checkpoint)
+            checkpoint_value = _checkpoint_conversation(
+                history, execution, store.checkpoint_max_bytes, checkpoint
+            )
+            if checkpoint_value is not None:
+                persist_checkpoint(checkpoint_value)
             if isinstance(local, LocalRunnerContext):
                 history = _sanitize_history_paths(
                     history,
@@ -694,7 +803,12 @@ def execute_input(
                 )
             emitter.emit_history(history)
         except Exception as error:
-            LOGGER.exception("Could not export runner workflow history: %s", error)
+            LOGGER.error(
+                "Could not finalize runner history execution_id=%s error_type=%s",
+                execution.execution_id,
+                type(error).__name__,
+            )
+            raise
         watcher.close()
         store.close()
         if control_store is not None:
@@ -710,17 +824,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input-environment")
     parser.add_argument("--execution-id")
     parser.add_argument("--control-plane-url")
+    parser.add_argument("--execution-timeout-seconds", type=float)
     args = parser.parse_args(argv)
     emitter = None
     request: DockerAgentRunnerRequest | LocalAgentRunnerRequest
     try:
+        checkpoint_token = None
         if args.execution_id:
             from app.runtime.input import download_runtime_input
+            from app.runtime.redaction import redactions
 
             if not args.control_plane_url or args.input_environment:
                 raise ValueError("Remote runtime bootstrap requires only execution ID and control-plane URL")
             token = os.environ.pop("FROG_RUNTIME_TOKEN")
             request = download_runtime_input(args.control_plane_url, args.execution_id, token)
+            checkpoint_token = os.environ.pop("FROG_CHECKPOINT_TOKEN", None)
+            if checkpoint_token:
+                redactions.register_secret(
+                    checkpoint_token, purpose="Runtime checkpoint capability"
+                )
         else:
             raw = os.environ.pop(args.input_environment) if args.input_environment else sys.stdin.read()
             payload = json.loads(raw)
@@ -738,6 +860,9 @@ def main(argv: list[str] | None = None) -> int:
             emitter,
             args.cancel_file,
             request.checkpoint if isinstance(request, DockerAgentRunnerRequest) else None,
+            control_plane_url=args.control_plane_url,
+            checkpoint_token=checkpoint_token,
+            execution_timeout_seconds=args.execution_timeout_seconds,
         )
         return 0 if success else 1
     except Exception as error:
