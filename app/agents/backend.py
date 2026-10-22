@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,14 +188,7 @@ class CodexCliBackend:
             if request.policy.access is AgentAccess.READ_ONLY
             else "workspace-write"
         )
-        if (
-            self._externally_sandboxed
-            and request.policy.access is AgentAccess.WORKSPACE_WRITE
-        ):
-            # The Docker runner is the execution boundary; nested Linux
-            # namespaces are unavailable inside its unprivileged container.
-            sandbox = "danger-full-access"
-        if self._externally_sandboxed and request.policy.access is AgentAccess.WORKSPACE_WRITE:
+        if self._externally_sandboxed:
             # This pinned CLI has no --ask-for-approval option. Its explicit
             # unattended mode is safe here because the Docker container is the
             # outer execution boundary.
@@ -220,9 +214,16 @@ class CodexCliBackend:
                 args.extend(["-c", session.codex_config_override()])
             if request.resume_session_id is not None:
                 args.extend([request.resume_session_id, "-"])
+            executable = self._executable
+            if self._externally_sandboxed and request.policy.access is AgentAccess.READ_ONLY:
+                # Codex's Bubblewrap needs namespaces unavailable in an
+                # unprivileged runner. Enforce writes before starting the CLI,
+                # so the CLI and every child inherit the same kernel policy.
+                args = [str(Path(__file__).with_name("read_only_exec.py")), executable, *args]
+                executable = sys.executable
             result = await self._execution_backend.run(
                 ExecutionSpec(
-                    executable=self._executable,
+                    executable=executable,
                     args=tuple(args),
                     cwd=request.cwd,
                     stdin=request.prompt,

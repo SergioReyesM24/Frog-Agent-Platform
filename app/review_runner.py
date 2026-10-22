@@ -96,6 +96,7 @@ def execute_review(
             codex_cli_settings=CodexCliSettings.from_configuration(
                 context.configuration.get("codex_cli")
             ),
+            codex_cli_externally_sandboxed=True,
         )
         configured = configured_agents(
             {"reviewer": context.configuration.get("agents", {}).get("reviewer", {"backend": "codex_cli"})},

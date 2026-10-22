@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -197,7 +198,7 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
             (self.request.cwd.parent.parent / "untrusted-codex-proof.log").exists()
         )
 
-    async def test_codex_relies_on_outer_sandbox_only_for_writable_docker_runs(self):
+    async def test_remote_codex_enforces_read_only_before_launching_cli(self):
         runner = SimpleNamespace(
             run=AsyncMock(
                 return_value=SimpleNamespace(
@@ -226,10 +227,13 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
 
         self.request.policy = AgentPolicy(access=AgentAccess.READ_ONLY)
         await backend.execute(self.request)
+        execution = runner.run.await_args.args[0]
+        self.assertEqual(execution.executable, sys.executable)
         self.assertEqual(
-            runner.run.await_args.args[0].args[:3],
-            ("exec", "--sandbox", "read-only"),
+            (Path(execution.args[0]).name, execution.args[1]),
+            ("read_only_exec.py", "codex.cmd"),
         )
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", execution.args)
 
     async def test_jira_sessions_are_saved_for_later_cli_resume(self):
         request = AgentRequest(

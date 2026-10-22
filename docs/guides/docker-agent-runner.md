@@ -48,6 +48,8 @@ El worker recibe únicamente los nombres de las credenciales de Git y del backen
 
 El backend Docker de reviews exige una URL Git HTTPS sin usuario, contraseña, query ni fragmento. La autenticación para clonar se inyecta por las dos variables de `review_runner.git_credentials` y se retira del entorno antes de lanzar el agente.
 
+Codex 0.162.1 usa Bubblewrap para sus comandos de solo lectura, pero Docker sin privilegios puede denegar los namespaces necesarios. En runners remotos Frog aplica Landlock al proceso Codex completo y sus descendientes antes de invocarlo sin el sandbox anidado. Solo su home temporal, el directorio temporal y `/dev/null` admiten escritura; el repositorio y sus metadatos Git siguen protegidos. Se exige Linux con Landlock ABI 3 o posterior y separación entre workspace y home/tmp; si falta esa protección, el proceso falla sin ejecutar el agente. No requiere privilegios adicionales, socket Docker ni cambios en seccomp. La comprobación posterior del snapshot Git se mantiene como protección adicional.
+
 El daemon debe poder obtener esa imagen. Si el servidor usa un daemon remoto, publícala en un registry accesible por ese daemon.
 
 `control_plane_url` es la URL accesible desde el contenedor. Si se omite al iniciar Frog, se usa `http://host.docker.internal:<puerto del servidor>`; para un daemon remoto configura una dirección que alcance al control plane. El listener predeterminado de Frog es `127.0.0.1`: configura `ORCHESTRATOR_HOST` con una interfaz accesible desde Docker, por ejemplo `0.0.0.0`, y permite ese puerto en la red utilizada. En una ejecución manual con Docker también debe estar activo un servidor Frog con acceso a la misma DB. Reconstruye la imagen al actualizar este protocolo de bootstrap.
