@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.agents.submission import ReviewSubmission
 from app.reviews.contracts import PullRequestIdentity, ReviewIntent, ReviewSnapshot
 from app.reviews.docker import DockerReviewRunner, DockerReviewSettings
-from app.reviews.remote import RemoteReviewRunner
+from app.reviews.remote import RemoteReviewRunner, ReviewResultChannel
 from app.reviews.runtime import (
     DockerReviewContext,
     DockerReviewRequest,
@@ -182,6 +182,15 @@ def test_review_entrypoint_reports_worker_exception_without_bootstrap_token(monk
     assert result["error"] == "checkout failed"
     assert result["head_sha"] == request.execution.snapshot.head_sha
     assert "bootstrap-must-not-leak" not in json.dumps(result)
+
+
+def test_review_channel_preserves_redacted_diagnostics(caplog, monkeypatch):
+    monkeypatch.setattr("app.reviews.remote.redact_output", lambda text: text.replace("private-value", "[redacted]"))
+    channel = ReviewResultChannel("channel", _request(_snapshot()).execution)
+    channel.receive("stderr", "MCP startup failure private-value")
+    assert "MCP startup failure [redacted]" in caplog.text
+    assert "private-value" not in caplog.text
+    assert channel.result is None and channel.error is None
 
 
 def test_docker_review_config_uses_separate_read_only_git_credentials():

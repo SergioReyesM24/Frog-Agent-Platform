@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import threading
 from collections.abc import Callable, Mapping
@@ -27,10 +28,12 @@ from app.reviews.task_runtime import ReviewRuntimeBackend
 from app.runtime.events import EVENT_MARKER, RunnerEvent
 from app.runtime.input import stage_review_runtime_input, validate_control_plane_url
 from app.runtime.process_runner import RunCancelled
-from app.runtime.redaction import redactions
+from app.runtime.redaction import redact_output, redactions
 from app.runtime.task_runtime import ObservationPaused, RuntimeHandle
 from app.storage.persistence import RunStore
 from app.workflows.models import Workflow
+
+LOGGER = logging.getLogger(__name__)
 
 
 class RemoteReviewRunner:
@@ -297,6 +300,9 @@ class ReviewResultChannel:
         self.error: str | None = None
 
     def receive(self, stream, chunk):
+        if stream == "stderr":
+            LOGGER.warning("Review worker diagnostic execution_id=%s: %s",
+                           self._spec.execution_id, redact_output(chunk)[-8192:])
         if stream != "stdout":
             return
         self._buffer += chunk

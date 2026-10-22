@@ -119,6 +119,10 @@ def execute_review(
         finally:
             store.close()
         if execution.error or execution.submission is None:
+            if execution.workflow_result is not None:
+                for agent in execution.workflow_result.agent_results.values():
+                    print("PR reviewer failure diagnostic: " + redact_output(agent.raw_output)[-8192:],
+                          file=sys.stderr, flush=True)
             return ReviewWorkerResult(
                 execution_id=spec.execution_id,
                 status="FAILED",
