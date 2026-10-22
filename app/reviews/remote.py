@@ -166,7 +166,8 @@ class RemoteReviewRunner:
                 base_sha=spec.snapshot.base_sha, head_sha=spec.snapshot.head_sha,
                 error=outcome.error or "Review runtime was not found")
         result = channel.result
-        if result is None or outcome.state != "SUCCEEDED" or channel.error:
+        if (result is None or channel.error
+                or (outcome.state != "SUCCEEDED" and result.status == "SUCCESS")):
             result = ReviewWorkerResult(execution_id=spec.execution_id, status="FAILED",
                 base_sha=spec.snapshot.base_sha, head_sha=spec.snapshot.head_sha,
                 error=channel.error or outcome.error or "Review worker exited without a successful result")

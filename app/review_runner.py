@@ -177,6 +177,14 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:  # noqa: BLE001 - redact unexpected worker failures
         message = redact_output(str(error))
         print(f"PR review worker failed: {message}", file=sys.stderr, flush=True)
+        if request is not None and emitter is not None:
+            emitter.emit("review_result", ReviewWorkerResult(
+                execution_id=request.execution.execution_id,
+                status="FAILED",
+                base_sha=request.execution.snapshot.base_sha,
+                head_sha=request.execution.snapshot.head_sha,
+                error=message or type(error).__name__,
+            ).model_dump(mode="json"))
         return 2
 
 

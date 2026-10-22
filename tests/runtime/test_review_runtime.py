@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.agents.submission import ReviewSubmission
 from app.reviews.contracts import PullRequestIdentity, ReviewIntent, ReviewSnapshot
 from app.reviews.docker import DockerReviewRunner, DockerReviewSettings
+from app.reviews.remote import RemoteReviewRunner
 from app.reviews.runtime import (
     DockerReviewContext,
     DockerReviewRequest,
@@ -16,6 +19,8 @@ from app.reviews.runtime import (
     ReviewWorkerResult,
     workflow_version,
 )
+from app.reviews.settings import RemoteReviewSettings
+from app.runtime.events import EVENT_MARKER, RunnerEvent
 from app.runtime.input import stage_review_runtime_input, token_digest
 from app.storage.persistence import RunStore
 from app.web.server import create_app
@@ -125,6 +130,58 @@ def test_review_result_requires_success_submission_or_failure_error():
         head_sha=snapshot.head_sha,
     )
     assert good.status == "SUCCESS"
+
+
+def test_failed_worker_exit_preserves_validated_failure_reason(tmp_path):
+    snapshot = _snapshot()
+    spec = _request(snapshot).execution
+    result = ReviewWorkerResult(
+        execution_id=spec.execution_id, status="FAILED",
+        base_sha=snapshot.base_sha, head_sha=snapshot.head_sha,
+        error="Reviewer returned an invalid review",
+    )
+    event = RunnerEvent(execution_id=spec.execution_id, sequence=1,
+                        type="review_result", payload=result.model_dump(mode="json"))
+
+    def observe(handle, receive, cancel):
+        receive("stdout", EVENT_MARKER + "test-token:" + event.model_dump_json() + "\n")
+        return SimpleNamespace(state="FAILED", error=None)
+
+    runtime = SimpleNamespace(runtime_backend="docker", observe=observe, cleanup=Mock())
+    store = RunStore(tmp_path / "failed-review.db")
+    try:
+        store.create_review_execution(spec.execution_id, snapshot.identity, 1,
+                                      spec.model_dump(mode="json"))
+        store.attach_review_runtime(spec.execution_id, "container-id", {"event_token":"test-token"}, backend="docker")
+        runner = RemoteReviewRunner({}, store, RemoteReviewSettings(), runtime)
+        received = runner._complete(spec, SimpleNamespace(metadata={"event_token":"test-token"}))
+        assert received.error == result.error
+        assert store.get_review_execution(spec.execution_id)["error"] == result.error
+        runtime.cleanup.assert_called_once_with("container-id")
+    finally:
+        store.close()
+
+
+def test_review_entrypoint_reports_worker_exception_without_bootstrap_token(monkeypatch):
+    from app import review_runner
+
+    request = _request(_snapshot())
+    emitter = Mock()
+    monkeypatch.setenv("FROG_RUNTIME_TOKEN", "bootstrap-must-not-leak")
+    monkeypatch.setattr(review_runner, "download_review_runtime_input", lambda *args: request)
+    monkeypatch.setattr(review_runner, "RunnerEventEmitter", lambda *args: emitter)
+    monkeypatch.setattr(review_runner, "_prepare_cli_home_directories", lambda: None)
+    monkeypatch.setattr(review_runner, "execute_review", Mock(side_effect=RuntimeError("checkout failed")))
+    assert review_runner.main([
+        "--execution-id", request.execution.execution_id,
+        "--control-plane-url", "https://control.test", "--event-token", "channel",
+    ]) == 2
+    kind, result = emitter.emit.call_args.args
+    assert kind == "review_result"
+    assert result["status"] == "FAILED"
+    assert result["error"] == "checkout failed"
+    assert result["head_sha"] == request.execution.snapshot.head_sha
+    assert "bootstrap-must-not-leak" not in json.dumps(result)
 
 
 def test_docker_review_config_uses_separate_read_only_git_credentials():
