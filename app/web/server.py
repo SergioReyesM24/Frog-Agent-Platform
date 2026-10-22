@@ -1,4 +1,4 @@
-"""Local API for health, workflow views, and injected run capabilities."""
+"""Local API for health, workflow views, and execution capabilities."""
 
 import asyncio
 import re
@@ -17,7 +17,6 @@ from app.run_registry import RunRegistry
 from app.storage.persistence import RunStore
 from app.web.contracts import (
     LifecycleWorker,
-    RunAction,
     RunPresenter,
     ServerActionError,
     WorkerStatus,
@@ -281,7 +280,6 @@ def create_app(
     workers: Sequence[LifecycleWorker] = (),
     presenters: Mapping[tuple[str, str], RunPresenter] | None = None,
     workspace_actions: Mapping[tuple[str, str], WorkspaceActions] | None = None,
-    run_actions: Mapping[str, RunAction] | None = None,
     status_providers: Mapping[str, WorkerStatus] | None = None,
     routers: Sequence[APIRouter] = (),
     default_scope: tuple[str, str] = ("default", "default"),
@@ -299,7 +297,6 @@ def create_app(
         workers += (conversations,)
     presenters = dict(presenters or {})
     workspace_actions = dict(workspace_actions or {})
-    run_actions = dict(run_actions or {})
     status_providers = dict(status_providers or {})
 
     @asynccontextmanager
@@ -382,16 +379,7 @@ def create_app(
                 presented.update(_execution_details(execution))
         if repository_actions is not None:
             presented.update(repository_actions.present_run(presented))
-        identity = identity_for(
-            str(presented.get("external_id", presented.get("issue_key", ""))),
-            str(source),
-            str(connection_id),
-        )
-        presented["available_actions"] = [
-            name
-            for name, action in run_actions.items()
-            if action.available(identity, presented)
-        ]
+        presented["available_actions"] = []
         if (
             registry is not None
             and presented.get("status") == "RUNNING"
@@ -413,12 +401,6 @@ def create_app(
         if callable(provider_projection):
             run.update(provider_projection(snapshot, run))
         return apply_presenter(run)
-
-    def identity_for(external_id: str, source: str, connection_id: str) -> RunIdentity:
-        try:
-            return RunIdentity(source, connection_id, external_id)
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request) -> HTMLResponse:
@@ -539,57 +521,6 @@ def create_app(
             reverse=True,
         )[:20]
         return runs
-
-    def get_run(
-        external_id: str,
-        source: str = default_scope[0],
-        connection_id: str = default_scope[1],
-        run_id: int | None = None,
-    ) -> dict[str, Any]:
-        identity = identity_for(external_id, source, connection_id)
-        operations = workspace_actions.get((source, connection_id))
-
-        def decorate(run: dict[str, Any]) -> dict[str, Any]:
-            if operations is not None:
-                run["workspace_retention"] = operations.snapshot(external_id)
-            return apply_presenter(run)
-
-        if run_id is not None:
-            if store is not None:
-                stored = store.get_run(run_id)
-                if (
-                    stored is not None
-                    and stored["source"] == source
-                    and stored.get("connection_id", "default") == connection_id
-                    and stored["external_id"] == external_id
-                ):
-                    return decorate(present_stored_run(stored))
-            if registry is not None:
-                snapshots = registry.list_runs()
-                found = next(
-                    (
-                        item for group in snapshots.values() for item in group
-                        if item.get("workflow_run_id") == run_id
-                        and item.get("external_id", item.get("issue_key")) == external_id
-                        and item.get("source") == source
-                        and item.get("connection_id", "default") == connection_id
-                    ),
-                    None,
-                )
-                if found is not None:
-                    return decorate(_registry_run(found))
-            raise HTTPException(status_code=404, detail="Run not found")
-
-        run = registry.get(identity) if registry is not None else None
-        if run is not None:
-            return decorate(_registry_run(run))
-        if store is not None:
-            stored = store.find_latest_run(
-                source, external_id, connection_id=connection_id
-            )
-            if stored is not None:
-                return decorate(present_stored_run(stored))
-        raise HTTPException(status_code=404, detail="Run not found")
 
     @app.get("/api/executions/{execution_id}")
     def get_execution(execution_id: str) -> dict[str, Any]:
@@ -722,27 +653,6 @@ def create_app(
         return apply_workspace_action(
             lambda: operations.open_session(external_id, backend), "OPENED"
         )
-
-    @app.post("/api/runs/{external_id:path}/actions/{action_name}")
-    async def execute_run_action(
-        external_id: str, action_name: str, request: Request,
-        source: str = default_scope[0], connection_id: str = default_scope[1],
-        run_id: int | None = None,
-    ) -> dict[str, Any]:
-        action = run_actions.get(action_name)
-        if action is None:
-            raise HTTPException(status_code=404, detail="Run action not found")
-        identity = identity_for(external_id, source, connection_id)
-        run = get_run(external_id, source, connection_id, run_id)
-        if not action.available(identity, run):
-            raise HTTPException(status_code=404, detail="Run action not available")
-        try:
-            payload = await request.json()
-            if not isinstance(payload, Mapping):
-                payload = {}
-            return dict(action.execute(identity, run, payload))
-        except ServerActionError as error:
-            raise HTTPException(status_code=error.status_code, detail=error.detail) from error
 
     @app.get("/status")
     def status() -> dict[str, Any]:

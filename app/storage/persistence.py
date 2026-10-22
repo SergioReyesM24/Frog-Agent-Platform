@@ -1291,44 +1291,6 @@ class RunStore:
                 )
             )
 
-    def adopt_legacy_fix_connection(self, source: str, connection_id: str) -> int:
-        """Assign unscoped legacy requests to a known single configured connection."""
-        RunIdentity(source, connection_id, "legacy-fix-adoption")
-        adopted = 0
-        with self._engine.begin() as connection:
-            legacy_rows = connection.execute(
-                select(_pr_fixes.c.external_id, _pr_fixes.c.comment_id).where(
-                    _pr_fixes.c.source == source,
-                    _pr_fixes.c.connection_id == "",
-                )
-            ).all()
-            for row in legacy_rows:
-                scoped_exists = connection.execute(
-                    select(_pr_fixes.c.comment_id)
-                    .where(_pr_fixes.c.source == source)
-                    .where(_pr_fixes.c.connection_id == connection_id)
-                    .where(_pr_fixes.c.external_id == row.external_id)
-                    .where(_pr_fixes.c.comment_id == row.comment_id)
-                ).first()
-                legacy_request = (
-                    _pr_fixes.c.source == source,
-                    _pr_fixes.c.connection_id == "",
-                    _pr_fixes.c.external_id == row.external_id,
-                    _pr_fixes.c.comment_id == row.comment_id,
-                )
-                if scoped_exists is not None:
-                    raise ValueError(
-                        "Legacy fix requests conflict with scoped requests; resolve the "
-                        "connection ownership before adopting them."
-                    )
-                connection.execute(
-                    update(_pr_fixes)
-                    .where(*legacy_request)
-                    .values(connection_id=connection_id)
-                )
-                adopted += 1
-        return adopted
-
     def pending_fixes(self, identity: RunIdentity) -> list[dict[str, Any]]:
         with self._engine.connect() as connection:
             rows = connection.execute(

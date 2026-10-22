@@ -480,7 +480,6 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             cache_root = config_path.resolve().parent / cache_root
         credentials = BitbucketCredentials.load(environment=os.environ.copy())
         client = BitbucketClient(base_url, credentials)
-        store.adopt_legacy_fix_connection("bitbucket_pr", client.base_url)
         backend_runner = ProcessRunner(cancel_event=cancellation.event)
         execution_backend = configured_execution_backend(backend_runner, config)
         backends = available_backends(

@@ -51,21 +51,17 @@ class PostgreSQLPersistenceTest(unittest.TestCase):
                 legacy = (
                     connection.execute(
                         text(
-                            "SELECT comment_id, payload FROM pr_fixes "
+                            "SELECT connection_id, comment_id, payload FROM pr_fixes "
                             "WHERE connection_id = '' AND external_id = 'pull-1'"
                         )
                     )
                     .mappings()
                     .one()
                 )
+            self.assertEqual(legacy["connection_id"], "")
             self.assertEqual(legacy["comment_id"], "7")
             self.assertEqual(legacy["payload"], {"text": "legacy"})
-            self.assertEqual(
-                store.adopt_legacy_fix_connection("bitbucket_pr", "connection-1"), 1
-            )
-            legacy = store.pending_fixes(fix_identity)[0]
-            self.assertEqual(legacy["comment_id"], "7")
-            self.assertEqual(legacy["payload"], {"text": "legacy"})
+            self.assertEqual(store.pending_fixes(fix_identity), [])
             cursor = store.get_poll_cursor("bitbucket_pr", "repo#4")
             self.assertEqual(cursor["connection_id"], "default")
             self.assertEqual(cursor["cursor"], "100:12")

@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol
 
-from app.domain import RunIdentity
-
 
 class LifecycleWorker(Protocol):
     """A background worker the server starts and stops with its lifespan."""
@@ -38,16 +36,6 @@ class WorkspaceActions(Protocol):
     def open_session(self, external_id: str, backend: str) -> None: ...
 
     async def cleanup_expired(self) -> None: ...
-
-
-class RunAction(Protocol):
-    """One optional semantic action available for a particular run."""
-
-    def available(self, identity: RunIdentity, run: Mapping[str, Any]) -> bool: ...
-
-    def execute(
-        self, identity: RunIdentity, run: Mapping[str, Any], payload: Mapping[str, Any]
-    ) -> Mapping[str, Any]: ...
 
 
 class WorkerStatus(Protocol):

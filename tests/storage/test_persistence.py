@@ -600,82 +600,6 @@ class RunStoreTest(unittest.TestCase):
             [],
         )
 
-    def test_legacy_fix_requests_migrate_into_default_connection(self):
-        legacy_path = self.db_path.parent / "legacy-fixes.db"
-        with closing(sqlite3.connect(legacy_path)) as connection:
-            connection.execute(
-                "CREATE TABLE pr_fixes (external_id VARCHAR NOT NULL, comment_id INTEGER NOT NULL, "
-                "comment JSON NOT NULL, status VARCHAR NOT NULL, claimed_status VARCHAR, "
-                "delivery JSON NOT NULL, result VARCHAR, PRIMARY KEY (external_id, comment_id))"
-            )
-            connection.execute(
-                "INSERT INTO pr_fixes VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ("old-pr", 42, '{"text":"saved"}', "PENDING", None, "{}", None),
-            )
-            connection.execute(
-                "INSERT INTO pr_fixes VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    "other-pr",
-                    43,
-                    '{"text":"saved too"}',
-                    "COMMITTED",
-                    None,
-                    '{"sha":"abc"}',
-                    None,
-                ),
-            )
-            connection.commit()
-        migrated = RunStore(legacy_path)
-        adopted_identity = RunIdentity("bitbucket_pr", "only-connection", "old-pr")
-        with migrated._engine.connect() as connection:
-            request = (
-                connection.exec_driver_sql(
-                    "SELECT source, comment_id, occurrence_id, payload FROM pr_fixes "
-                    "WHERE connection_id = '' AND external_id = 'old-pr'"
-                )
-                .mappings()
-                .one()
-            )
-        self.assertEqual(request["source"], "bitbucket_pr")
-        self.assertEqual(request["comment_id"], "42")
-        self.assertEqual(request["occurrence_id"], "")
-        self.assertEqual(json.loads(request["payload"]), {"text": "saved"})
-        migrated.request_fix(
-            NormalizedFixRequest(adopted_identity, "42", "new", {"text": "new request"})
-        )
-        with self.assertRaisesRegex(ValueError, "conflict"):
-            migrated.adopt_legacy_fix_connection("bitbucket_pr", "only-connection")
-        with migrated._engine.connect() as connection:
-            legacy_state = (
-                connection.exec_driver_sql(
-                    "SELECT status, connection_id FROM pr_fixes "
-                    "WHERE source = 'bitbucket_pr' AND connection_id = '' "
-                    "AND external_id = 'old-pr' AND comment_id = '42'"
-                )
-                .mappings()
-                .one()
-            )
-        self.assertEqual(legacy_state["status"], "PENDING")
-        self.assertEqual(legacy_state["connection_id"], "")
-        self.assertEqual(
-            migrated.pending_fixes(adopted_identity)[0]["payload"],
-            {"text": "new request"},
-        )
-        self.assertEqual(
-            migrated.adopt_legacy_fix_connection("bitbucket_pr", "actual-connection"), 2
-        )
-        adopted = migrated.pending_fixes(
-            RunIdentity("bitbucket_pr", "actual-connection", "other-pr")
-        )[0]
-        self.assertEqual(adopted["status"], "COMMITTED")
-        self.assertEqual(adopted["delivery"], {"sha": "abc"})
-        self.assertEqual(
-            migrated.pending_fixes(
-                RunIdentity("bitbucket_pr", "actual-connection", "old-pr")
-            )[0]["status"],
-            "PENDING",
-        )
-
     def test_connection_scoped_fix_rows_migrate_to_source_scope_preserving_delivery(
         self,
     ):
@@ -805,14 +729,24 @@ class RunStoreTest(unittest.TestCase):
 
         migrated = RunStore(legacy_path)
         self.assertEqual(
-            migrated.adopt_legacy_fix_connection("bitbucket_pr", "only-connection"), 1
+            migrated.pending_fixes(
+                RunIdentity("bitbucket_pr", "only-connection", "pull-9")
+            ),
+            [],
         )
-        request = migrated.pending_fixes(
-            RunIdentity("bitbucket_pr", "only-connection", "pull-9")
-        )[0]
+        with migrated._engine.connect() as connection:
+            request = (
+                connection.exec_driver_sql(
+                    "SELECT connection_id, comment_id, status, claimed_status, result "
+                    "FROM pr_fixes WHERE external_id = 'pull-9'"
+                )
+                .mappings()
+                .one()
+            )
+        self.assertEqual(request["connection_id"], "")
+        self.assertEqual(request["comment_id"], "8")
         self.assertEqual(request["status"], "RESULT_READY")
         self.assertEqual(request["claimed_status"], "COMMITTED")
-        self.assertEqual(request["delivery"], {"sha": "abc"})
         self.assertEqual(request["result"], "saved")
 
     def test_sqlite_fix_claim_is_exclusive_across_store_instances(self):
