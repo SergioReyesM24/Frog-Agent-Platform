@@ -158,5 +158,14 @@
     "checkout_mount": "readonly",
     "repository_unchanged": true
   },
-  "git_and_publisher_credentials_share_value": true
+  "git_and_publisher_credentials_share_value": true,
+  "runtime_credential_boundary": {
+    "forwarded_environment_names": [
+      "AZURE_OPENAI_API_KEY",
+      "GIT_READ_TOKEN",
+      "GIT_READ_USERNAME"
+    ],
+    "client_tracker_publisher_database_names_absent": true,
+    "tracker_and_native_config_absent_in_worker": true
+  }
 }
