@@ -192,6 +192,11 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     registry = RunRegistry()
+    native_tasks = None
+    if "native_api" in config:
+        from app.native_tasks import NativeTasks
+
+        native_tasks = NativeTasks(config, config_path, store, registry)
     cancellation = _ServerCancellation()
     agent_runner = create_agent_runner(
         config, config_path, shutdown_event=cancellation.event, input_store=store,
@@ -638,6 +643,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             runtime_recovery_worker=runtime_recovery_worker,
             review_recovery_worker=review_recovery_worker,
             conversations=conversations,
+            native_tasks=native_tasks,
         ),
         host=_server_host(),
         port=server_port,

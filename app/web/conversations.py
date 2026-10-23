@@ -5,9 +5,11 @@ import json
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.agents.conversations import AgentConversations, ConversationUnavailable
+from app.native_tasks import NativeTasks
+from app.web.native_tasks import require_native_execution_access
 
 
 class ConversationMessage(BaseModel):
@@ -15,8 +17,32 @@ class ConversationMessage(BaseModel):
     message: str = Field(min_length=1, max_length=100_000)
 
 
-def conversation_router(conversations: AgentConversations) -> APIRouter:
+def conversation_router(
+    conversations: AgentConversations, native_tasks: NativeTasks | None = None
+) -> APIRouter:
     router = APIRouter()
+
+    def authorize_session(session_id: str, request: Request) -> None:
+        record = conversations.store.get_agent_conversation(session_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        for execution in record.get("executions", []):
+            require_native_execution_access(request, native_tasks, execution)
+
+    def listable_session(session_id: str) -> bool:
+        record = conversations.store.get_agent_conversation(session_id)
+        return record is not None and not any(
+            execution.get("source") == "native_api"
+            for execution in record.get("executions", [])
+        )
+
+    async def parse_message(request: Request) -> ConversationMessage:
+        try:
+            raw = await request.body()
+            payload = json.loads(raw)
+            return ConversationMessage.model_validate(payload)
+        except (UnicodeDecodeError, ValidationError, ValueError) as error:
+            raise HTTPException(status_code=422, detail="Invalid conversation message") from error
 
     def snapshot(session_id):
         try:
@@ -26,15 +52,31 @@ def conversation_router(conversations: AgentConversations) -> APIRouter:
 
     @router.get("/api/agent-sessions")
     def list_sessions(limit: int = Query(default=50, ge=1, le=100)):
-        return conversations.list_sessions(limit)
+        return [
+            session
+            for session in conversations.list_sessions(limit)
+            if listable_session(session["id"])
+        ]
 
     @router.get("/api/agent-sessions/{session_id}")
-    def get_session(session_id: str):
+    def get_session(session_id: str, request: Request):
+        authorize_session(session_id, request)
         return snapshot(session_id)
 
-    @router.post("/api/agent-sessions/{session_id}/messages", status_code=202)
+    @router.post(
+        "/api/agent-sessions/{session_id}/messages",
+        status_code=202,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": ConversationMessage.model_json_schema()}
+                },
+            }
+        },
+    )
     async def send_message(
-        session_id: str, body: ConversationMessage, request: Request
+        session_id: str, request: Request
     ):
         # Match the dashboard's same-origin mutation convention.
         if request.headers.get("X-Requested-With") != "XMLHttpRequest":
@@ -42,6 +84,8 @@ def conversation_router(conversations: AgentConversations) -> APIRouter:
         origin = request.headers.get("origin")
         if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
             raise HTTPException(403, "Cross-origin conversation request rejected")
+        authorize_session(session_id, request)
+        body = await parse_message(request)
         try:
             return await conversations.submit(session_id, body.message)
         except ConversationUnavailable as error:
@@ -49,6 +93,7 @@ def conversation_router(conversations: AgentConversations) -> APIRouter:
 
     @router.get("/api/agent-sessions/{session_id}/events")
     async def events(session_id: str, request: Request):
+        authorize_session(session_id, request)
         snapshot(session_id)
 
         async def stream():

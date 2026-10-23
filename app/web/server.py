@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.domain import RunIdentity
+from app.native_tasks import NativeTasks
 from app.run_registry import RunRegistry
 from app.storage.persistence import RunStore
 from app.web.contracts import (
@@ -22,6 +23,7 @@ from app.web.contracts import (
     WorkerStatus,
     WorkspaceActions,
 )
+from app.web.native_tasks import require_native_execution_access
 from app.web.presentation import frontend_page
 
 
@@ -288,6 +290,7 @@ def create_app(
     repository_actions=None,
     repository_catalog: Sequence[Mapping[str, Any]] | None = None,
     conversations=None,
+    native_tasks: NativeTasks | None = None,
 ) -> FastAPI:
     """Compose the provider-neutral local API around explicit capabilities."""
     workers = tuple(workers) + (
@@ -295,6 +298,11 @@ def create_app(
     )
     if conversations is not None:
         workers += (conversations,)
+        from app.web.conversations import conversation_router
+
+        app_conversation_router = conversation_router(conversations, native_tasks)
+    else:
+        app_conversation_router = None
     presenters = dict(presenters or {})
     workspace_actions = dict(workspace_actions or {})
     status_providers = dict(status_providers or {})
@@ -328,10 +336,12 @@ def create_app(
         from app.web.runtime import runtime_router
 
         app.include_router(runtime_router(store))
-    if conversations is not None:
-        from app.web.conversations import conversation_router
+    if app_conversation_router is not None:
+        app.include_router(app_conversation_router)
+    if native_tasks is not None:
+        from app.web.native_tasks import native_tasks_router
 
-        app.include_router(conversation_router(conversations))
+        app.include_router(native_tasks_router(native_tasks))
     from app.web.repository_actions import repository_actions_router
 
     app.include_router(
@@ -433,7 +443,11 @@ def create_app(
             else {"current": [], "recent": []}
         )
         runs = {
-            group: [apply_presenter(_registry_run(run)) for run in snapshots]
+            group: [
+                apply_presenter(_registry_run(run))
+                for run in snapshots
+                if run.get("source") != "native_api"
+            ]
             for group, snapshots in runs.items()
         }
         if store is None:
@@ -445,7 +459,7 @@ def create_app(
         stored_workflows = []
         for row in store.list_runs(20):
             snapshot = store.get_run(row["id"])
-            if snapshot is not None:
+            if snapshot is not None and snapshot.get("source") != "native_api":
                 stored_workflows.append(present_stored_run(snapshot))
 
         grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -523,13 +537,14 @@ def create_app(
         return runs
 
     @app.get("/api/executions/{execution_id}")
-    def get_execution(execution_id: str) -> dict[str, Any]:
+    def get_execution(execution_id: str, request: Request) -> dict[str, Any]:
         if store is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         history = store.get_task_execution_history(execution_id)
         if history is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         execution = history["execution"]
+        require_native_execution_access(request, native_tasks, execution)
         workflows = [present_stored_run(workflow) for workflow in history["workflows"]]
         latest = workflows[-1] if workflows else {}
         identity = RunIdentity(
@@ -561,21 +576,26 @@ def create_app(
         }
 
     @app.get("/api/executions/{execution_id}/logs")
-    def get_execution_logs(execution_id: str) -> dict[str, Any]:
+    def get_execution_logs(execution_id: str, request: Request) -> dict[str, Any]:
         if store is None:
             raise HTTPException(status_code=404, detail="Execution not found")
+        execution = store.get_task_execution(execution_id)
+        if execution is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        require_native_execution_access(request, native_tasks, execution)
         steps = store.get_task_execution_logs(execution_id)
         if steps is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         return {"execution_id": execution_id, "steps": steps}
 
     @app.post("/api/executions/{execution_id}/cancel")
-    def cancel_execution(execution_id: str) -> dict[str, str]:
+    def cancel_execution(execution_id: str, request: Request) -> dict[str, str]:
         if store is None or registry is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         execution = store.get_task_execution(execution_id)
         if execution is None:
             raise HTTPException(status_code=404, detail="Execution not found")
+        require_native_execution_access(request, native_tasks, execution)
         identity = RunIdentity(
             execution["source"], execution["connection_id"], execution["work_item_id"]
         )

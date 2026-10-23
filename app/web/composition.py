@@ -144,6 +144,7 @@ def create_composed_app(
     runtime_recovery_worker=None,
     review_recovery_worker=None,
     conversations=None,
+    native_tasks=None,
 ):
     """Build the current product composition while keeping server core generic."""
     workers = tuple(
@@ -156,6 +157,7 @@ def create_composed_app(
             linear_poller,
             github_poller,
             bug_followup_worker,
+            native_tasks,
         )
         if worker is not None
     )
@@ -197,6 +199,8 @@ def create_composed_app(
         if linear_poller is not None
         else ("github_pr", github_poller.connection_id)
         if github_poller is not None
+        else ("native_api", native_tasks.scope)
+        if native_tasks is not None
         else ("default", "default")
     )
     return create_app(
@@ -212,4 +216,5 @@ def create_composed_app(
         repository_actions=repository_actions,
         repository_catalog=repository_catalog,
         conversations=conversations,
+        native_tasks=native_tasks,
     )

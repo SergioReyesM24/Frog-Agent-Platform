@@ -1,0 +1,264 @@
+"""Native task admission and its single-owner Docker dispatcher."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import secrets
+from collections.abc import Mapping
+from pathlib import Path
+from threading import Event
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.domain import RunIdentity, WorkItem
+from app.integrations.forges.publication import publish_configured_pull_request
+from app.repositories.catalog import RepositoryCatalog
+from app.repositories.git.workspace import GitError
+from app.repositories.namespace import scope_git_workspace
+from app.run_registry import RunRegistry
+from app.runtime.agent_runner import (
+    AgentExecutionSpec,
+    DockerRunnerContext,
+    prepare_agent_execution,
+    resume_persisted_execution,
+    run_admitted_execution,
+)
+from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
+from app.runtime.redaction import redactions
+from app.runtime.task_runtime import ObservationPaused
+from app.storage.persistence import RunStore
+from app.workflows.models import WorkflowLoader
+from app.workflows.router import WorkflowRouter
+from app.workflows.tasks import TaskExecutionPlan
+
+LOGGER = logging.getLogger(__name__)
+
+
+class NativeTaskRequestError(ValueError):
+    """The requested native task does not satisfy configured policy."""
+
+
+class NativeTaskAccessError(PermissionError):
+    """The client cannot access the requested repository."""
+
+
+class NativeTaskUnavailable(RuntimeError):
+    """Admission cannot currently prepare the configured runtime."""
+
+
+class NativeTaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    title: str = Field(min_length=1, max_length=300)
+    instructions: str = Field(min_length=1, max_length=100_000)
+    repository: str = Field(min_length=1, max_length=200)
+    workflow: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title", "instructions", "repository", "workflow")
+    @classmethod
+    def nonempty_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Native task fields must not be blank")
+        return value
+
+
+class NativeTasks:
+    def __init__(
+        self,
+        configuration: dict[str, Any],
+        config_path: Path,
+        store: RunStore,
+        registry: RunRegistry,
+    ) -> None:
+        settings = configuration.get("native_api")
+        if not isinstance(settings, dict):
+            raise TypeError("native_api must be an object")
+        unknown = settings.keys() - {"token_env", "scope", "repositories"}
+        if unknown:
+            raise ValueError("Unknown native_api settings: " + ", ".join(sorted(unknown)))
+        scope, token_env, repositories = (
+            settings.get("scope"), settings.get("token_env"), settings.get("repositories")
+        )
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("native_api.scope must be a nonempty string")
+        if not isinstance(token_env, str) or not token_env.isidentifier():
+            raise ValueError("native_api.token_env must name an environment variable")
+        if token_env in {"FROG_RUNTIME_TOKEN", "FROG_CHECKPOINT_TOKEN"}:
+            raise ValueError("Native client authentication must use its own credential")
+        if not isinstance(repositories, list) or not repositories or any(
+            not isinstance(name, str) or not name.strip() for name in repositories
+        ):
+            raise ValueError("native_api.repositories must contain explicit repository aliases")
+        token = os.environ.get(token_env)
+        if not token or not token.strip() or "\n" in token or "\r" in token:
+            raise ValueError("Configured native API credential is unavailable")
+        if configuration.get("agent_runner", {}).get("backend") != "docker":
+            raise ValueError("Native tasks currently require agent_runner.backend=docker")
+        redactions.register_authentication_environment(
+            os.environ, names=(token_env,), purpose="Native API client authentication"
+        )
+        self.scope = scope.strip()
+        self.repositories = frozenset(repositories)
+        self.token_env = token_env
+        self._token = token
+        self.store = store
+        self.registry = registry
+        self.configuration = configuration
+        self.config_path = config_path.resolve()
+        self._catalog = RepositoryCatalog(configuration)
+        for name in self.repositories:
+            self._catalog.repository(name)
+        self._router = WorkflowRouter(self.config_path.parent, configuration.get("routing"))
+        self._stop = Event()
+        self.running = False
+
+    def authenticate_token(self, token: str) -> bool:
+        return secrets.compare_digest(token.encode("utf-8"), self._token.encode("utf-8"))
+
+    def can_access_execution(self, row: Mapping[str, Any]) -> bool:
+        spec = row.get("spec")
+        return (
+            row.get("source") == "native_api"
+            and row.get("connection_id") == self.scope
+            and isinstance(spec, Mapping)
+            and spec.get("repository") in self.repositories
+        )
+
+    def _require_repository(self, repository: str) -> None:
+        if repository not in self.repositories:
+            raise NativeTaskAccessError("Repository is not available to this API client")
+
+    @staticmethod
+    def _request_hash(request: NativeTaskRequest) -> str:
+        canonical = json.dumps(request.model_dump(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _runner(self) -> DockerAgentRunner:
+        return DockerAgentRunner(
+            self.configuration,
+            self.config_path.parent,
+            settings=DockerRunnerSettings.from_configuration(self.configuration),
+            shutdown_event=self._stop,
+            input_store=self.store,
+        )
+
+    def submit(self, request: NativeTaskRequest, idempotency_key: str) -> dict[str, Any]:
+        if self._stop.is_set():
+            raise NativeTaskUnavailable("Native task admission is stopping")
+        if not idempotency_key or len(idempotency_key) > 128 or not idempotency_key.isascii():
+            raise NativeTaskRequestError("Idempotency-Key must contain 1 to 128 ASCII characters")
+        self._require_repository(request.repository)
+        request_hash = self._request_hash(request)
+        existing = self.store.find_native_task_request(self.scope, idempotency_key, request_hash)
+        if existing is not None:
+            return self.get_task(existing.task_id)
+        try:
+            route = self._router.require_source_and_type("native_api", request.workflow)
+        except ValueError as error:
+            raise NativeTaskRequestError("Workflow is not available to this API client") from error
+        task_id = "nt_" + uuid4().hex
+        identity = RunIdentity("native_api", self.scope, task_id)
+        repository = self._catalog.repository(request.repository)
+        git = repository.git
+        if route.base_branch is not None:
+            git = git.with_base_branch(route.base_branch)
+        git = scope_git_workspace(git, identity)
+        item = WorkItem(
+            source=identity.source, connection_id=identity.connection_id,
+            external_id=task_id, type=request.workflow, state="ready",
+            title=request.title, description=request.instructions,
+            repository=request.repository, branch=git.default_branch(task_id),
+            workspace=Path(), base_branch=git.base_branch,
+        )
+        try:
+            workflow = WorkflowLoader.load(route.workflow_path)
+            plan = TaskExecutionPlan(route, workflow, tuple(repository.test_command))
+            execution, local = prepare_agent_execution(
+                item, plan, git, self.configuration, config_path=self.config_path,
+                config_root=self.config_path.parent, store=self.store,
+            )
+            # The portable bootstrap policy is the same one the Docker adapter uses.
+            from app.runtime.task_input import RemoteTaskInput
+
+            policy = RemoteTaskInput(
+                self.configuration,
+                DockerRunnerSettings.from_configuration(self.configuration),
+                dict(os.environ),
+                shutdown_event=self._stop,
+            ).prepare(execution, local).docker
+        except (GitError, OSError, ValueError) as error:
+            raise NativeTaskUnavailable("Native task preflight could not prepare execution") from error
+        forwarded = policy.credential_environment + policy.runtime_environment + policy.ticket_environment
+        if self.token_env in forwarded:
+            raise NativeTaskAccessError("Native client credentials cannot be forwarded to a runtime")
+        admission = self.store.admit_native_task(
+            self.scope, idempotency_key, request_hash, task_id, execution.execution_id,
+            item, execution.model_dump(mode="json"), policy.model_dump(mode="json"),
+        )
+        return self.get_task(admission.task_id)
+
+    def get_task(self, task_id: str) -> dict[str, Any]:
+        task = self.store.get_native_task(self.scope, task_id)
+        if task is None:
+            raise LookupError("Native task not found")
+        item, execution = task["work_item"], task["latest_execution"]
+        self._require_repository(item["repository"])
+        return {
+            "task_id": task_id, "source": "native_api", "connection_id": self.scope,
+            "title": item["title"], "instructions": item["description"],
+            "repository": item["repository"], "workflow": item["type"],
+            "execution_id": execution["execution_id"], "status": execution["status"],
+            "attempt": execution["attempt"],
+        }
+
+    def _dispatch(self, row: dict[str, Any]) -> None:
+        execution = AgentExecutionSpec.model_validate_json(json.dumps(row["spec"]))
+        policy = DockerRunnerContext.model_validate(row["runtime_policy"])
+        runner = self._runner()
+        publisher = lambda execution_id: publish_configured_pull_request(
+            self.configuration, self.store, execution_id
+        )
+        if row["status"] == "QUEUED":
+            run_admitted_execution(
+                runner, execution, policy, self.store, registry=self.registry,
+                pull_request_publisher=publisher,
+            )
+        elif row["status"] in {"RUNNING", "SUCCESS", "FAILED", "CANCELLED", "INTERRUPTED"}:
+            if row["status"] not in {"QUEUED", "RUNNING"} and not row["runtime_metadata"]:
+                self.store.mark_runtime_cleaned(execution.execution_id)
+                return
+            resume_persisted_execution(
+                runner, execution, self.store, registry=self.registry,
+                pull_request_publisher=publisher,
+            )
+
+    async def run(self) -> None:
+        self.running = True
+        try:
+            while not self._stop.is_set():
+                for row in self.store.list_native_pending(self.scope):
+                    if self._stop.is_set():
+                        break
+                    try:
+                        await asyncio.to_thread(self._dispatch, row)
+                    except ObservationPaused:
+                        LOGGER.info("Native runtime observation paused execution_id=%s", row["execution_id"])
+                    except (GitError, OSError, ValueError, SQLAlchemyError) as error:
+                        LOGGER.error(
+                            "Native task dispatch deferred execution_id=%s error_type=%s",
+                            row["execution_id"], type(error).__name__,
+                        )
+                await asyncio.sleep(0.5)
+        finally:
+            self.running = False
+
+    def stop(self) -> None:
+        self._stop.set()

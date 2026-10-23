@@ -161,3 +161,94 @@ def test_server_builds_a_review_worker_for_each_selected_github_repository(tmp_p
         "https://api.github.com/acme/service",
         "https://api.github.com/acme/web",
     ]
+
+
+def test_native_only_server_composes_native_tasks_without_tracker_credentials(
+    tmp_path, monkeypatch
+):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "workspace_root": str(tmp_path / "workspaces"),
+                "repositories": {
+                    "service": {
+                        "local_path": str(tmp_path / "service"),
+                        "url": "https://github.com/acme/service.git",
+                        "base_branch": "main",
+                    }
+                },
+                "native_api": {
+                    "token_env": "NATIVE_TASKS_TOKEN",
+                    "scope": "automation-client",
+                    "repositories": ["service"],
+                },
+                "agent_runner": {"backend": "docker"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("NATIVE_TASKS_TOKEN", "native-token")
+
+    from unittest.mock import Mock, patch
+
+    store = Mock()
+    native_tasks = Mock()
+    workspace_retention = Mock()
+    with (
+        patch("app.__main__.open_run_store", return_value=store),
+        patch("app.__main__.WorkspaceRetention", return_value=workspace_retention),
+        patch("app.__main__.create_agent_runner"),
+        patch("app.reviews.docker.DockerReviewRunner"),
+        patch("app.runtime.recovery.RuntimeRecoveryWorker"),
+        patch("app.repositories.actions.RepositoryActions"),
+        patch("app.native_tasks.NativeTasks", return_value=native_tasks) as build_native,
+        patch("app.agents.conversations.AgentConversations"),
+        patch("app.web.composition.create_composed_app") as create_app,
+        patch("uvicorn.run"),
+    ):
+        run_server(config_path, None)
+
+    registry = build_native.call_args.args[3]
+    assert build_native.call_args.args == (
+        json.loads(config_path.read_text(encoding="utf-8")),
+        config_path,
+        store,
+        registry,
+    )
+    assert create_app.call_args.kwargs["native_tasks"] is native_tasks
+    assert create_app.call_args.args[0] is None
+
+
+def test_composition_registers_native_tasks_once_as_a_server_worker():
+    from unittest.mock import Mock, patch
+
+    from app.web.composition import create_composed_app
+
+    native_tasks = Mock(scope="automation-client")
+    with patch("app.web.composition.create_app") as create_app:
+        create_composed_app(None, native_tasks=native_tasks)
+
+    assert create_app.call_args.kwargs["native_tasks"] is native_tasks
+    assert create_app.call_args.kwargs["workers"] == (native_tasks,)
+    assert create_app.call_args.kwargs["default_scope"] == (
+        "native_api",
+        "automation-client",
+    )
+
+
+def test_native_task_worker_is_started_and_stopped_by_server_lifespan():
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi.testclient import TestClient
+
+    from app.web.composition import create_composed_app
+
+    native_tasks = Mock(
+        scope="automation-client", run=AsyncMock(), stop=Mock()
+    )
+    with TestClient(create_composed_app(None, native_tasks=native_tasks)):
+        pass
+
+    native_tasks.run.assert_awaited_once_with()
+    native_tasks.stop.assert_called_once_with()

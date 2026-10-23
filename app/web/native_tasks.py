@@ -1,0 +1,163 @@
+"""Authenticated HTTP routes for configured native task clients."""
+
+import asyncio
+import json
+from collections.abc import Mapping
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import ValidationError
+
+from app.native_tasks import (
+    NativeTaskAccessError,
+    NativeTaskRequest,
+    NativeTaskRequestError,
+    NativeTasks,
+    NativeTaskUnavailable,
+)
+from app.storage.persistence import NativeTaskIdempotencyConflict
+
+
+def _bearer_token(request: Request, service: NativeTasks) -> str:
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, token = authorization.partition(" ")
+    if (
+        not separator
+        or scheme.casefold() != "bearer"
+        or not token
+        or any(character.isspace() for character in token)
+        or not service.authenticate_token(token)
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Bearer authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return token
+
+
+def require_native_execution_access(
+    request: Request, service: NativeTasks | None, execution: Mapping[str, object]
+) -> None:
+    """Authenticate one native execution while leaving other sources untouched."""
+    if execution.get("source") != "native_api":
+        return
+    if service is None:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    _bearer_token(request, service)
+    if not service.can_access_execution(execution):
+        raise HTTPException(status_code=403, detail="Execution access denied")
+
+
+def _idempotency_key(request: Request) -> str:
+    value = request.headers.get("idempotency-key", "").strip()
+    if (
+        not value
+        or len(value) > 128
+        or any(ord(character) < 0x20 or ord(character) > 0x7E for character in value)
+    ):
+        raise HTTPException(status_code=422, detail="Invalid Idempotency-Key")
+    return value
+
+
+def _request_body(payload: object) -> NativeTaskRequest:
+    try:
+        return NativeTaskRequest.model_validate(payload)
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail="Invalid native task request") from error
+
+
+def _task_has_native_identity(task: Mapping[str, object]) -> bool:
+    return task.get("source") == "native_api"
+
+
+def _task_is_in_scope(task: Mapping[str, object], service: NativeTasks) -> bool:
+    repository = task.get("repository")
+    return (
+        task.get("source") == "native_api"
+        and task.get("connection_id") == service.scope
+        and isinstance(repository, str)
+        and repository in service.repositories
+    )
+
+
+def _raise_service_error(error: Exception) -> None:
+    if isinstance(error, NativeTaskAccessError):
+        raise HTTPException(status_code=403, detail="Task access denied") from error
+    if isinstance(error, NativeTaskRequestError):
+        raise HTTPException(status_code=422, detail="Invalid native task request") from error
+    if isinstance(error, NativeTaskIdempotencyConflict):
+        raise HTTPException(status_code=409, detail="Idempotency key conflicts with another request") from error
+    if isinstance(error, NativeTaskUnavailable):
+        raise HTTPException(status_code=503, detail="Native task service is unavailable") from error
+    if isinstance(error, LookupError):
+        raise HTTPException(status_code=404, detail="Task not found") from error
+    raise error
+
+
+async def _read_bounded_body(request: Request) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > 128 * 1024:
+            raise HTTPException(status_code=413, detail="Request body is too large")
+    return bytes(body)
+
+
+def native_tasks_router(service: NativeTasks) -> APIRouter:
+    """Build the opt-in native task API around its concrete control-plane service."""
+    router = APIRouter()
+
+    @router.post(
+        "/api/tasks",
+        status_code=202,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": NativeTaskRequest.model_json_schema()
+                    }
+                },
+            }
+        },
+    )
+    async def submit_task(request: Request):
+        # Authenticate before decoding or validating client-controlled JSON.
+        _bearer_token(request, service)
+        key = _idempotency_key(request)
+        raw_body = await _read_bounded_body(request)
+        try:
+            payload = json.loads(raw_body)
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+            raise HTTPException(status_code=422, detail="Invalid JSON request body") from error
+        body = _request_body(payload)
+        try:
+            return await asyncio.to_thread(service.submit, body, key)
+        except (
+            NativeTaskAccessError,
+            NativeTaskRequestError,
+            NativeTaskIdempotencyConflict,
+            NativeTaskUnavailable,
+            LookupError,
+        ) as error:
+            _raise_service_error(error)
+
+    @router.get("/api/tasks/{task_id}")
+    def get_task(task_id: str, request: Request):
+        _bearer_token(request, service)
+        try:
+            task = service.get_task(task_id)
+        except (
+            NativeTaskAccessError,
+            NativeTaskRequestError,
+            NativeTaskUnavailable,
+            LookupError,
+        ) as error:
+            _raise_service_error(error)
+        if not isinstance(task, Mapping) or not _task_has_native_identity(task):
+            raise HTTPException(status_code=404, detail="Task not found")
+        if not _task_is_in_scope(task, service):
+            raise HTTPException(status_code=403, detail="Task access denied")
+        return task
+
+    return router

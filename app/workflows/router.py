@@ -106,3 +106,10 @@ class WorkflowRouter:
         if configured is not None:
             return configured
         return self._default
+
+    def require_source_and_type(self, source: str, item_type: str) -> WorkflowRoute:
+        """Resolve an explicit route without inheriting the default workflow."""
+        configured = self._by_source_and_type.get(source, {}).get(item_type)
+        if configured is None:
+            raise ValueError("No explicit workflow route is configured for this source and type")
+        return configured
