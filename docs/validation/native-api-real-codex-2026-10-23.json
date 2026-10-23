@@ -1,0 +1,162 @@
+{
+  "frog_commit": "30ca33a3d5851ba50aa2476530334a9c2198cda8",
+  "source_bundle_sha256": "753446c4657a3642eb82a3358eb024ccd5796c39798dae7d92e0ed44b5be2dcc",
+  "runtime_image": "frog-agent-runner:native-20261023",
+  "runtime_image_id": "sha256:6b9d0daa639526b85d6dedca68a8722ae0a5bcfc057ff30dd7bced07cb0f5375",
+  "agent": {
+    "cli": "codex-cli",
+    "version": "0.162.1",
+    "provider": "azure",
+    "deployment": "gpt-6-luna"
+  },
+  "execution": {
+    "execution_id": "b81c5062-7bce-49c6-a4df-61bb9254d229",
+    "source": "native_api",
+    "connection_id": "native-golden-20261023",
+    "work_item_id": "nt_596cbf9c6d8d4f2ab6bea86bf7d11f77",
+    "attempt": 1,
+    "status": "SUCCESS",
+    "base_commit_sha": "9888fa87e2606f96e8f43b4121425d2555e1d161",
+    "result_branch": "agent/ff4e0ff6f4f0cdf5a7ef4deb/nt_596cbf9c6d8d4f2ab6bea86bf7d11f77",
+    "result_commit_sha": "ff6a41e1889fc16ae76d7343668b5d3f1d9c89d0",
+    "validation_status": "PASS",
+    "publication_status": "PUSHED",
+    "pull_request": {
+      "identity": {
+        "source": "github_pr",
+        "connection_id": "https://api.github.com",
+        "repository_id": "SergioReyesM24/Prueba-codex",
+        "pull_request_id": "5"
+      },
+      "url": "https://github.com/SergioReyesM24/Prueba-codex/pull/5",
+      "draft": false
+    },
+    "runtime_backend": "docker",
+    "runtime_id": "f4bb03de7c8d05e5c0b79c180eaf3e69612f5ac2414ed699cb17197d0e5b89af",
+    "runtime_cleaned_at": "2026-10-23T16:07:16.671099+00:00",
+    "created_at": "2026-10-23T16:06:19.220160+00:00",
+    "started_at": "2026-10-23T16:06:19.907265+00:00",
+    "finished_at": "2026-10-23T16:07:16.298209+00:00"
+  },
+  "counts": {
+    "work_items": 1,
+    "task_executions": 1,
+    "native_task_requests": 1
+  },
+  "agent_runs": [
+    {
+      "backend": "codex_cli",
+      "role": "implementer",
+      "exit_code": 0,
+      "session_id": "01a16983-7fdb-7c33-bf1b-28cc80f41858",
+      "started_at": "2026-10-23T16:06:27.537809+00:00",
+      "finished_at": "2026-10-23T16:07:01.823147+00:00"
+    }
+  ],
+  "task_reports": [
+    "completed"
+  ],
+  "workflows": [
+    {
+      "status": "SUCCESS",
+      "steps": [
+        {
+          "id": "setup",
+          "step_id": null,
+          "name": null,
+          "status": "SUCCESS",
+          "exit_code": 0
+        },
+        {
+          "id": "implement",
+          "step_id": null,
+          "name": null,
+          "status": "SUCCESS",
+          "exit_code": 0
+        },
+        {
+          "id": "setup-after-agent",
+          "step_id": null,
+          "name": null,
+          "status": "SUCCESS",
+          "exit_code": 0
+        },
+        {
+          "id": "tests",
+          "step_id": null,
+          "name": null,
+          "status": "SUCCESS",
+          "exit_code": 0
+        }
+      ]
+    }
+  ],
+  "http_acceptance": {
+    "replay_status": 202,
+    "same_task_and_execution": true,
+    "attempt": 1,
+    "terminal_status": "SUCCESS",
+    "unauthenticated_get_status": 401,
+    "conflicting_key_status": 409,
+    "injected_provider_status": 422,
+    "counts_after_replays_and_invalid_requests": {
+      "work_items": 1,
+      "task_executions": 1,
+      "native_task_requests": 1
+    },
+    "pull_request_count_for_branch": 1,
+    "pull_request_url": "https://github.com/SergioReyesM24/Prueba-codex/pull/5"
+  },
+  "recovery": {
+    "execution": {
+      "execution_id": "b81c5062-7bce-49c6-a4df-61bb9254d229",
+      "status": "SUCCESS",
+      "runtime_id": "f4bb03de7c8d05e5c0b79c180eaf3e69612f5ac2414ed699cb17197d0e5b89af",
+      "attempt": 1
+    },
+    "counts": {
+      "work_items": 1,
+      "task_executions": 1,
+      "native_task_requests": 1
+    },
+    "same_runtime_after_restart": true
+  },
+  "github": {
+    "number": 5,
+    "url": "https://github.com/SergioReyesM24/Prueba-codex/pull/5",
+    "state": "open",
+    "draft": false,
+    "head_sha": "ff6a41e1889fc16ae76d7343668b5d3f1d9c89d0",
+    "base_sha": "9888fa87e2606f96e8f43b4121425d2555e1d161",
+    "changed_files": [
+      {
+        "path": "README.md",
+        "status": "modified",
+        "additions": 10,
+        "deletions": 0
+      },
+      {
+        "path": "examples/native_api_smoke.py",
+        "status": "added",
+        "additions": 58,
+        "deletions": 0
+      }
+    ]
+  },
+  "workflow_tests": [
+    {
+      "step_id": "tests",
+      "summaries": [
+        "81 passed in 1.76s"
+      ]
+    }
+  ],
+  "independent_acceptance": {
+    "example": "PASS from /tmp using absolute path",
+    "pytest": "81 passed in 2.22s",
+    "network": "none",
+    "checkout_mount": "readonly",
+    "repository_unchanged": true
+  },
+  "git_and_publisher_credentials_share_value": true
+}

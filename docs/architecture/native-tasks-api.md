@@ -1,6 +1,6 @@
 # API de tareas nativas
 
-**Estado:** API alpha implementada (H8-01/02/03/04/05), con [quickstart](../guides/native-tasks-api.md) y [validación local con Docker real y agente sintético](../validation/native-api-local-2026-10-23.md). H8-06 conserva pendiente el golden de esta entrada con proveedor real.
+**Estado:** API alpha implementada (H8-01/02/03/04/05), con [quickstart](../guides/native-tasks-api.md) y [validación local con Docker real y agente sintético](../validation/native-api-local-2026-10-23.md). H8-06 acreditado por el [golden real con Codex/Azure y PR GitHub](../validation/native-api-real-codex-2026-10-23.md).
 
 ## Alcance
 

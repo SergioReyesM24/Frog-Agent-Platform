@@ -1,6 +1,6 @@
 # API nativa: validación local del control plane y Docker
 
-Fecha: 23/10/2026. Base funcional: `ca7727e`, más las correcciones y pruebas incluidas en este informe. H8-02/03/04/05 están implementados. Esta evidencia completa el recorrido local de H8-06; la acreditación de la entrada nativa con Codex y proveedor real permanece pendiente de autorizar el repositorio/efectos externos del ensayo.
+Fecha: 23/10/2026. Base funcional: `ca7727e`, más las correcciones y pruebas incluidas en este informe. H8-02/03/04/05 están implementados. Esta evidencia completa el recorrido local de H8-06; la acreditación con Codex/proveedor real se completó después, en el [golden real del mismo día](native-api-real-codex-2026-10-23.md). Se conserva el alcance sintético de este ensayo.
 
 ## Alcance probado
 
@@ -49,4 +49,4 @@ Los logs locales quedan en `docs_local/pytest-native-docker-2026-10-23.txt`, `py
 
 ## Límites pendientes
 
-Queda pendiente un golden de la API nativa con CLI/proveedor real y, si corresponde a su workflow, PR real. Los goldens históricos de Linear/GitHub con Codex se conservan en la matriz y no se presentan como prueba de esta nueva entrada. PostgreSQL, Kubernetes, multi-réplica y ticketing completo no quedan acreditados por este ensayo. H0-06 mantiene los 19 avisos de lint auditados.
+El golden con CLI/proveedor real y PR estaba pendiente al realizar este ensayo local; se completó después y está enlazado al inicio de este informe. Los goldens históricos de Linear/GitHub con Codex se conservan en la matriz y no se presentan como prueba de esta nueva entrada. PostgreSQL, Kubernetes, multi-réplica y ticketing completo no quedan acreditados por este ensayo. H0-06 mantiene los 19 avisos de lint auditados.
