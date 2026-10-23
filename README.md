@@ -18,6 +18,8 @@ Consulta la [guía de estructura](docs/architecture/estructura-proyecto.md) y el
 
 La [matriz de soporte](docs/guides/support-matrix.md) distingue los recorridos probados con servicios reales, las simulaciones y las combinaciones pendientes de validar.
 
+La [API propia de tareas](docs/guides/native-tasks-api.md) permite crear tareas, ejecutar agentes y consultar resultados sin configurar Jira ni Linear. Incluye autenticación, idempotencia, cancelación y reintentos con Docker.
+
 El [roadmap del producto](ROADMAP.md) recoge hitos, tareas marcables, evidencias y decisiones pendientes.
 
 ## Ejecutar

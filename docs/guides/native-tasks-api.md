@@ -1,0 +1,98 @@
+# Tareas y ejecuciones mediante la API propia
+
+La API nativa permite crear una tarea y admitir su primera ejecución usando los agentes, repositorios y workflows configurados en Frog. No requiere Jira ni Linear. El alcance inicial usa Docker, un único cliente/scope y una réplica del servidor. La configuración de agentes y el tablero de ticketing quedan fuera de esta API.
+
+## Preparar el servidor
+
+Instala las dependencias siguiendo el [README](../../README.md) y construye la imagen desde este checkout:
+
+```powershell
+docker build -f Dockerfile.runner -t frog-agent-runner:latest .
+```
+
+Para una instalación nueva, toma [config.native-api.example.json](../../config.native-api.example.json) como `config.json` en la raíz. Si ya tienes configuración, incorpora los bloques necesarios sin sustituir tus ajustes. Cambia el remoto de ejemplo y la rama base por los de tu repositorio; configura su comando de pruebas y las credenciales Git necesarias para clonar y hacer push. Usa un repositorio de prueba para la primera tarea.
+
+El ejemplo selecciona el implementador Codex CLI ya soportado por el runner. Configura su autenticación en el servidor (`OPENAI_API_KEY` o la configuración Azure existente con `AZURE_OPENAI_API_KEY`). Las credenciales se resuelven con las referencias de entorno del proveedor; no se reciben en el body de una tarea. Consulta [Docker para AgentRunner](docker-agent-runner.md) para Git, imagen y conectividad.
+
+En el `.env` local junto a `config.json`, define `FROG_NATIVE_API_TOKEN` con un valor aleatorio sin espacios y separado de las credenciales de agentes/Git. El archivo `.env` está excluido de Git. No añadas esta variable a `agent_runner.environment`, `ticket_environment` ni a credenciales del CLI: el bootstrap la rechaza como credencial del control plane.
+
+La configuración de autorización está en dos sitios que representan reglas distintas:
+
+- `native_api.repositories`: alias de repositorio accesibles para este cliente.
+- `routing.by_source_and_type.native_api`: alias de workflow publicados. El ejemplo acepta `change`; una petición nunca hereda `routing.default` ni acepta una ruta de archivo.
+
+El servidor falla al arrancar si la configuración nativa carece de token, scope o repositorios permitidos, o selecciona un backend distinto de Docker. Omitir `native_api` deshabilita las rutas de creación.
+
+Arranca el servidor en una red controlada, con un listener accesible desde los contenedores:
+
+```powershell
+$env:ORCHESTRATOR_HOST = '0.0.0.0'
+$env:ORCHESTRATOR_PORT = '8000'
+python -m app run --config config.json
+```
+
+El contenedor descarga su entrada desde `agent_runner.control_plane_url`, por defecto `http://host.docker.internal:8000`. Si cambias el puerto o despliegas en Linux, ajusta esa URL y la conectividad. Conserva la base de datos entre reinicios. Los runners usan una base efímera propia y no reciben el token del cliente ni credenciales de trackers/base de datos. El despliegue público con varios clientes, tenants y réplicas sigue sujeto a los hitos de gobernanza H7.
+
+## Crear y consultar una tarea
+
+En otra consola PowerShell, carga tu token local en `$env:FROG_NATIVE_API_TOKEN` sin imprimirlo. El servidor carga su `.env`; esta consola cliente debe tener su propia variable. Genera la clave una sola vez para esta solicitud y consérvala si hay timeout:
+
+```powershell
+$base = 'http://127.0.0.1:8000'
+$headers = @{ Authorization = "Bearer $env:FROG_NATIVE_API_TOKEN" }
+$createKey = [guid]::NewGuid().ToString()
+$createHeaders = $headers.Clone()
+$createHeaders['Idempotency-Key'] = $createKey
+$body = @{
+    title = 'Añadir paginación al informe'
+    instructions = 'Implementa paginación y añade pruebas. Conserva el comportamiento sin parámetros.'
+    repository = 'reports-service'
+    workflow = 'change'
+} | ConvertTo-Json
+
+$task = Invoke-RestMethod "$base/api/tasks" -Method Post -Headers $createHeaders -ContentType 'application/json' -Body $body
+$task
+Invoke-RestMethod "$base/api/tasks/$($task.task_id)" -Headers $headers
+Invoke-RestMethod "$base/api/executions/$($task.execution_id)" -Headers $headers
+Invoke-RestMethod "$base/api/executions/$($task.execution_id)/logs" -Headers $headers
+```
+
+El POST devuelve `202` tras resolver el spec y guardar tarea/intento atómicamente. No espera a que termine el agente. Devuelve `task_id`, `execution_id`, `attempt` y el estado durable; el dispatcher puede haber avanzado desde `QUEUED` cuando llega la respuesta. Un error de preflight no admite una tarea incompleta.
+
+Repetir el POST con la misma clave y body normalizado devuelve la misma tarea y el mismo intento, con su estado actual. Usar esa clave para otro body devuelve `409`. No generes una clave nueva para reintentar una petición cuyo resultado desconoces.
+
+La consulta de tarea incluye `executions` con el historial de intentos y `reports` del último intento. La consulta de ejecución conserva su estado, workflows, pasos, validación, rama/commit, publicación, PR y reportes nativos validados. Los logs se consultan por ejecución. Los estados terminales son `SUCCESS`, `FAILED`, `CANCELLED` e `INTERRUPTED`; el estado de validación/publicación aporta detalle adicional. La PR depende de la política y forge configuradas en el servidor; un resultado exitoso no implica por sí solo que se haya creado una PR.
+
+Las consultas nativas, logs, cancelación y conversaciones asociadas exigen el mismo bearer y scope/repositorio. Las listas heredadas del monitor omiten los datos nativos. El detalle autenticado identifica el origen como `native_api` y no fabrica un enlace Jira/Linear.
+
+## Cancelar y solicitar otro intento
+
+```powershell
+Invoke-RestMethod "$base/api/executions/$($task.execution_id)/cancel" -Method Post -Headers $headers
+```
+
+Una ejecución en cola pasa a `CANCELLED`. Una ejecución observada devuelve `CANCELLING` y se cancela mediante el lifecycle del runtime; consulta hasta obtener el estado terminal. Una petición durante recuperación puede devolver `409`; vuelve a consultar y reinténtala. La limpieza de contenedores es recuperable tras reiniciar, incluida una cancelación que coincida con su creación.
+
+Para otro intento, espera a que el último sea terminal y genera otra clave específica de retry:
+
+```powershell
+$retryHeaders = $headers.Clone()
+$retryHeaders['Idempotency-Key'] = [guid]::NewGuid().ToString()
+$attempt = Invoke-RestMethod "$base/api/tasks/$($task.task_id)/executions" -Method Post -Headers $retryHeaders
+$attempt
+```
+
+Este POST no acepta cambios de título, instrucciones ni configuración: body vacío o `{}`. Crea otro `execution_id`, aumenta `attempt`, conserva la tarea y vuelve a resolver el baseline Git. Repetirlo con su misma clave devuelve ese intento incluso si ya existen otros posteriores. Un último intento activo o una carrera con otro retry devuelve `409`.
+
+| HTTP | Significado |
+|---|---|
+| `202` | Creación/retry admitidos o repetición idempotente resuelta |
+| `401` | Bearer ausente o inválido |
+| `403` | Repositorio/scope fuera del acceso configurado |
+| `404` | Tarea/ejecución no encontrada o capacidad deshabilitada |
+| `409` | Clave con otra solicitud, intento activo o conflicto de cancelación/retry |
+| `413` | Body superior a 128 KiB |
+| `422` | Body, clave o workflow no permitido |
+| `503` | Admisión detenida o preflight no disponible |
+
+Consulta la [matriz de soporte](support-matrix.md) para distinguir pruebas sintéticas, Docker real y evidencia de proveedores reales. El [contrato de arquitectura](../architecture/native-tasks-api.md) documenta persistencia, idempotencia y recuperación.

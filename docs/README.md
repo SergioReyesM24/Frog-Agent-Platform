@@ -12,6 +12,8 @@
 
 ## Guías
 
+- [Crear tareas y ejecutar agentes mediante la API propia](guides/native-tasks-api.md).
+
 - [Matriz de soporte: recorridos reales, simulados y pendientes](guides/support-matrix.md).
 - [Docker para dependencias y tests](guides/docker-repositories.md).
 - [Docker para AgentRunner y workflows completos](guides/docker-agent-runner.md).

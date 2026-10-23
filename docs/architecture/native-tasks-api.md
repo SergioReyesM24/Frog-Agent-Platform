@@ -1,6 +1,6 @@
 # API de tareas nativas
 
-**Estado:** diseño H8-01/H8-02 aprobado internamente para implementación. Las rutas y esquemas de ejemplo siguen siendo candidatos y no son un contrato publicado hasta cerrar H8-07.
+**Estado:** API alpha implementada (H8-01/02/03/04/05), con [quickstart](../guides/native-tasks-api.md) y [validación local con Docker real y agente sintético](../validation/native-api-local-2026-10-23.md). H8-06 conserva pendiente el golden de esta entrada con proveedor real.
 
 ## Alcance
 
@@ -10,11 +10,11 @@ La entrada es `native_api`, no una identidad Jira, Linear o de otra fuente exter
 
 El primer alcance usa Docker y una CLI ya cubierta por la matriz de soporte. El cliente no escoge runtime ni CLI. Docker conserva runtimes con identidad determinista que el control plane puede encontrar y adoptar tras reiniciar.
 
-## Operación propuesta
+## Operación de admisión
 
 Se crea y lanza en una sola operación. El MVP no requiere crear tareas inactivas; separar ambas acciones agregaría estados y operaciones que el cliente tendría que coordinar. Si después se requiere planificar tareas antes de ejecutarlas, puede añadirse una operación de creación separada con semántica propia.
 
-El siguiente contrato HTTP queda aprobado para implementación; sus rutas y esquemas son candidatos y no se publican como estables hasta cerrar H8-07:
+La API alpha implementa este contrato HTTP:
 
 ```http
 POST /api/tasks
@@ -41,7 +41,7 @@ Una respuesta aceptada es `202 Accepted` y devuelve al menos:
 }
 ```
 
-Operaciones de consulta candidatas:
+Operaciones implementadas:
 
 | Operación | Propósito |
 | --- | --- |
@@ -51,7 +51,7 @@ Operaciones de consulta candidatas:
 | `POST /api/executions/{execution_id}/cancel` | Reutiliza la cancelación existente para una ejecución activa |
 | `POST /api/tasks/{task_id}/executions` | Solicita un nuevo attempt explícito e idempotente para la misma tarea |
 
-Los paths son candidatos a concretar durante la implementación. El endpoint actual de ejecución ya expone su historial de workflows, pasos y validación; `/logs` devuelve los logs. La consulta nativa de ejecución incluye además los `task_report` durables ya recibidos. La API de tarea añade únicamente la identidad de tarea y sus intentos, sin copiar la proyección completa del dashboard.
+El endpoint actual de ejecución ya expone su historial de workflows, pasos y validación; `/logs` devuelve los logs. La consulta nativa de ejecución incluye además los `task_report` durables ya recibidos. La API de tarea añade únicamente la identidad de tarea y sus intentos, sin copiar la proyección completa del dashboard.
 
 ## Tarea, ejecución e intento
 
@@ -129,4 +129,4 @@ El cliente recibe resultado y progreso, no stdin/PTY, aprobación interactiva, g
 | Un POST crea la tarea y admite el intento 1 | Coincide con el único recorrido solicitado; un retry idempotente devuelve la misma tarea/ejecución | Requiere una admisión atómica y dispatcher durable | Recomendado |
 | Crear tarea, luego lanzar ejecución | Permite tareas inactivas y elegir cuándo ejecutarlas | Introduce estados de tarea sin ejecución, dos claves/operaciones y reglas de carrera/abandono que el MVP no necesita | Posponer hasta que exista ese caso de uso |
 
-El cambio se mantiene en la API web, composición y persistencia existentes. No hace falta un tracker universal ni un `Protocol` nuevo: `WorkItem`, `RunStore`, `AgentExecutionSpec`, `run_persisted_execution`, `RunRegistry` y el lifecycle de runtime ya describen las capacidades usadas por las fuentes actuales. El dispatcher y la admisión atómica son lógica concreta del control plane; la única tabla nueva conserva las claves idempotentes.
+El cambio se mantiene en la API web, composición y persistencia existentes. No hace falta un tracker universal ni un `Protocol` nuevo: `WorkItem`, `RunStore`, `AgentExecutionSpec`, `run_admitted_execution`, `RunRegistry` y el lifecycle de runtime ya describen las capacidades usadas por las fuentes actuales. El dispatcher y la admisión atómica son lógica concreta del control plane; la única tabla nueva conserva las claves idempotentes.
