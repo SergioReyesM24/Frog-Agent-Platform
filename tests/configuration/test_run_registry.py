@@ -226,3 +226,17 @@ class RunRegistryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_execution_cancellation_targets_exact_attempt_in_any_phase():
+    registry = RunRegistry()
+    identity = RunIdentity("native_api", "client", "task")
+    registry.start(identity)
+    registry.update(identity, "STARTING", execution_id="current")
+    assert not registry.request_execution_cancel(identity, "previous")
+    assert not registry.cancellation_event(identity).is_set()
+    assert registry.request_execution_cancel(identity, "current")
+    assert registry.cancellation_event(identity).is_set()
+    events = len(registry.get(identity)["events"])
+    assert registry.request_execution_cancel(identity, "current")
+    assert len(registry.get(identity)["events"]) == events

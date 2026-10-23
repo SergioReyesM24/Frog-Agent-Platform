@@ -14,7 +14,10 @@ from app.native_tasks import (
     NativeTasks,
     NativeTaskUnavailable,
 )
-from app.storage.persistence import NativeTaskIdempotencyConflict
+from app.storage.persistence import (
+    NativeTaskAttemptConflict,
+    NativeTaskIdempotencyConflict,
+)
 
 
 def _bearer_token(request: Request, service: NativeTasks) -> str:
@@ -80,11 +83,13 @@ def _task_is_in_scope(task: Mapping[str, object], service: NativeTasks) -> bool:
     )
 
 
-def _raise_service_error(error: Exception) -> None:
+def raise_native_task_error(error: Exception) -> None:
     if isinstance(error, NativeTaskAccessError):
         raise HTTPException(status_code=403, detail="Task access denied") from error
     if isinstance(error, NativeTaskRequestError):
         raise HTTPException(status_code=422, detail="Invalid native task request") from error
+    if isinstance(error, NativeTaskAttemptConflict):
+        raise HTTPException(status_code=409, detail="Task attempt conflict") from error
     if isinstance(error, NativeTaskIdempotencyConflict):
         raise HTTPException(status_code=409, detail="Idempotency key conflicts with another request") from error
     if isinstance(error, NativeTaskUnavailable):
@@ -140,7 +145,7 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
             NativeTaskUnavailable,
             LookupError,
         ) as error:
-            _raise_service_error(error)
+            raise_native_task_error(error)
 
     @router.get("/api/tasks/{task_id}")
     def get_task(task_id: str, request: Request):
@@ -153,11 +158,35 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
             NativeTaskUnavailable,
             LookupError,
         ) as error:
-            _raise_service_error(error)
+            raise_native_task_error(error)
         if not isinstance(task, Mapping) or not _task_has_native_identity(task):
             raise HTTPException(status_code=404, detail="Task not found")
         if not _task_is_in_scope(task, service):
             raise HTTPException(status_code=403, detail="Task access denied")
         return task
+
+    @router.post("/api/tasks/{task_id}/executions", status_code=202)
+    async def retry_task(task_id: str, request: Request):
+        _bearer_token(request, service)
+        key = _idempotency_key(request)
+        raw_body = await _read_bounded_body(request)
+        if raw_body.strip():
+            try:
+                payload = json.loads(raw_body)
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as error:
+                raise HTTPException(status_code=422, detail="Invalid JSON request body") from error
+            if payload != {}:
+                raise HTTPException(status_code=422, detail="Retry request body must be empty")
+        try:
+            return await asyncio.to_thread(service.retry, task_id, key)
+        except (
+            NativeTaskAccessError,
+            NativeTaskRequestError,
+            NativeTaskAttemptConflict,
+            NativeTaskIdempotencyConflict,
+            NativeTaskUnavailable,
+            LookupError,
+        ) as error:
+            raise_native_task_error(error)
 
     return router

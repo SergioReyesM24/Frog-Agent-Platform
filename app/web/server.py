@@ -13,9 +13,14 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.domain import RunIdentity
-from app.native_tasks import NativeTasks
+from app.native_tasks import (
+    NativeTaskAccessError,
+    NativeTaskRequestError,
+    NativeTasks,
+    NativeTaskUnavailable,
+)
 from app.run_registry import RunRegistry
-from app.storage.persistence import RunStore
+from app.storage.persistence import NativeTaskAttemptConflict, RunStore
 from app.web.contracts import (
     LifecycleWorker,
     RunPresenter,
@@ -23,7 +28,10 @@ from app.web.contracts import (
     WorkerStatus,
     WorkspaceActions,
 )
-from app.web.native_tasks import require_native_execution_access
+from app.web.native_tasks import (
+    raise_native_task_error,
+    require_native_execution_access,
+)
 from app.web.presentation import frontend_page
 
 
@@ -556,23 +564,37 @@ def create_app(
         active = registry.get(identity) if registry is not None else None
         can_cancel = (
             execution["status"] in {"QUEUED", "RUNNING"}
-            and active is not None
-            and any(
-                step.get("type") == "agent" and step.get("status") == "RUNNING"
-                for step in active.get("steps", [])
+            and (
+                execution["source"] == "native_api"
+                or (
+                    active is not None
+                    and any(
+                        step.get("type") == "agent" and step.get("status") == "RUNNING"
+                        for step in active.get("steps", [])
+                    )
+                )
             )
+        )
+        reports = (
+            store.get_native_task_reports(native_tasks.scope, execution_id)
+            if execution["source"] == "native_api" and native_tasks is not None
+            else None
         )
         return {
             **latest,
             **_execution_details(execution),
             "agent_session_id": store.conversation_for_execution(execution_id),
             "execution_id": execution_id,
+            "source": execution["source"],
+            "connection_id": execution["connection_id"],
+            "work_item_id": execution["work_item_id"],
             "status": execution["status"],
             "workflow_status": latest.get("workflow_status"),
             "started_at": execution.get("started_at") or latest.get("started_at"),
             "finished_at": execution.get("finished_at") or latest.get("finished_at"),
             "workflows": workflows,
             "available_actions": ["cancel"] if can_cancel else [],
+            **({"reports": reports} if reports is not None else {}),
         }
 
     @app.get("/api/executions/{execution_id}/logs")
@@ -590,12 +612,27 @@ def create_app(
 
     @app.post("/api/executions/{execution_id}/cancel")
     def cancel_execution(execution_id: str, request: Request) -> dict[str, str]:
-        if store is None or registry is None:
+        if store is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         execution = store.get_task_execution(execution_id)
         if execution is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         require_native_execution_access(request, native_tasks, execution)
+        if execution["source"] == "native_api":
+            if native_tasks is None:
+                raise HTTPException(status_code=404, detail="Execution not found")
+            try:
+                return native_tasks.cancel(execution_id)
+            except (
+                NativeTaskAccessError,
+                NativeTaskRequestError,
+                NativeTaskAttemptConflict,
+                NativeTaskUnavailable,
+                LookupError,
+            ) as error:
+                raise_native_task_error(error)
+        if registry is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
         identity = RunIdentity(
             execution["source"], execution["connection_id"], execution["work_item_id"]
         )

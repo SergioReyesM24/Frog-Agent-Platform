@@ -465,6 +465,85 @@ def _insert_work_item(connection: Connection, item: WorkItem) -> int:
     )
 
 
+def _validate_native_execution_spec(
+    scope: str,
+    task_id: str,
+    execution_id: str,
+    spec: Mapping[str, Any],
+    expected_attempt: int,
+) -> str:
+    if not isinstance(spec, Mapping):
+        raise TypeError("Native task execution spec must be an object")
+    spec_work_item = spec.get("work_item")
+    if not isinstance(spec_work_item, Mapping):
+        raise TypeError("Native task execution spec must include its work item")
+    if (
+        spec_work_item.get("source") != "native_api"
+        or spec_work_item.get("connection_id") != scope
+        or spec_work_item.get("external_id") != task_id
+    ):
+        raise ValueError("Native task, scope, and execution spec identities must match")
+    if spec.get("execution_id") != execution_id:
+        raise ValueError("Native execution ID does not match the execution spec")
+    attempt = spec.get("attempt")
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt != expected_attempt:
+        raise ValueError("Native execution spec attempt does not match the expected attempt")
+    base_commit_sha = spec.get("base_commit_sha")
+    if not isinstance(base_commit_sha, str) or not base_commit_sha:
+        raise ValueError("Native execution spec must include its base commit SHA")
+    return base_commit_sha
+
+
+def _insert_native_execution(
+    connection: Connection,
+    *,
+    execution_id: str,
+    scope: str,
+    task_id: str,
+    work_item_db_id: int,
+    attempt: int,
+    base_commit_sha: str,
+    spec: Mapping[str, Any],
+) -> None:
+    connection.execute(
+        insert(_task_executions).values(
+            execution_id=execution_id,
+            source="native_api",
+            connection_id=scope,
+            work_item_id=task_id,
+            work_item_db_id=work_item_db_id,
+            attempt=attempt,
+            base_commit_sha=base_commit_sha,
+            spec=dict(spec),
+            status="QUEUED",
+            runtime_backend="docker",
+            created_at=_now(),
+        )
+    )
+
+
+def _insert_native_task_request(
+    connection: Connection,
+    *,
+    scope: str,
+    key_hash: str,
+    request_hash: str,
+    task_id: str,
+    execution_id: str,
+    runtime_policy: Mapping[str, Any],
+) -> None:
+    connection.execute(
+        insert(_native_task_requests).values(
+            scope=scope,
+            key_hash=key_hash,
+            request_hash=request_hash,
+            task_id=task_id,
+            execution_id=execution_id,
+            runtime_policy=dict(runtime_policy),
+        )
+    )
+
+
 def _require_mapping(value: Any, name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"Runner history {name} must be an object")
@@ -811,6 +890,10 @@ class TaskExecutionAttemptConflict(ValueError):
 
 class NativeTaskIdempotencyConflict(ValueError):
     """A native request reused its scoped idempotency key with another body."""
+
+
+class NativeTaskAttemptConflict(ValueError):
+    """A native execution retry lost to an active or newer attempt."""
 
 
 @dataclass(frozen=True)
@@ -1699,58 +1782,34 @@ class RunStore:
             raise ValueError("Native task ID must be a nonempty string")
         if not isinstance(execution_id, str) or not execution_id.strip():
             raise ValueError("Native execution ID must be a nonempty string")
-        if not isinstance(spec, Mapping):
-            raise TypeError("Native task execution spec must be an object")
         if not isinstance(runtime_policy, Mapping):
             raise TypeError("Native task runtime policy must be an object")
-        spec_work_item = spec.get("work_item")
-        if not isinstance(spec_work_item, Mapping):
-            raise TypeError("Native task execution spec must include its work item")
-        if (
-            work_item.source != "native_api"
-            or work_item.connection_id != scope
-            or work_item.external_id != task_id
-            or spec_work_item.get("source") != "native_api"
-            or spec_work_item.get("connection_id") != scope
-            or spec_work_item.get("external_id") != task_id
-        ):
+        if work_item.source != "native_api" or work_item.connection_id != scope or work_item.external_id != task_id:
             raise ValueError("Native task, scope, and execution spec identities must match")
-        if spec.get("execution_id") != execution_id:
-            raise ValueError("Native execution ID does not match the execution spec")
-        attempt = spec.get("attempt")
-        if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt != 1:
-            raise ValueError("Native task admission only creates attempt 1")
-        base_commit_sha = spec.get("base_commit_sha")
-        if not isinstance(base_commit_sha, str) or not base_commit_sha:
-            raise ValueError("Native execution spec must include its base commit SHA")
-        timestamp = _now()
+        base_commit_sha = _validate_native_execution_spec(
+            scope, task_id, execution_id, spec, expected_attempt=1
+        )
         try:
             with self._engine.begin() as connection:
                 work_item_db_id = _insert_work_item(connection, work_item)
-                connection.execute(
-                    insert(_task_executions).values(
-                        execution_id=execution_id,
-                        source="native_api",
-                        connection_id=scope,
-                        work_item_id=task_id,
-                        work_item_db_id=work_item_db_id,
-                        attempt=1,
-                        base_commit_sha=base_commit_sha,
-                        spec=dict(spec),
-                        status="QUEUED",
-                        runtime_backend="docker",
-                        created_at=timestamp,
-                    )
+                _insert_native_execution(
+                    connection,
+                    execution_id=execution_id,
+                    scope=scope,
+                    task_id=task_id,
+                    work_item_db_id=work_item_db_id,
+                    attempt=1,
+                    base_commit_sha=base_commit_sha,
+                    spec=spec,
                 )
-                connection.execute(
-                    insert(_native_task_requests).values(
-                        scope=scope,
-                        key_hash=key_hash,
-                        request_hash=request_hash,
-                        task_id=task_id,
-                        execution_id=execution_id,
-                        runtime_policy=dict(runtime_policy),
-                    )
+                _insert_native_task_request(
+                    connection,
+                    scope=scope,
+                    key_hash=key_hash,
+                    request_hash=request_hash,
+                    task_id=task_id,
+                    execution_id=execution_id,
+                    runtime_policy=runtime_policy,
                 )
         except IntegrityError:
             # The transaction above has rolled back before the winner is read.
@@ -1762,6 +1821,134 @@ class RunStore:
                 return winner
             raise
         return NativeTaskAdmission(task_id, execution_id)
+
+    def retry_native_task(
+        self,
+        scope: str,
+        idempotency_key: str,
+        request_hash: str,
+        task_id: str,
+        execution_id: str,
+        spec: Mapping[str, Any],
+        runtime_policy: Mapping[str, Any],
+    ) -> NativeTaskAdmission:
+        """Atomically admit the next attempt for a completed native task."""
+        scope, key_hash = self._native_request_key_hash(scope, idempotency_key)
+        existing = self.find_native_task_request(scope, idempotency_key, request_hash)
+        if existing is not None:
+            return existing
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError("Native task ID must be a nonempty string")
+        if not isinstance(execution_id, str) or not execution_id.strip():
+            raise ValueError("Native execution ID must be a nonempty string")
+        if not isinstance(runtime_policy, Mapping):
+            raise TypeError("Native task runtime policy must be an object")
+        spec_attempt = spec.get("attempt") if isinstance(spec, Mapping) else None
+        if isinstance(spec_attempt, bool) or not isinstance(spec_attempt, int) or spec_attempt < 2:
+            raise ValueError("Native retry spec must contain a positive next attempt")
+        base_commit_sha = _validate_native_execution_spec(
+            scope, task_id, execution_id, spec, expected_attempt=spec_attempt
+        )
+
+        try:
+            with self._sqlite_runner_write_lock, self._engine.begin() as connection:
+                # This no-op update serializes read-then-insert retries on SQLite
+                # and takes a row lock on PostgreSQL before checking the latest attempt.
+                connection.execute(
+                    update(_task_executions)
+                    .where(_task_executions.c.source == "native_api")
+                    .where(_task_executions.c.connection_id == scope)
+                    .where(_task_executions.c.work_item_id == task_id)
+                    .values(execution_id=_task_executions.c.execution_id)
+                )
+                winner = self._native_admission_from_connection(
+                    connection, scope, key_hash, request_hash
+                )
+                if winner is not None:
+                    return winner
+                latest = connection.execute(
+                    select(_task_executions)
+                    .where(_task_executions.c.source == "native_api")
+                    .where(_task_executions.c.connection_id == scope)
+                    .where(_task_executions.c.work_item_id == task_id)
+                    .order_by(_task_executions.c.attempt.desc())
+                    .limit(1)
+                ).mappings().first()
+                if latest is None:
+                    raise ValueError("Native task does not exist in this scope")
+                if latest["status"] not in {
+                    "SUCCESS",
+                    "FAILED",
+                    "CANCELLED",
+                    "INTERRUPTED",
+                }:
+                    raise NativeTaskAttemptConflict(
+                        "Cannot retry a native task until its latest attempt is terminal"
+                    )
+                expected_attempt = latest["attempt"] + 1
+                if spec_attempt != expected_attempt:
+                    raise NativeTaskAttemptConflict(
+                        "Native task changed; refresh its latest attempt before retrying"
+                    )
+                work_item_db_id = latest["work_item_db_id"]
+                if isinstance(work_item_db_id, bool) or not isinstance(work_item_db_id, int):
+                    raise ValueError("Native task has no durable work item record")
+                _insert_native_execution(
+                    connection,
+                    execution_id=execution_id,
+                    scope=scope,
+                    task_id=task_id,
+                    work_item_db_id=work_item_db_id,
+                    attempt=spec_attempt,
+                    base_commit_sha=base_commit_sha,
+                    spec=spec,
+                )
+                _insert_native_task_request(
+                    connection,
+                    scope=scope,
+                    key_hash=key_hash,
+                    request_hash=request_hash,
+                    task_id=task_id,
+                    execution_id=execution_id,
+                    runtime_policy=runtime_policy,
+                )
+        except IntegrityError as error:
+            with self._engine.connect() as connection:
+                winner = self._native_admission_from_connection(
+                    connection, scope, key_hash, request_hash
+                )
+                if winner is not None:
+                    return winner
+                latest_attempt = connection.execute(
+                    select(_task_executions.c.attempt, _task_executions.c.status)
+                    .where(_task_executions.c.source == "native_api")
+                    .where(_task_executions.c.connection_id == scope)
+                    .where(_task_executions.c.work_item_id == task_id)
+                    .order_by(_task_executions.c.attempt.desc())
+                    .limit(1)
+                ).first()
+            if latest_attempt is not None and (
+                latest_attempt.attempt >= spec_attempt
+                or latest_attempt.status in {"QUEUED", "RUNNING"}
+            ):
+                raise NativeTaskAttemptConflict(
+                    "Native task changed; refresh its latest attempt before retrying"
+                ) from error
+            raise
+        return NativeTaskAdmission(task_id, execution_id)
+
+    def cancel_queued_native_execution(self, scope: str, execution_id: str) -> bool:
+        """Cancel one scoped native attempt only if it is still queued."""
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(_task_executions)
+                .where(_task_executions.c.execution_id == execution_id)
+                .where(_task_executions.c.source == "native_api")
+                .where(_task_executions.c.connection_id == scope)
+                .where(_task_executions.c.status == "QUEUED")
+                .values(status="CANCELLED", finished_at=_now())
+            )
+        return result.rowcount == 1
 
     def start_workflow(
         self,
@@ -2046,6 +2233,42 @@ class RunStore:
                 _runner_report_deliveries.c.execution_id == execution_id,
                 _runner_report_deliveries.c.sequence == sequence,
             )).scalar_one_or_none() is not None
+
+    def get_native_task_reports(
+        self, scope: str, execution_id: str
+    ) -> list[dict[str, Any]] | None:
+        """Return validated durable reports when the execution belongs to scope."""
+        with self._engine.connect() as connection:
+            is_scoped_native = connection.execute(
+                select(_native_task_requests.c.execution_id)
+                .join(
+                    _task_executions,
+                    _task_executions.c.execution_id
+                    == _native_task_requests.c.execution_id,
+                )
+                .where(_native_task_requests.c.scope == scope)
+                .where(_task_executions.c.source == "native_api")
+                .where(_task_executions.c.execution_id == execution_id)
+            ).scalar_one_or_none()
+            if is_scoped_native is None:
+                return None
+            rows = connection.execute(
+                select(_runner_events.c.sequence, _runner_events.c.payload)
+                .where(_runner_events.c.execution_id == execution_id)
+                .where(_runner_events.c.type == "task_report")
+                .order_by(_runner_events.c.sequence)
+            ).mappings().all()
+        from app.runtime.reporting import task_report
+
+        return [
+            {
+                "sequence": row["sequence"],
+                "payload": task_report.validate_python(row["payload"]).model_dump(
+                    mode="json"
+                ),
+            }
+            for row in rows
+        ]
 
     def runner_failure_reported(self, execution_id: str) -> bool:
         if self.runner_report_published(execution_id, 0):

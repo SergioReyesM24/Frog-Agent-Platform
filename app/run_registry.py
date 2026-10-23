@@ -221,16 +221,32 @@ class RunRegistry:
             )
             if run["status"] != "RUNNING" or not running_agent:
                 return False
-            cancel_event.set()
-            run["cancellation_requested"] = True
-            run["phase"] = "CANCELLING"
-            run["events"].append(
-                {
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "message": "Cancellation requested",
-                }
-            )
+            self._mark_cancellation(run, cancel_event)
             return True
+
+    def request_execution_cancel(self, identity: RunIdentity, execution_id: str) -> bool:
+        """Cancel the observed attempt in any phase without targeting a newer attempt."""
+        with self._lock:
+            run = self._current.get(identity)
+            cancel_event = self._cancel_events.get(identity)
+            if (
+                run is None or cancel_event is None or run["status"] != "RUNNING"
+                or run.get("execution_id") != execution_id
+            ):
+                return False
+            if not cancel_event.is_set():
+                self._mark_cancellation(run, cancel_event)
+            return True
+
+    @staticmethod
+    def _mark_cancellation(run: dict[str, Any], cancel_event: Event) -> None:
+        cancel_event.set()
+        run["cancellation_requested"] = True
+        run["phase"] = "CANCELLING"
+        run["events"].append({
+            "timestamp": datetime.now(UTC).isoformat(),
+            "message": "Cancellation requested",
+        })
 
     def workflow_event(
         self,

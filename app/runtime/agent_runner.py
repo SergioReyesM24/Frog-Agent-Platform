@@ -1056,17 +1056,28 @@ def run_admitted_execution(
         or row["connection_id"] != identity.connection_id
         or row["work_item_id"] != identity.external_id
         or row["attempt"] != execution.attempt
-        or row["status"] != "QUEUED"
         or row["runtime_backend"] not in {None, "docker"}
         or AgentExecutionSpec.model_validate_json(json.dumps(row["spec"])) != execution
     ):
         raise ValueError("Admitted execution does not match its durable queued record")
+    if row["status"] == "CANCELLED":
+        return False
+    if row["status"] != "QUEUED":
+        raise ValueError("Admitted execution is not queued")
 
     validate = getattr(runner, "validate", None)
     if callable(validate):
         validate(execution, context)
-    store.update_task_execution_runtime(execution.execution_id, runner.runtime_backend)
+    try:
+        store.update_task_execution_runtime(execution.execution_id, runner.runtime_backend)
+    except ValueError:
+        row = store.get_task_execution(execution.execution_id)
+        if row is not None and row["status"] == "CANCELLED":
+            return False
+        raise
     queued = store.get_task_execution(execution.execution_id)
+    if queued is not None and queued["status"] == "CANCELLED":
+        return False
     if queued is None or queued["status"] != "QUEUED" or queued["runtime_backend"] != "docker":
         raise ValueError("Native execution is no longer queued for the Docker runtime")
     session_id = store.ensure_agent_conversation(execution.execution_id)
@@ -1214,7 +1225,30 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
         if isinstance(runner, TaskRuntimeBackend):
             if handle is None:
                 handle = runner.launch(execution, local)
-                store.attach_task_runtime(execution.execution_id, handle.backend, handle.runtime_id, handle.metadata)
+                try:
+                    store.attach_task_runtime(
+                        execution.execution_id,
+                        handle.backend,
+                        handle.runtime_id,
+                        handle.metadata,
+                    )
+                except ValueError:
+                    row = store.get_task_execution(execution.execution_id)
+                    if (
+                        execution.work_item.source == "native_api"
+                        and row is not None
+                        and row["status"] == "CANCELLED"
+                    ):
+                        runner.cancel(handle.runtime_id)
+                        store.finalize_conversation_turn(execution.execution_id)
+                        runner.cleanup(handle.runtime_id)
+                        store.mark_runtime_cleaned(execution.execution_id)
+                        if registry is not None:
+                            current = registry.get(identity)
+                            if current is not None and current["status"] == "RUNNING":
+                                registry.finish(identity, "CANCELLED", "Cancelled by user")
+                        return False
+                    raise
             LOGGER.info("Observing task session_id=%s execution_id=%s runtime_id=%s",
                         store.conversation_for_execution(execution.execution_id), execution.execution_id, handle.runtime_id)
             channel = _RegistryEventChannel(handle.metadata["event_token"], registry, identity,

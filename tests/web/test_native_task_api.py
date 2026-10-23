@@ -11,7 +11,10 @@ from app.native_tasks import (
     NativeTaskUnavailable,
 )
 from app.run_registry import RunRegistry
-from app.storage.persistence import NativeTaskIdempotencyConflict
+from app.storage.persistence import (
+    NativeTaskAttemptConflict,
+    NativeTaskIdempotencyConflict,
+)
 from app.web.conversations import conversation_router
 from app.web.native_tasks import native_tasks_router
 from app.web.server import create_app
@@ -33,6 +36,10 @@ class _NativeTasks:
         self.submit_error: Exception | None = None
         self.task_error: Exception | None = None
         self.execution_access = True
+        self.retry_error: Exception | None = None
+        self.retry_calls: list[tuple[str, str]] = []
+        self.cancel_calls: list[str] = []
+        self.cancel_status = "CANCELLED"
 
     def authenticate_token(self, token: str) -> bool:
         return token == "client-secret"
@@ -58,6 +65,21 @@ class _NativeTasks:
     def can_access_execution(self, execution: Mapping[str, object]) -> bool:
         return self.execution_access
 
+    def retry(self, task_id: str, idempotency_key: str) -> dict[str, object]:
+        self.retry_calls.append((task_id, idempotency_key))
+        if self.retry_error is not None:
+            raise self.retry_error
+        return {
+            "task_id": task_id,
+            "execution_id": "execution-456",
+            "status": "QUEUED",
+            "attempt": 2,
+        }
+
+    def cancel(self, execution_id: str) -> dict[str, str]:
+        self.cancel_calls.append(execution_id)
+        return {"status": self.cancel_status}
+
 
 class _ExecutionStore:
     execution: ClassVar[dict[str, object]] = {
@@ -69,6 +91,9 @@ class _ExecutionStore:
         "runtime_backend": "docker",
         "spec": {"repository": "reports-service"},
     }
+
+    def __init__(self, status: str = "RUNNING"):
+        self.execution = {**type(self).execution, "status": status}
 
     def get_task_execution_history(self, execution_id):
         if execution_id != self.execution["execution_id"]:
@@ -83,6 +108,9 @@ class _ExecutionStore:
 
     def conversation_for_execution(self, execution_id):
         return None
+
+    def get_native_task_reports(self, scope, execution_id):
+        return [{"sequence": 1, "report": "validated"}]
 
 
 class _Conversations:
@@ -328,6 +356,65 @@ def test_get_task_returns_task_and_maps_unknown_task(client):
     assert unknown.status_code == 404
 
 
+@pytest.mark.parametrize("body", [b"", b"{}", b"  \n\t"])
+def test_retry_accepts_empty_body_with_authentication_and_idempotency(client, native_tasks, body):
+    response = client.post(
+        "/api/tasks/nt_123/executions",
+        headers={"Authorization": "Bearer client-secret", "Idempotency-Key": "retry-1"},
+        content=body,
+    )
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "task_id": "nt_123",
+        "execution_id": "execution-456",
+        "status": "QUEUED",
+        "attempt": 2,
+    }
+    assert native_tasks.retry_calls == [("nt_123", "retry-1")]
+
+
+def test_retry_authenticates_before_body_and_rejects_client_configuration(
+    client, native_tasks
+):
+    unauthenticated = client.post(
+        "/api/tasks/nt_123/executions", content="{"
+    )
+    invalid_json = client.post(
+        "/api/tasks/nt_123/executions",
+        headers={"Authorization": "Bearer client-secret", "Idempotency-Key": "retry-1"},
+        content="{",
+    )
+    missing_key = client.post(
+        "/api/tasks/nt_123/executions",
+        headers={"Authorization": "Bearer client-secret"},
+    )
+    configured = client.post(
+        "/api/tasks/nt_123/executions",
+        headers={
+            "Authorization": "Bearer client-secret",
+            "Idempotency-Key": "retry-1",
+        },
+        json={"runtime": "local"},
+    )
+
+    assert unauthenticated.status_code == 401
+    assert invalid_json.status_code == 422
+    assert missing_key.status_code == 422
+    assert configured.status_code == 422
+    assert native_tasks.retry_calls == []
+
+
+def test_retry_maps_attempt_conflicts_to_409(client, native_tasks):
+    native_tasks.retry_error = NativeTaskAttemptConflict("active")
+    response = client.post(
+        "/api/tasks/nt_123/executions",
+        headers={"Authorization": "Bearer client-secret", "Idempotency-Key": "retry-1"},
+    )
+
+    assert response.status_code == 409
+
+
 def test_openapi_request_schema_comes_from_service_request_model(client):
     operation = client.get("/openapi.json").json()["paths"]["/api/tasks"]["post"]
 
@@ -356,6 +443,35 @@ def test_legacy_execution_endpoints_hide_native_without_service_and_require_bear
             "/api/executions/execution-123",
             headers={"Authorization": "Bearer client-secret"},
         ).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("status", "cancel_status"),
+    [("QUEUED", "CANCELLED"), ("RUNNING", "CANCELLING")],
+)
+def test_native_execution_detail_exposes_reports_and_cancel(
+    status, cancel_status
+):
+    native_tasks = _NativeTasks()
+    native_tasks.cancel_status = cancel_status
+    store = _ExecutionStore(status=status)
+    app = create_app(store=store, native_tasks=native_tasks)
+    with TestClient(app) as client:
+        unauthenticated = client.post("/api/executions/execution-123/cancel")
+        headers = {"Authorization": "Bearer client-secret"}
+        detail = client.get("/api/executions/execution-123", headers=headers)
+        cancelled = client.post("/api/executions/execution-123/cancel", headers=headers)
+
+    assert unauthenticated.status_code == 401
+    assert detail.status_code == 200
+    assert detail.json()["reports"] == [{"sequence": 1, "report": "validated"}]
+    assert detail.json()["available_actions"] == ["cancel"]
+    assert detail.json()["source"] == "native_api"
+    assert detail.json()["connection_id"] == "automation-client"
+    assert detail.json()["work_item_id"] == "nt_123"
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {"status": cancel_status}
+    assert native_tasks.cancel_calls == ["execution-123"]
 
 
 def test_dashboard_run_list_omits_native_source():

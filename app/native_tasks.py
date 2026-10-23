@@ -33,7 +33,11 @@ from app.runtime.agent_runner import (
 from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
 from app.runtime.redaction import redactions
 from app.runtime.task_runtime import ObservationPaused
-from app.storage.persistence import RunStore
+from app.storage.persistence import (
+    NativeTaskAdmission,
+    NativeTaskAttemptConflict,
+    RunStore,
+)
 from app.workflows.models import WorkflowLoader
 from app.workflows.router import WorkflowRouter
 from app.workflows.tasks import TaskExecutionPlan
@@ -98,7 +102,7 @@ class NativeTasks:
         ):
             raise ValueError("native_api.repositories must contain explicit repository aliases")
         token = os.environ.get(token_env)
-        if not token or not token.strip() or "\n" in token or "\r" in token:
+        if not token or not token.strip() or any(character.isspace() for character in token):
             raise ValueError("Configured native API credential is unavailable")
         if configuration.get("agent_runner", {}).get("backend") != "docker":
             raise ValueError("Native tasks currently require agent_runner.backend=docker")
@@ -159,12 +163,22 @@ class NativeTasks:
         request_hash = self._request_hash(request)
         existing = self.store.find_native_task_request(self.scope, idempotency_key, request_hash)
         if existing is not None:
-            return self.get_task(existing.task_id)
+            return self._admission_result(existing)
+        task_id = "nt_" + uuid4().hex
+        item, execution, policy = self._prepare(request, task_id, 1)
+        admission = self.store.admit_native_task(
+            self.scope, idempotency_key, request_hash, task_id, execution.execution_id,
+            item, execution.model_dump(mode="json"), policy.model_dump(mode="json"),
+        )
+        return self._admission_result(admission)
+
+    def _prepare(
+        self, request: NativeTaskRequest, task_id: str, attempt: int,
+    ) -> tuple[WorkItem, AgentExecutionSpec, DockerRunnerContext]:
         try:
             route = self._router.require_source_and_type("native_api", request.workflow)
         except ValueError as error:
             raise NativeTaskRequestError("Workflow is not available to this API client") from error
-        task_id = "nt_" + uuid4().hex
         identity = RunIdentity("native_api", self.scope, task_id)
         repository = self._catalog.repository(request.repository)
         git = repository.git
@@ -196,14 +210,62 @@ class NativeTasks:
             ).prepare(execution, local).docker
         except (GitError, OSError, ValueError) as error:
             raise NativeTaskUnavailable("Native task preflight could not prepare execution") from error
+        if execution.attempt != attempt:
+            raise NativeTaskAttemptConflict("Native task changed during execution preflight")
         forwarded = policy.credential_environment + policy.runtime_environment + policy.ticket_environment
         if self.token_env in forwarded:
             raise NativeTaskAccessError("Native client credentials cannot be forwarded to a runtime")
-        admission = self.store.admit_native_task(
-            self.scope, idempotency_key, request_hash, task_id, execution.execution_id,
-            item, execution.model_dump(mode="json"), policy.model_dump(mode="json"),
+        return item, execution, policy
+
+    def _admission_result(self, admission: NativeTaskAdmission) -> dict[str, Any]:
+        task = self.get_task(admission.task_id)
+        execution = self.store.get_task_execution(admission.execution_id)
+        if execution is None or not self.can_access_execution(execution):
+            raise LookupError("Native execution not found")
+        return {**task, "execution_id": admission.execution_id,
+                "attempt": execution["attempt"], "status": execution["status"],
+                "reports": self.store.get_native_task_reports(self.scope, admission.execution_id)}
+
+    def retry(self, task_id: str, idempotency_key: str) -> dict[str, Any]:
+        if self._stop.is_set():
+            raise NativeTaskUnavailable("Native task admission is stopping")
+        task = self.get_task(task_id)
+        fingerprint = hashlib.sha256(
+            json.dumps({"operation": "retry", "task_id": task_id}, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        previous = self.store.find_native_task_request(self.scope, idempotency_key, fingerprint)
+        if previous is not None:
+            return self._admission_result(previous)
+        if task["status"] in {"QUEUED", "RUNNING"}:
+            raise NativeTaskAttemptConflict("The latest attempt is still active")
+        request = NativeTaskRequest(
+            title=task["title"], instructions=task["instructions"],
+            repository=task["repository"], workflow=task["workflow"],
         )
-        return self.get_task(admission.task_id)
+        _, execution, policy = self._prepare(request, task_id, task["attempt"] + 1)
+        admission = self.store.retry_native_task(
+            self.scope, idempotency_key, fingerprint, task_id, execution.execution_id,
+            execution.model_dump(mode="json"), policy.model_dump(mode="json"),
+        )
+        return self._admission_result(admission)
+
+    def cancel(self, execution_id: str) -> dict[str, str]:
+        row = self.store.get_task_execution(execution_id)
+        if row is None:
+            raise LookupError("Native execution not found")
+        if not self.can_access_execution(row):
+            raise NativeTaskAccessError("Execution access denied")
+        if self.store.cancel_queued_native_execution(self.scope, execution_id):
+            return {"status": "CANCELLED"}
+        row = self.store.get_task_execution(execution_id)
+        if row is None:
+            raise LookupError("Native execution not found")
+        if row["status"] not in {"QUEUED", "RUNNING"}:
+            return {"status": row["status"]}
+        identity = RunIdentity("native_api", self.scope, row["work_item_id"])
+        if not self.registry.request_execution_cancel(identity, execution_id):
+            raise NativeTaskAttemptConflict("Execution observation is not ready for cancellation; retry")
+        return {"status": "CANCELLING"}
 
     def get_task(self, task_id: str) -> dict[str, Any]:
         task = self.store.get_native_task(self.scope, task_id)
@@ -217,9 +279,19 @@ class NativeTasks:
             "repository": item["repository"], "workflow": item["type"],
             "execution_id": execution["execution_id"], "status": execution["status"],
             "attempt": execution["attempt"],
+            "executions": [
+                {key: row[key] for key in (
+                    "execution_id", "attempt", "status", "created_at", "started_at", "finished_at",
+                    "error", "commit_sha", "tests_status", "push_status", "publication_status", "pr_url",
+                ) if key in row}
+                for row in task["executions"]
+            ],
+            "reports": self.store.get_native_task_reports(self.scope, execution["execution_id"]),
         }
 
     def _dispatch(self, row: dict[str, Any]) -> None:
+        if not self.can_access_execution(row):
+            raise NativeTaskAccessError("Execution is outside configured native access")
         execution = AgentExecutionSpec.model_validate_json(json.dumps(row["spec"]))
         policy = DockerRunnerContext.model_validate(row["runtime_policy"])
         runner = self._runner()
@@ -232,7 +304,18 @@ class NativeTasks:
                 pull_request_publisher=publisher,
             )
         elif row["status"] in {"RUNNING", "SUCCESS", "FAILED", "CANCELLED", "INTERRUPTED"}:
-            if row["status"] not in {"QUEUED", "RUNNING"} and not row["runtime_metadata"]:
+            if row["status"] == "CANCELLED":
+                handle = runner.find(execution)
+                if handle is not None:
+                    try:
+                        runner.cancel(handle.runtime_id)
+                    except RuntimeError as error:
+                        raise ObservationPaused("Native runtime cancellation needs retry") from error
+                    runner.cleanup(handle.runtime_id)
+                self.store.finalize_conversation_turn(execution.execution_id)
+                self.store.mark_runtime_cleaned(execution.execution_id)
+                return
+            if row["status"] != "RUNNING" and not row["runtime_metadata"]:
                 self.store.mark_runtime_cleaned(execution.execution_id)
                 return
             resume_persisted_execution(

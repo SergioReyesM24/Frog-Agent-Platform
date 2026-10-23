@@ -10,8 +10,10 @@ from unittest.mock import patch
 from sqlalchemy import event, text
 
 from app.domain import RunIdentity, WorkItem
+from app.runtime.events import RunnerEvent
 from app.storage import persistence
 from app.storage.persistence import (
+    NativeTaskAttemptConflict,
     NativeTaskIdempotencyConflict,
     RunStore,
 )
@@ -92,6 +94,27 @@ class NativeTaskPersistenceTest(unittest.TestCase):
                     "native_task_requests",
                 )
             )
+
+    def retry(self, *, key="retry-key", task_id="nt_1", execution_id="ex_2", attempt=2, store=None):
+        spec = {
+            "execution_id": execution_id,
+            "attempt": attempt,
+            "base_commit_sha": "b" * 40,
+            "work_item": {
+                "source": "native_api",
+                "connection_id": "client-a",
+                "external_id": task_id,
+            },
+        }
+        return (store or self.store).retry_native_task(
+            "client-a",
+            key,
+            self.request_hash({"operation": "retry", "task_id": task_id}),
+            task_id,
+            execution_id,
+            spec,
+            {"worker": "docker", "repository_alias": "reports-service"},
+        )
 
     def test_admission_is_atomic_and_same_key_returns_stored_identity(self):
         first = self.admit()
@@ -263,6 +286,111 @@ class NativeTaskPersistenceTest(unittest.TestCase):
         self.store.mark_runtime_cleaned(admitted.execution_id)
         self.assertEqual([], self.store.list_native_pending("client-a"))
 
+    def test_retry_admits_next_attempt_and_replay_keeps_original_execution(self):
+        first = self.admit()
+        self.store.finish_task_execution(first.execution_id, "SUCCESS")
+
+        second = self.retry()
+        self.store.finish_task_execution(second.execution_id, "FAILED")
+        third = self.retry(
+            key="retry-key-2", execution_id="ex_3", attempt=3
+        )
+        replay_second = self.retry()
+
+        self.assertEqual("ex_2", second.execution_id)
+        self.assertEqual("ex_3", third.execution_id)
+        self.assertEqual(second, replay_second)
+        task = self.store.get_native_task("client-a", first.task_id)
+        self.assertEqual([3, 2, 1], [row["attempt"] for row in task["executions"]])
+        self.assertEqual("ex_3", task["latest_execution"]["execution_id"])
+
+    def test_retry_rejects_active_latest_attempt(self):
+        first = self.admit()
+
+        with self.assertRaises(NativeTaskAttemptConflict):
+            self.retry()
+
+        self.assertEqual(first.execution_id, self.store.get_native_task(
+            "client-a", first.task_id
+        )["latest_execution"]["execution_id"])
+
+    def test_concurrent_retry_with_different_keys_has_one_winner(self):
+        first = self.admit()
+        self.store.finish_task_execution(first.execution_id, "SUCCESS")
+        other = RunStore(self.database)
+        self.addCleanup(other.close)
+        barrier = threading.Barrier(2)
+
+        def retry_after_barrier(key, execution_id, store):
+            barrier.wait(timeout=5)
+            try:
+                return self.retry(
+                    key=key, execution_id=execution_id, store=store
+                )
+            except NativeTaskAttemptConflict as error:
+                return error
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            left = pool.submit(retry_after_barrier, "retry-left", "ex_left", self.store)
+            right = pool.submit(retry_after_barrier, "retry-right", "ex_right", other)
+            results = [left.result(timeout=10), right.result(timeout=10)]
+
+        winners = [result for result in results if not isinstance(result, Exception)]
+        conflicts = [result for result in results if isinstance(result, NativeTaskAttemptConflict)]
+        self.assertEqual(1, len(winners))
+        self.assertEqual(1, len(conflicts))
+        self.assertEqual((1, 2, 2), self.counts())
+
+    def test_retry_failure_rolls_back_attempt_and_idempotency_association(self):
+        first = self.admit()
+        self.store.finish_task_execution(first.execution_id, "SUCCESS")
+        original_insert = persistence.insert
+
+        def fail_association(table):
+            if table.name == "native_task_requests":
+                raise RuntimeError("injected retry association failure")
+            return original_insert(table)
+
+        with (
+            patch("app.storage.persistence.insert", side_effect=fail_association),
+            self.assertRaisesRegex(RuntimeError, "injected retry"),
+        ):
+            self.retry()
+
+        self.assertEqual((1, 1, 1), self.counts())
+        retried = self.retry()
+        self.assertEqual("ex_2", retried.execution_id)
+        self.assertEqual((1, 2, 2), self.counts())
+
+    def test_queued_native_cancellation_is_scoped_compare_and_set(self):
+        admitted = self.admit()
+
+        self.assertFalse(self.store.cancel_queued_native_execution("other-scope", admitted.execution_id))
+        self.assertTrue(self.store.cancel_queued_native_execution("client-a", admitted.execution_id))
+        self.assertFalse(self.store.cancel_queued_native_execution("client-a", admitted.execution_id))
+        row = self.store.get_task_execution(admitted.execution_id)
+        self.assertEqual("CANCELLED", row["status"])
+        self.assertIsNotNone(row["finished_at"])
+        self.assertIsNone(row["runtime_cleaned_at"])
+
+    def test_native_task_reports_are_validated_and_scope_checked(self):
+        admitted = self.admit()
+        event = RunnerEvent(
+            execution_id=admitted.execution_id,
+            sequence=1,
+            type="task_report",
+            payload={"operation": "comment", "body": "Progress is saved."},
+        )
+        self.store.apply_runner_event(event.model_dump(mode="json"))
+
+        self.assertIsNone(
+            self.store.get_native_task_reports("other-scope", admitted.execution_id)
+        )
+        self.assertEqual(
+            [{"sequence": 1, "payload": {"operation": "comment", "body": "Progress is saved."}}],
+            self.store.get_native_task_reports("client-a", admitted.execution_id),
+        )
+
     def test_identity_mismatch_is_rejected_before_persistence(self):
         item, spec = self.values()
         spec["work_item"]["external_id"] = "different-task"
@@ -285,7 +413,7 @@ class NativeTaskPersistenceTest(unittest.TestCase):
         item, spec = self.values()
         spec["attempt"] = True
 
-        with self.assertRaisesRegex(ValueError, "only creates attempt 1"):
+        with self.assertRaisesRegex(ValueError, "attempt does not match"):
             self.store.admit_native_task(
                 "client-a",
                 "request-key",

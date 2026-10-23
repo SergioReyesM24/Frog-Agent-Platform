@@ -61,10 +61,11 @@ def _docker_context():
 class ReportingDockerRuntime:
     runtime_backend = "docker"
 
-    def __init__(self, store, spec, *, report=True):
+    def __init__(self, store, spec, *, report=True, on_launch=None):
         self.store = store
         self.spec = spec
         self.report = report
+        self.on_launch = on_launch
         self.actions = []
         self.handle = RuntimeHandle("docker", "container-1", {"event_token": "token"})
         self.launched_execution = None
@@ -82,6 +83,8 @@ class ReportingDockerRuntime:
         self.actions.append("launch")
         self.launched_execution = execution
         self.launched_context = context
+        if self.on_launch is not None:
+            self.on_launch()
         return self.handle
 
     def find(self, execution):
@@ -212,10 +215,55 @@ def test_admitted_execution_rejects_wrong_durable_backend_or_status(
     else:
         store.update_task_execution(native_spec.execution_id, "RUNNING")
 
-    with pytest.raises(ValueError, match="durable queued record"):
+    with pytest.raises(
+        ValueError,
+        match="durable queued record" if change == "backend" else "not queued",
+    ):
         run_admitted_execution(runtime, native_spec, _docker_context(), store)
 
     assert runtime.actions == []
+    store.close()
+
+
+def test_admitted_execution_skips_runtime_when_already_cancelled(
+    tmp_path, execution_context
+):
+    _item, spec, local = execution_context
+    store = RunStore(tmp_path / "native.db")
+    native_spec, _native_item = _native_admission(store, spec, local)
+    runtime = ReportingDockerRuntime(store, native_spec)
+    assert store.cancel_queued_native_execution("client-a", native_spec.execution_id)
+
+    assert not run_admitted_execution(runtime, native_spec, _docker_context(), store)
+
+    assert runtime.actions == []
+    assert store.get_task_execution(native_spec.execution_id)["status"] == "CANCELLED"
+    store.close()
+
+
+def test_cancellation_winning_after_launch_cleans_unattached_runtime(
+    tmp_path, execution_context
+):
+    _item, spec, local = execution_context
+    store = RunStore(tmp_path / "native.db")
+    native_spec, _native_item = _native_admission(store, spec, local)
+
+    def cancel_queued_execution():
+        assert store.cancel_queued_native_execution(
+            "client-a", native_spec.execution_id
+        )
+
+    runtime = ReportingDockerRuntime(
+        store, native_spec, report=False, on_launch=cancel_queued_execution
+    )
+
+    assert not run_admitted_execution(runtime, native_spec, _docker_context(), store)
+
+    row = store.get_task_execution(native_spec.execution_id)
+    assert row["status"] == "CANCELLED"
+    assert row["runtime_cleaned_at"] is not None
+    assert runtime.actions == ["validate", "launch", "cancel", "cleanup"]
+    assert store.conversation_for_execution(native_spec.execution_id) is not None
     store.close()
 
 

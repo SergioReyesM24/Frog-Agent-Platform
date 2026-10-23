@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.domain import RunIdentity
 from app.native_tasks import (
     NativeTaskAccessError,
     NativeTaskRequest,
@@ -14,7 +15,13 @@ from app.native_tasks import (
 )
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import DockerRunnerContext, WorkItemInput
-from app.storage.persistence import NativeTaskIdempotencyConflict, RunStore
+from app.runtime.events import RunnerEvent
+from app.runtime.task_runtime import RuntimeHandle
+from app.storage.persistence import (
+    NativeTaskAttemptConflict,
+    NativeTaskIdempotencyConflict,
+    RunStore,
+)
 from app.workflows.models import Workflow
 from tests.runtime.test_runner_protocol import (
     execution_context as protocol_execution_context,
@@ -58,19 +65,21 @@ def service_setup(tmp_path, monkeypatch):
         "agent_runner": {"backend": "docker"},
     }
     store = RunStore(tmp_path / "native.sqlite")
-    service = NativeTasks(
-        configuration, config_root / "config.json", store, RunRegistry()
-    )
+    registry = RunRegistry()
+    service = NativeTasks(configuration, config_root / "config.json", store, registry)
     monkeypatch.setattr(service, "_runner", lambda: SimpleNamespace(validate=Mock()))
 
     source_item, base_spec, local = protocol_execution_context.__wrapped__(tmp_path)
     workflow = Workflow(name="change", steps=base_spec.workflow.steps)
     monkeypatch.setattr("app.native_tasks.WorkflowLoader.load", lambda _path: workflow)
 
-    def prepare(item, _plan, _git, *_args, **_kwargs):
+    def prepare(item, _plan, _git, *_args, **kwargs):
+        identity = RunIdentity(item.source, item.connection_id, item.external_id)
+        attempt = kwargs["store"].next_task_execution_attempt(identity)
         spec = base_spec.model_copy(
             update={
-                "execution_id": "service-execution-1",
+                "execution_id": f"service-execution-{attempt}",
+                "attempt": attempt,
                 "repository": "reports-service",
                 "repository_url": "https://example.invalid/reports.git",
                 "base_branch": item.base_branch,
@@ -102,6 +111,7 @@ def service_setup(tmp_path, monkeypatch):
     monkeypatch.setattr("app.runtime.task_input.RemoteTaskInput", PreparedInput)
     yield SimpleNamespace(
         service=service,
+        registry=registry,
         store=store,
         configuration=configuration,
         config_path=config_root / "config.json",
@@ -267,9 +277,15 @@ def test_dispatch_routes_queued_to_admission_and_running_to_resume_only(
         }
     )
     spec = execution.model_copy(
-        update={"execution_id": "dispatch-execution", "work_item": native_work_item}
+        update={
+            "execution_id": "dispatch-execution",
+            "repository": "reports-service",
+            "work_item": native_work_item,
+        }
     )
     row = {
+        "source": "native_api",
+        "connection_id": setup.service.scope,
         "spec": spec.model_dump(mode="json"),
         "runtime_policy": setup.docker_context.model_dump(mode="json"),
         "runtime_metadata": {},
@@ -318,3 +334,215 @@ def test_restart_replay_keeps_single_durable_admission(service_setup):
             ).scalar_one()
             == 1
         )
+
+
+def _request():
+    return NativeTaskRequest(
+        title="Task",
+        instructions="Do it",
+        repository="reports-service",
+        workflow="change",
+    )
+
+
+def _finish_attempt(store, execution_id):
+    store.update_task_execution(execution_id, "RUNNING")
+    store.finish_task_execution(execution_id, "FAILED", "synthetic failure")
+
+
+def test_retry_after_terminal_attempt_reuses_task_and_creates_next_attempt(
+    service_setup,
+):
+    setup = service_setup
+    first = setup.service.submit(_request(), "original-key")
+    _finish_attempt(setup.store, first["execution_id"])
+
+    second = setup.service.retry(first["task_id"], "retry-key")
+
+    assert second["task_id"] == first["task_id"]
+    assert second["execution_id"] == "service-execution-2"
+    assert second["attempt"] == 2
+    assert second["status"] == "QUEUED"
+    task = setup.store.get_native_task(setup.service.scope, first["task_id"])
+    assert (
+        task["work_item"]["id"]
+        == setup.store.get_native_task(setup.service.scope, second["task_id"])[
+            "work_item"
+        ]["id"]
+    )
+    assert [row["attempt"] for row in task["executions"]] == [2, 1]
+
+
+def test_original_and_retry_replays_keep_their_admitted_execution_after_later_retry(
+    service_setup,
+):
+    setup = service_setup
+    first = setup.service.submit(_request(), "original-key")
+    _finish_attempt(setup.store, first["execution_id"])
+    second = setup.service.retry(first["task_id"], "retry-key")
+    _finish_attempt(setup.store, second["execution_id"])
+    third = setup.service.retry(first["task_id"], "retry-key-2")
+
+    original_replay = setup.service.submit(_request(), "original-key")
+    retry_replay = setup.service.retry(first["task_id"], "retry-key")
+
+    assert original_replay["execution_id"] == first["execution_id"]
+    assert original_replay["attempt"] == 1
+    assert original_replay["status"] == "FAILED"
+    assert retry_replay["execution_id"] == second["execution_id"]
+    assert retry_replay["attempt"] == 2
+    assert retry_replay["status"] == "FAILED"
+    assert third["execution_id"] == "service-execution-3"
+    assert third["attempt"] == 3
+    assert [row["attempt"] for row in original_replay["executions"]] == [3, 2, 1]
+    with setup.store._engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql("SELECT COUNT(*) FROM work_items").scalar_one()
+            == 1
+        )
+        assert (
+            connection.exec_driver_sql(
+                "SELECT COUNT(*) FROM task_executions"
+            ).scalar_one()
+            == 3
+        )
+
+
+@pytest.mark.parametrize("status", ["QUEUED", "RUNNING"])
+def test_retry_rejects_an_active_latest_attempt(service_setup, status):
+    setup = service_setup
+    admission = setup.service.submit(_request(), "original-key")
+    if status == "RUNNING":
+        setup.store.update_task_execution(admission["execution_id"], "RUNNING")
+
+    with pytest.raises(
+        NativeTaskAttemptConflict, match="latest attempt is still active"
+    ):
+        setup.service.retry(admission["task_id"], "retry-key")
+
+    assert setup.store.get_task_execution(admission["execution_id"])["status"] == status
+
+
+def test_cancel_queued_attempt_persists_cancellation_without_registry_run(
+    service_setup,
+):
+    setup = service_setup
+    admission = setup.service.submit(_request(), "original-key")
+
+    result = setup.service.cancel(admission["execution_id"])
+
+    assert result == {"status": "CANCELLED"}
+    assert (
+        setup.store.get_task_execution(admission["execution_id"])["status"]
+        == "CANCELLED"
+    )
+    assert setup.registry.list_runs()["current"] == []
+
+
+def test_cancel_running_attempt_works_outside_an_agent_step(service_setup):
+    setup = service_setup
+    admission = setup.service.submit(_request(), "original-key")
+    setup.store.update_task_execution(admission["execution_id"], "RUNNING")
+    identity = RunIdentity("native_api", setup.service.scope, admission["task_id"])
+    setup.registry.start(identity)
+    setup.registry.update(
+        identity,
+        "RUNNING",
+        execution_id=admission["execution_id"],
+    )
+
+    result = setup.service.cancel(admission["execution_id"])
+
+    assert result == {"status": "CANCELLING"}
+    assert setup.registry.cancellation_event(identity).is_set()
+    current = setup.registry.get(identity)
+    assert current["cancellation_requested"] is True
+    assert current.get("steps", []) == []
+    assert (
+        setup.store.get_task_execution(admission["execution_id"])["status"] == "RUNNING"
+    )
+
+
+def test_task_query_exposes_safe_attempt_summary_and_validated_reports(service_setup):
+    setup = service_setup
+    admission = setup.service.submit(_request(), "original-key")
+    event = RunnerEvent(
+        execution_id=admission["execution_id"],
+        sequence=1,
+        type="task_report",
+        payload={"operation": "comment", "body": "Progress is saved."},
+    )
+    setup.store.apply_runner_event(event.model_dump(mode="json"))
+
+    task = setup.service.get_task(admission["task_id"])
+
+    summary = task["executions"][0]
+    assert summary["execution_id"] == admission["execution_id"]
+    assert summary["attempt"] == 1
+    assert summary["status"] == "QUEUED"
+    assert set(summary) <= {
+        "execution_id",
+        "attempt",
+        "status",
+        "created_at",
+        "started_at",
+        "finished_at",
+        "error",
+        "commit_sha",
+        "tests_status",
+        "push_status",
+        "publication_status",
+        "pr_url",
+    }
+    assert task["reports"] == [
+        {
+            "sequence": 1,
+            "payload": {"operation": "comment", "body": "Progress is saved."},
+        }
+    ]
+    assert (
+        setup.store.get_native_task_reports("outside-scope", admission["execution_id"])
+        is None
+    )
+
+
+def test_dispatch_finds_and_cleans_orphaned_runtime_for_cancelled_attempt(
+    service_setup, monkeypatch
+):
+    setup = service_setup
+    admission = setup.service.submit(_request(), "original-key")
+    setup.service.cancel(admission["execution_id"])
+    handle = RuntimeHandle("docker", "orphan-container", {"event_token": "opaque"})
+    calls = []
+
+    class RecoveringRunner:
+        def find(self, execution):
+            calls.append(("find", execution.execution_id))
+            return handle
+
+        def cancel(self, runtime_id):
+            calls.append(("cancel", runtime_id))
+
+        def cleanup(self, runtime_id):
+            calls.append(("cleanup", runtime_id))
+
+    monkeypatch.setattr(setup.service, "_runner", lambda: RecoveringRunner())
+    row = next(
+        row
+        for row in setup.store.list_native_pending(setup.service.scope)
+        if row["execution_id"] == admission["execution_id"]
+    )
+    assert row["status"] == "CANCELLED"
+    assert row["runtime_metadata"] is None
+
+    setup.service._dispatch(row)
+
+    assert calls == [
+        ("find", admission["execution_id"]),
+        ("cancel", "orphan-container"),
+        ("cleanup", "orphan-container"),
+    ]
+    assert setup.store.get_task_execution(admission["execution_id"])[
+        "runtime_cleaned_at"
+    ]
+    assert setup.store.list_native_pending(setup.service.scope) == []
