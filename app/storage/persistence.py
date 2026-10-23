@@ -101,6 +101,21 @@ _task_executions = Table(
     Column("started_at", String),
     Column("finished_at", String),
 )
+_native_task_requests = Table(
+    "native_task_requests",
+    _metadata,
+    Column("scope", String, primary_key=True),
+    Column("key_hash", String, primary_key=True),
+    Column("request_hash", String, nullable=False),
+    Column("task_id", String, nullable=False),
+    Column(
+        "execution_id",
+        ForeignKey("task_executions.execution_id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    ),
+    Column("runtime_policy", JSON, nullable=False),
+)
 _runtime_inputs = Table(
     "runtime_inputs", _metadata,
     Column("execution_id", ForeignKey("task_executions.execution_id", ondelete="CASCADE"), primary_key=True),
@@ -423,6 +438,30 @@ def _redact_json(value: Any) -> Any:
 def _insert_id(connection, table: Table, **values: Any) -> int:
     return int(
         connection.execute(insert(table).values(**values)).inserted_primary_key[0]
+    )
+
+
+def _insert_work_item(connection: Connection, item: WorkItem) -> int:
+    timestamp = _now()
+    return _insert_id(
+        connection,
+        _work_items,
+        source=item.source,
+        connection_id=item.connection_id,
+        external_id=item.external_id,
+        source_revision=getattr(item, "source_revision", None),
+        type=item.type,
+        kind=item.kind.value,
+        state=item.state,
+        title=redact_output(item.title),
+        description=redact_output(item.description),
+        repository=item.repository,
+        base_branch=item.base_branch,
+        branch=item.branch,
+        workspace=str(item.workspace),
+        source_metadata=_redact_json(getattr(item, "source_metadata", None) or {}),
+        created_at=timestamp,
+        updated_at=timestamp,
     )
 
 
@@ -768,6 +807,16 @@ _run_columns = (
 
 class TaskExecutionAttemptConflict(ValueError):
     """A concurrent execution already claimed this work item's attempt number."""
+
+
+class NativeTaskIdempotencyConflict(ValueError):
+    """A native request reused its scoped idempotency key with another body."""
+
+
+@dataclass(frozen=True)
+class NativeTaskAdmission:
+    task_id: str
+    execution_id: str
 
 
 class RuntimeCheckpointUnauthorized(ValueError):
@@ -1580,30 +1629,139 @@ class RunStore:
 
     def save_work_item(self, item: WorkItem) -> int:
         """Create a work item record; separate revisions retain separate history."""
-        timestamp = _now()
         with self._engine.begin() as connection:
-            return _insert_id(
-                connection,
-                _work_items,
-                source=item.source,
-                connection_id=item.connection_id,
-                external_id=item.external_id,
-                source_revision=getattr(item, "source_revision", None),
-                type=item.type,
-                kind=item.kind.value,
-                state=item.state,
-                title=redact_output(item.title),
-                description=redact_output(item.description),
-                repository=item.repository,
-                base_branch=item.base_branch,
-                branch=item.branch,
-                workspace=str(item.workspace),
-                source_metadata=_redact_json(
-                    getattr(item, "source_metadata", None) or {}
-                ),
-                created_at=timestamp,
-                updated_at=timestamp,
+            return _insert_work_item(connection, item)
+
+    @staticmethod
+    def _native_request_key_hash(scope: str, idempotency_key: str) -> tuple[str, str]:
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("Native task scope must be a nonempty string")
+        if not isinstance(idempotency_key, str) or not idempotency_key:
+            raise ValueError("Native task idempotency key must be a nonempty string")
+        return scope, hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _native_admission_from_connection(
+        connection: Connection,
+        scope: str,
+        key_hash: str,
+        request_hash: str,
+    ) -> NativeTaskAdmission | None:
+        row = connection.execute(
+            select(
+                _native_task_requests.c.request_hash,
+                _native_task_requests.c.task_id,
+                _native_task_requests.c.execution_id,
+            ).where(
+                _native_task_requests.c.scope == scope,
+                _native_task_requests.c.key_hash == key_hash,
             )
+        ).first()
+        if row is None:
+            return None
+        if row.request_hash != request_hash:
+            raise NativeTaskIdempotencyConflict(
+                "Idempotency key was already used for a different native task request"
+            )
+        return NativeTaskAdmission(row.task_id, row.execution_id)
+
+    def find_native_task_request(
+        self, scope: str, idempotency_key: str, request_hash: str
+    ) -> NativeTaskAdmission | None:
+        """Resolve a retry before preparing a new execution contract."""
+        scope, key_hash = self._native_request_key_hash(scope, idempotency_key)
+        if not isinstance(request_hash, str) or len(request_hash) != 64:
+            raise ValueError("Native task request hash must be a SHA-256 hex digest")
+        if any(character not in "0123456789abcdef" for character in request_hash):
+            raise ValueError("Native task request hash must be a SHA-256 hex digest")
+        with self._engine.connect() as connection:
+            return self._native_admission_from_connection(
+                connection, scope, key_hash, request_hash
+            )
+
+    def admit_native_task(
+        self,
+        scope: str,
+        idempotency_key: str,
+        request_hash: str,
+        task_id: str,
+        execution_id: str,
+        work_item: WorkItem,
+        spec: Mapping[str, Any],
+        runtime_policy: Mapping[str, Any],
+    ) -> NativeTaskAdmission:
+        """Atomically persist a native task, its first attempt, and request key."""
+        scope, key_hash = self._native_request_key_hash(scope, idempotency_key)
+        existing = self.find_native_task_request(scope, idempotency_key, request_hash)
+        if existing is not None:
+            return existing
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError("Native task ID must be a nonempty string")
+        if not isinstance(execution_id, str) or not execution_id.strip():
+            raise ValueError("Native execution ID must be a nonempty string")
+        if not isinstance(spec, Mapping):
+            raise TypeError("Native task execution spec must be an object")
+        if not isinstance(runtime_policy, Mapping):
+            raise TypeError("Native task runtime policy must be an object")
+        spec_work_item = spec.get("work_item")
+        if not isinstance(spec_work_item, Mapping):
+            raise TypeError("Native task execution spec must include its work item")
+        if (
+            work_item.source != "native_api"
+            or work_item.connection_id != scope
+            or work_item.external_id != task_id
+            or spec_work_item.get("source") != "native_api"
+            or spec_work_item.get("connection_id") != scope
+            or spec_work_item.get("external_id") != task_id
+        ):
+            raise ValueError("Native task, scope, and execution spec identities must match")
+        if spec.get("execution_id") != execution_id:
+            raise ValueError("Native execution ID does not match the execution spec")
+        attempt = spec.get("attempt")
+        if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt != 1:
+            raise ValueError("Native task admission only creates attempt 1")
+        base_commit_sha = spec.get("base_commit_sha")
+        if not isinstance(base_commit_sha, str) or not base_commit_sha:
+            raise ValueError("Native execution spec must include its base commit SHA")
+        timestamp = _now()
+        try:
+            with self._engine.begin() as connection:
+                work_item_db_id = _insert_work_item(connection, work_item)
+                connection.execute(
+                    insert(_task_executions).values(
+                        execution_id=execution_id,
+                        source="native_api",
+                        connection_id=scope,
+                        work_item_id=task_id,
+                        work_item_db_id=work_item_db_id,
+                        attempt=1,
+                        base_commit_sha=base_commit_sha,
+                        spec=dict(spec),
+                        status="QUEUED",
+                        runtime_backend="docker",
+                        created_at=timestamp,
+                    )
+                )
+                connection.execute(
+                    insert(_native_task_requests).values(
+                        scope=scope,
+                        key_hash=key_hash,
+                        request_hash=request_hash,
+                        task_id=task_id,
+                        execution_id=execution_id,
+                        runtime_policy=dict(runtime_policy),
+                    )
+                )
+        except IntegrityError:
+            # The transaction above has rolled back before the winner is read.
+            with self._engine.connect() as connection:
+                winner = self._native_admission_from_connection(
+                    connection, scope, key_hash, request_hash
+                )
+            if winner is not None:
+                return winner
+            raise
+        return NativeTaskAdmission(task_id, execution_id)
 
     def start_workflow(
         self,
@@ -2187,9 +2345,69 @@ class RunStore:
         with self._engine.connect() as connection:
             rows = connection.execute(select(_task_executions).where(
                 _task_executions.c.runtime_backend.in_(("docker", "kubernetes")),
+                _task_executions.c.source != "native_api",
                 (_task_executions.c.runtime_cleaned_at.is_(None)
                  | _task_executions.c.tracker_finalized_at.is_(None)),
             )).mappings()
+            return [dict(row) for row in rows]
+
+    def get_native_task(self, scope: str, task_id: str) -> dict[str, Any] | None:
+        """Return one scoped native task and its durable attempts, newest first."""
+        with self._engine.connect() as connection:
+            work_item = connection.execute(
+                select(_work_items)
+                .where(_work_items.c.source == "native_api")
+                .where(_work_items.c.connection_id == scope)
+                .where(_work_items.c.external_id == task_id)
+                .where(
+                    _work_items.c.id.in_(
+                        select(_task_executions.c.work_item_db_id)
+                        .join(
+                            _native_task_requests,
+                            _native_task_requests.c.execution_id
+                            == _task_executions.c.execution_id,
+                        )
+                        .where(_native_task_requests.c.scope == scope)
+                        .where(_native_task_requests.c.task_id == task_id)
+                    )
+                )
+                .order_by(_work_items.c.id.desc())
+                .limit(1)
+            ).mappings().first()
+            if work_item is None:
+                return None
+            executions = connection.execute(
+                select(_task_executions)
+                .where(_task_executions.c.source == "native_api")
+                .where(_task_executions.c.connection_id == scope)
+                .where(_task_executions.c.work_item_id == task_id)
+                .order_by(_task_executions.c.attempt.desc())
+            ).mappings()
+            attempts = [dict(row) for row in executions]
+        return {
+            "work_item": dict(work_item),
+            "latest_execution": attempts[0] if attempts else None,
+            "executions": attempts,
+        }
+
+    def list_native_pending(self, scope: str) -> list[dict[str, Any]]:
+        """List native attempts needing dispatch or runtime cleanup for one scope."""
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(_task_executions, _native_task_requests.c.runtime_policy)
+                .join(
+                    _native_task_requests,
+                    _native_task_requests.c.execution_id
+                    == _task_executions.c.execution_id,
+                )
+                .where(_native_task_requests.c.scope == scope)
+                .where(_task_executions.c.source == "native_api")
+                .where(
+                    _task_executions.c.status.in_(("QUEUED", "RUNNING"))
+                    | _task_executions.c.runtime_cleaned_at.is_(None)
+                )
+                .order_by(_task_executions.c.created_at, _task_executions.c.attempt)
+            ).mappings()
             return [dict(row) for row in rows]
 
     def create_review_execution(

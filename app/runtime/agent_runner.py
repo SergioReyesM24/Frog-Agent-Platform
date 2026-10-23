@@ -97,7 +97,7 @@ class WorkItemInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    source: Literal["jira", "linear"]
+    source: Literal["jira", "linear", "native_api"]
     external_id: str
     type: str
     state: str
@@ -112,11 +112,14 @@ class WorkItemInput(BaseModel):
 
     @classmethod
     def from_work_item(cls, item: WorkItem) -> WorkItemInput:
-        if item.source not in {"jira", "linear"}:
+        if item.source == "jira":
+            source_literal: Literal["jira", "linear", "native_api"] = "jira"
+        elif item.source == "linear":
+            source_literal = "linear"
+        elif item.source == "native_api":
+            source_literal = "native_api"
+        else:
             raise ValueError(f"AgentRunner does not support source {item.source!r}")
-        source_literal: Literal["jira", "linear"] = (
-            "jira" if item.source == "jira" else "linear"
-        )
         return cls(
             source=source_literal,
             external_id=item.external_id,
@@ -1025,6 +1028,64 @@ def run_persisted_execution(
                                 pull_request_publisher=pull_request_publisher)
 
 
+def run_admitted_execution(
+    runner: TaskRuntimeBackend,
+    execution: AgentExecutionSpec,
+    context: DockerRunnerContext,
+    store: RunStore,
+    *,
+    registry: RunRegistry | None = None,
+    pull_request_publisher: Callable[[str], None] | None = None,
+) -> bool:
+    """Launch and supervise a durable native execution that is already admitted."""
+    if execution.work_item.source != "native_api":
+        raise ValueError("Admitted execution must belong to a native task")
+    if runner.runtime_backend != "docker":
+        raise ValueError("Native task execution currently requires the Docker runtime")
+
+    row = store.get_task_execution(execution.execution_id)
+    if row is None:
+        raise ValueError("Cannot launch an unknown admitted execution")
+    identity = RunIdentity(
+        execution.work_item.source,
+        execution.work_item.connection_id,
+        execution.work_item.external_id,
+    )
+    if (
+        row["source"] != identity.source
+        or row["connection_id"] != identity.connection_id
+        or row["work_item_id"] != identity.external_id
+        or row["attempt"] != execution.attempt
+        or row["status"] != "QUEUED"
+        or row["runtime_backend"] not in {None, "docker"}
+        or AgentExecutionSpec.model_validate_json(json.dumps(row["spec"])) != execution
+    ):
+        raise ValueError("Admitted execution does not match its durable queued record")
+
+    validate = getattr(runner, "validate", None)
+    if callable(validate):
+        validate(execution, context)
+    store.update_task_execution_runtime(execution.execution_id, runner.runtime_backend)
+    queued = store.get_task_execution(execution.execution_id)
+    if queued is None or queued["status"] != "QUEUED" or queued["runtime_backend"] != "docker":
+        raise ValueError("Native execution is no longer queued for the Docker runtime")
+    session_id = store.ensure_agent_conversation(execution.execution_id)
+    LOGGER.info(
+        "Task conversation session_id=%s execution_id=%s runtime_backend=%s",
+        session_id,
+        execution.execution_id,
+        runner.runtime_backend,
+    )
+    return _supervise_execution(
+        runner,
+        execution,
+        context,
+        store,
+        registry=registry,
+        pull_request_publisher=pull_request_publisher,
+    )
+
+
 def resume_persisted_execution(runner: TaskRuntimeBackend, execution: AgentExecutionSpec,
                                store: RunStore, *, registry=None,
                                reporter=None, pull_request_publisher=None) -> bool:
@@ -1108,6 +1169,11 @@ def _supervise_execution(runner, execution, local, store, *, registry=None, repo
             sequence = value["sequence"]
             if execution.continuation is not None:
                 store.mark_runner_report_published(execution.execution_id, sequence)
+                return None
+            if execution.work_item.source == "native_api":
+                store.mark_runner_report_published(execution.execution_id, sequence)
+                if value["payload"].get("operation") == "failed":
+                    failure_reported = True
                 return None
             if reporter is None:
                 raise ValueError("Runner reporting requires a control-plane TaskReporter")
