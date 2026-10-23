@@ -115,6 +115,9 @@ class RemoteTaskInput:
         linear = self._configuration.get("linear")
         if isinstance(linear, Mapping) and isinstance(linear.get("token_env"), str):
             protected.add(linear["token_env"])
+        native_api = self._configuration.get("native_api")
+        if isinstance(native_api, Mapping) and isinstance(native_api.get("token_env"), str):
+            protected.add(native_api["token_env"])
         database_env = self._configuration.get("database_url_env")
         if isinstance(database_env, str):
             protected.add(database_env)

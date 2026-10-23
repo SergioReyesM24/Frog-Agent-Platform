@@ -320,7 +320,8 @@ class DockerAgentRunnerTest(unittest.TestCase):
         self.assertEqual(runner.validate(self.execution, self.local), [])
 
     def test_explicit_environment_cannot_bypass_control_plane_boundary(self):
-        for name in ("LINEAR_TEST_TOKEN", "JIRA_TOKEN", "DATABASE_URL"):
+        self.configuration["native_api"] = {"token_env": "NATIVE_CLIENT_TOKEN"}
+        for name in ("LINEAR_TEST_TOKEN", "JIRA_TOKEN", "DATABASE_URL", "NATIVE_CLIENT_TOKEN"):
             for option in ("environment", "ticket_environment"):
                 with self.subTest(name=name, option=option):
                     runner = DockerAgentRunner(
