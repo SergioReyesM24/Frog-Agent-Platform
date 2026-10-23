@@ -6,6 +6,7 @@
 
 - [Estructura del proyecto y ubicación de nuevas capacidades](architecture/estructura-proyecto.md).
 - [Runtimes local, Docker y Kubernetes](architecture/agent-runner.md).
+- [Contrato y diseño de tareas nativas por API](architecture/native-tasks-api.md).
 - [Estado del desacoplamiento y criterios de aceptación](architecture/estado-desacoplamiento.md).
 - [Auditoría original](architecture/auditoria-arquitectura-2026-10-09.md).
 
