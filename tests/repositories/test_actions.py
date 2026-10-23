@@ -1,3 +1,4 @@
+import asyncio
 import json
 import subprocess
 from types import SimpleNamespace
@@ -10,9 +11,9 @@ from fastapi.testclient import TestClient
 from app.agents.policy import AgentAccess
 from app.domain import AgentResult
 from app.repositories.action_runtime import RepositoryActionWorkerResult
-from app.repositories.actions import RepositoryActions
+from app.repositories.actions import RepositoryActions, _PublicationBackend
 from app.run_registry import RunRegistry
-from app.runtime.process_runner import ProcessResult
+from app.runtime.process_runner import ProcessCancelled, ProcessResult
 from app.runtime.task_runtime import ObservationPaused
 from app.storage.persistence import RunStore
 from app.web.repository_actions import repository_actions_router
@@ -250,6 +251,30 @@ def test_publication_retry_reuses_pushed_branch_without_rerunning_agent(actions)
     assert completed["commit_sha"] == failed["commit_sha"]
     assert service.store.get_run(failed["workflow_run_id"])["status"] == "FAILED"
     assert service.store.get_run(completed["workflow_run_id"])["status"] == "SUCCESS"
+
+
+def test_publication_backend_redacts_failures_and_propagates_cancellation(monkeypatch):
+    from app.runtime.redaction import RedactionRegistry
+
+    secret = "publication-backend-test-secret"
+    registry = RedactionRegistry()
+    registry.register_secret(secret, purpose="publication backend test")
+    monkeypatch.setattr("app.runtime.redaction.redactions", registry)
+
+    def fail_publication():
+        raise RuntimeError(f"forge response included {secret}")
+
+    result = asyncio.run(_PublicationBackend(fail_publication).execute(None))
+    assert not result.success
+    assert result.exit_code == 1
+    assert "[redacted]" in result.error
+    assert secret not in result.error
+
+    def cancel_publication():
+        raise ProcessCancelled()
+
+    with pytest.raises(ProcessCancelled):
+        asyncio.run(_PublicationBackend(cancel_publication).execute(None))
 
 
 def test_action_api_validation_and_reports(actions):

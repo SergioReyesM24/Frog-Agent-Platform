@@ -111,6 +111,21 @@ def test_checkpoint_upload_rejects_invalid_or_cross_execution_capability(checkpo
         ).status_code == 422
 
 
+@pytest.mark.parametrize("revision", [True, "1", None])
+def test_checkpoint_upload_rejects_non_integer_revision_without_mutation(
+    checkpoint_upload, revision
+):
+    store, _, _, execution_id, token, checkpoint = checkpoint_upload
+    with TestClient(create_app(store=store)) as client:
+        assert _put(client, execution_id, token, checkpoint).status_code == 204
+        saved_before = store.get_session_checkpoint(execution_id)
+
+        response = _put(client, execution_id, token, checkpoint, revision=revision)
+
+    assert response.status_code == 422
+    assert store.get_session_checkpoint(execution_id) == saved_before
+
+
 def test_checkpoint_upload_rejects_session_version_checksum_and_oversize(checkpoint_upload):
     store, _, _, execution_id, token, checkpoint = checkpoint_upload
     other_session = str(uuid4())

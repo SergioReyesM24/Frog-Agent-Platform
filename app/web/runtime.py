@@ -67,7 +67,7 @@ def runtime_router(store: RunStore) -> APIRouter:
                 raise ValueError
             revision = payload["revision"]
             if isinstance(revision, bool) or not isinstance(revision, int):
-                raise ValueError
+                raise TypeError
             checkpoint = ProviderCheckpoint.model_validate(payload["checkpoint"])
         except (ValueError, TypeError, ValidationError):
             raise HTTPException(422, "Invalid checkpoint upload") from None
