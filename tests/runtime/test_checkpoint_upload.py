@@ -4,7 +4,7 @@ import logging
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from threading import Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -23,9 +23,11 @@ from app.runtime.events import RunnerEventEmitter
 from app.runtime.input import token_digest, upload_runtime_checkpoint
 from app.web.server import create_app
 
-from .test_conversation_hardening import hardened_session as hardened_session
-from .test_conversations import ready_session as ready_session
-from .test_runner_protocol import execution_context as execution_context
+from . import test_conversation_hardening, test_conversations, test_runner_protocol
+
+hardened_session = test_conversation_hardening.hardened_session
+ready_session = test_conversations.ready_session
+execution_context = test_runner_protocol.execution_context
 
 
 @pytest.fixture
@@ -38,10 +40,10 @@ def checkpoint_upload(hardened_session):
         return turn["execution_id"]
 
     execution_id = asyncio.run(reserve())
-    execution = store.get_task_execution(execution_id)
+    store.get_task_execution(execution_id)
     bootstrap_token = secrets.token_urlsafe(32)
     checkpoint_token = secrets.token_urlsafe(32)
-    expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+    expires = (datetime.now(UTC) + timedelta(minutes=15)).isoformat()
     store.stage_runtime_input(
         execution_id,
         {"docker": {}, "checkpoint": original_checkpoint.model_dump(mode="json")},

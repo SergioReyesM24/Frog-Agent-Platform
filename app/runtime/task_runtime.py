@@ -8,7 +8,11 @@ from threading import Event
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from app.runtime.agent_runner import AgentExecutionSpec, DockerRunnerContext, LocalRunnerContext
+    from app.runtime.agent_runner import (
+        AgentExecutionSpec,
+        DockerRunnerContext,
+        LocalRunnerContext,
+    )
 
 
 class ObservationPaused(Exception):

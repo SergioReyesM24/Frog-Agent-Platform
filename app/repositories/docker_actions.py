@@ -12,13 +12,13 @@ from threading import Event
 
 from app.repositories.action_runtime import DockerRepositoryActionSettings
 from app.runtime.async_bridge import run_coroutine_sync
+from app.runtime.environment import repository_command_environment
 from app.runtime.process_runner import (
     ProcessCancelled,
     ProcessRequest,
     ProcessRunner,
     RunCancelled,
 )
-from app.runtime.environment import repository_command_environment
 from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeStatus
 
 
@@ -170,7 +170,7 @@ class DockerRepositoryActionRuntime:
                 raise ObservationPaused("Docker repository action start failed")
         timeout = handle.metadata.get("timeout_seconds", self._settings.timeout_seconds)
         if timeout is not None:
-            created = datetime.fromisoformat(handle.metadata["created_at"].replace("Z", "+00:00"))
+            created = datetime.fromisoformat(handle.metadata["created_at"])
             timeout = max(0.01, timeout - (datetime.now(UTC) - created).total_seconds())
         try:
             result = self._command(["logs", "--follow", handle.runtime_id],
@@ -209,7 +209,7 @@ class DockerRepositoryActionRuntime:
 
 
 def _container_name(execution_id: str, attempt: int) -> str:
-    identity = hashlib.sha256(f"{execution_id}:{attempt}".encode("utf-8")).hexdigest()[:24]
+    identity = hashlib.sha256(f"{execution_id}:{attempt}".encode()).hexdigest()[:24]
     return "frog-repository-action-" + identity
 
 

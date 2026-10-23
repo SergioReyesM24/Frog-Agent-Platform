@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
@@ -376,7 +376,7 @@ class FrontendTest(unittest.TestCase):
                 )
             ) as client:
                 run = client.get("/api/runs").json()["recent"][0]
-                page = client.get("/").text
+                _page = client.get("/").text
             self.assertEqual(run["workflow_status"], "SUCCESS")
             self.assertEqual(run["status"], "HISTORIAL")
             self.assertEqual(run["phase"], "HISTORIAL")
@@ -419,7 +419,7 @@ class FrontendTest(unittest.TestCase):
                 create_app(self.poller, RunRegistry(), RunStore(db_path))
             ) as client:
                 run = client.get("/api/runs").json()["recent"][0]
-                page = client.get("/").text
+                _page = client.get("/").text
             self.assertEqual(run["workflow_status"], "SUCCESS")
             self.assertEqual(run["gate_status"], "FIX_VERIFIED")
             self.assertEqual(run["status"], "HISTORIAL")
@@ -621,7 +621,7 @@ class FrontendTest(unittest.TestCase):
                 )
                 for step_name, step_type, step_status, exit_code, backend in step_specs:
                     step_run_id = store.start_step(run_id, step_name, step_type)
-                    step_started_at = datetime.now(timezone.utc).isoformat()
+                    step_started_at = datetime.now(UTC).isoformat()
                     if step_type == "agent":
                         store.record_agent_run(
                             step_run_id,
@@ -632,7 +632,7 @@ class FrontendTest(unittest.TestCase):
                             None,
                             exit_code,
                             step_started_at,
-                            datetime.now(timezone.utc).isoformat(),
+                            datetime.now(UTC).isoformat(),
                         )
                     store.finish_step(step_run_id, step_status, exit_code)
                 store.finish_workflow(run_id, status)

@@ -206,7 +206,13 @@ class OrchestratorTest(unittest.TestCase):
             execute_task(item, plan, git_workspace, context)
 
         git_workspace.prepare.assert_called_once_with(
-            "opaque-task", None, branch_name=None
+            "opaque-task",
+            None,
+            branch_name=None,
+            start_commit_sha=None,
+            expected_remote_head_sha=None,
+            remote_head_observed=False,
+            publish_branch_before_work=True,
         )
         retention.register.assert_called_once_with(
             git_workspace, "opaque-task", "agent/opaque-task"
@@ -264,7 +270,13 @@ class OrchestratorTest(unittest.TestCase):
             identity, [call.args[0] for call in registry.update.call_args_list]
         )
         git_workspace.prepare.assert_called_once_with(
-            "opaque-task", ANY, branch_name=None
+            "opaque-task",
+            ANY,
+            branch_name=None,
+            start_commit_sha=None,
+            expected_remote_head_sha=None,
+            remote_head_observed=False,
+            publish_branch_before_work=True,
         )
 
     async def execute(self, runner, request):

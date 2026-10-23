@@ -1,6 +1,7 @@
 fastapi
 uvicorn
 httpx
+httpx2>=2.13,<3
 pytest
 mypy
 pydantic>=2

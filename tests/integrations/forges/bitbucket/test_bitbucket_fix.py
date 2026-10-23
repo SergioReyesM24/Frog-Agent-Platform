@@ -6,6 +6,11 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
+from testing.helpers import (
+    create_fake_worktree_python,
+    temporary_workspace_directory,
+)
+
 from app.agents.backend import FakeAgentBackend
 from app.agents.mcp.session import submission_session_for
 from app.agents.policy import AgentPolicy, SubmissionContract, SubmissionMode
@@ -22,10 +27,6 @@ from app.integrations.forges.bitbucket.poller import BitbucketPoller
 from app.integrations.forges.bitbucket.workspace import BitbucketWorkspace
 from app.run_registry import RunRegistry
 from app.storage.persistence import RunStore
-from testing.helpers import (
-    create_fake_worktree_python,
-    temporary_workspace_directory,
-)
 from tests.integrations.forges.bitbucket.test_bitbucket_workspace import git
 
 

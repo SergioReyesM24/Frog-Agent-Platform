@@ -175,8 +175,9 @@ class GitHubReviewProvider:
 
     def ensure_pull_request(self, repository: str, base_branch: str, head_branch: str,
                             title: str, body: str, draft: bool):
-        from app.reviews.publication import PublishedPullRequest
         from urllib.parse import urlencode
+
+        from app.reviews.publication import PublishedPullRequest
 
         if repository != f"{self.owner}/{self.repository}":
             raise ValueError("Pull request target does not match the configured GitHub repository")

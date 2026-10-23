@@ -31,7 +31,10 @@ def recovered_tracker_services(configuration, execution, store):
     identity = RunIdentity(item.source, item.connection_id, item.external_id)
     if item.source == "linear":
         from app.integrations.trackers.linear.client import LinearClient
-        from app.integrations.trackers.linear.lifecycle import LinearIssueLabels, LinearTrackerLifecycle
+        from app.integrations.trackers.linear.lifecycle import (
+            LinearIssueLabels,
+            LinearTrackerLifecycle,
+        )
         from app.integrations.trackers.linear.task_reporting import LinearTaskReporter
 
         settings = configuration["linear"]

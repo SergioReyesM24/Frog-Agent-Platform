@@ -16,7 +16,10 @@ from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeSt
 from app.storage.persistence import RunStore, _runner_events
 from app.storage.recovery import detect_interrupted_runs
 
-from .test_runner_protocol import execution_context, prepare_store  # noqa: F401
+from . import test_runner_protocol
+
+execution_context = test_runner_protocol.execution_context
+prepare_store = test_runner_protocol.prepare_store
 
 
 class Runtime:

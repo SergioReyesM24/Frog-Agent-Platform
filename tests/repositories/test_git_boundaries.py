@@ -62,20 +62,22 @@ class GitBoundaryTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "requires a POSIX shell")
     def test_posix_credential_helper_returns_metacharacters_as_data(self):
         credentials = GitCredentials("git-user", "dummy& echo PWNED > marker |<>$()")
-        with git_auth_environment(credentials) as environment:
-            with tempfile.TemporaryDirectory() as directory:
-                result = subprocess.run(
-                    ["git", "credential", "fill"],
-                    cwd=directory,
-                    env=environment,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                    input="protocol=https\nhost=example.test\n\n",
-                )
-                self.assertIn("username=git-user\n", result.stdout)
-                self.assertIn(f"password={credentials.password}\n", result.stdout)
-                self.assertFalse(Path(directory, "marker").exists())
+        with (
+            git_auth_environment(credentials) as environment,
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            result = subprocess.run(
+                ["git", "credential", "fill"],
+                cwd=directory,
+                env=environment,
+                check=True,
+                capture_output=True,
+                text=True,
+                input="protocol=https\nhost=example.test\n\n",
+            )
+            self.assertIn("username=git-user\n", result.stdout)
+            self.assertIn(f"password={credentials.password}\n", result.stdout)
+            self.assertFalse(Path(directory, "marker").exists())
 
     @unittest.skipUnless(os.name == "nt", "requires Windows Git and cscript.exe")
     def test_windows_credential_helper_treats_url_and_secrets_as_data(self):

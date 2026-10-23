@@ -4,23 +4,27 @@ import gzip
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
+import app.agents.conversations as conversations_module
 from app.agents.checkpoints import ProviderCheckpoint
 from app.agents.codex_sessions import capture_codex_session, restore_codex_session
-from app.agents.conversations import AgentConversations
+from app.agents.conversations import AgentConversations, ConversationUnavailable
 from app.runtime.agent_runner import ConversationContinuation
 from app.runtime.events import RunnerEvent
 from app.runtime.task_input import RemoteTaskInput, RemoteTaskSettings
 from app.storage.persistence import RunStore, TaskExecutionAttemptConflict
 from app.web.server import create_app
 
-from .test_runner_protocol import execution_context as execution_context
-from .test_runner_protocol import prepare_store
+from . import test_runner_protocol
+
+execution_context = test_runner_protocol.execution_context
+prepare_store = test_runner_protocol.prepare_store
 
 
 @pytest.fixture
@@ -126,7 +130,7 @@ def test_session_history_checkpoint_and_messages_survive_reopen(ready_session):
 
 
 def test_new_turn_same_session_atomic_claim_and_portable_spec(ready_session):
-    store, service, sid, original, checkpoint = ready_session
+    store, service, sid, original, _ = ready_session
 
     async def submit():
         result = await service.submit(sid, "Handle NaN")
@@ -149,8 +153,121 @@ def test_new_turn_same_session_atomic_claim_and_portable_spec(ready_session):
         asyncio.run(service.submit(sid, "Second concurrent message"))
 
 
+@pytest.mark.parametrize(
+    "runner",
+    [object(), SimpleNamespace(validate=None)],
+    ids=["missing", "non_callable"],
+)
+def test_submit_rejects_runner_without_callable_validation(
+    ready_session, monkeypatch, runner
+):
+    store, service, sid, original, _ = ready_session
+    monkeypatch.setattr(
+        conversations_module, "create_agent_runner", lambda *args, **kwargs: runner
+    )
+
+    with pytest.raises(ConversationUnavailable) as error:
+        asyncio.run(service.submit(sid, "Continue"))
+
+    assert str(error.value) == "runtime_validation_unavailable"
+    assert error.value.status_code == 409
+    assert error.value.__cause__ is None
+    session = store.get_agent_conversation(sid)
+    assert session["active_execution_id"] is None
+    assert [execution["execution_id"] for execution in session["executions"]] == [
+        original.execution_id
+    ]
+    assert len(session["messages"]) == 2
+    assert service._tasks == set()
+    service._execute.assert_not_called()
+
+
+def test_submit_validates_runner_before_persisting_turn(ready_session, monkeypatch):
+    store, service, sid, original, _ = ready_session
+    sequence = []
+    runner = SimpleNamespace(validate=lambda spec, context: sequence.append("validate"))
+    monkeypatch.setattr(
+        conversations_module, "create_agent_runner", lambda *args, **kwargs: runner
+    )
+    create_turn = store.create_conversation_turn
+
+    def record_create_turn(*args, **kwargs):
+        sequence.append("persist")
+        return create_turn(*args, **kwargs)
+
+    monkeypatch.setattr(store, "create_conversation_turn", record_create_turn)
+
+    async def submit_and_wait():
+        result = await service.submit(sid, "Continue")
+        await asyncio.gather(*service._tasks)
+        return result
+
+    result = asyncio.run(submit_and_wait())
+
+    assert sequence == ["validate", "persist"]
+    assert result["execution_id"] != original.execution_id
+    service._execute.assert_called_once()
+
+
+def test_submit_preserves_runner_validation_value_error(ready_session, monkeypatch):
+    store, service, sid, original, _ = ready_session
+    validation_error = ValueError("runner rejected the execution")
+
+    def reject(spec, context):
+        raise validation_error
+
+    runner = SimpleNamespace(validate=reject)
+    monkeypatch.setattr(
+        conversations_module, "create_agent_runner", lambda *args, **kwargs: runner
+    )
+
+    with pytest.raises(ConversationUnavailable) as error:
+        asyncio.run(service.submit(sid, "Continue"))
+
+    assert str(error.value) == str(validation_error)
+    assert error.value.__cause__ is validation_error
+    assert error.value.status_code == 409
+    session = store.get_agent_conversation(sid)
+    assert session["active_execution_id"] is None
+    assert [execution["execution_id"] for execution in session["executions"]] == [
+        original.execution_id
+    ]
+    assert len(session["messages"]) == 2
+    assert service._tasks == set()
+    service._execute.assert_not_called()
+
+
+def test_api_rejects_runner_without_validation_before_creating_turn(
+    ready_session, monkeypatch
+):
+    store, service, sid, original, _ = ready_session
+    monkeypatch.setattr(
+        conversations_module,
+        "create_agent_runner",
+        lambda *args, **kwargs: object(),
+    )
+
+    with TestClient(create_app(store=store, conversations=service)) as client:
+        response = client.post(
+            f"/api/agent-sessions/{sid}/messages",
+            headers={"X-Requested-With": "XMLHttpRequest"},
+            json={"message": "Continue"},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "runtime_validation_unavailable"
+    session = store.get_agent_conversation(sid)
+    assert session["active_execution_id"] is None
+    assert [execution["execution_id"] for execution in session["executions"]] == [
+        original.execution_id
+    ]
+    assert len(session["messages"]) == 2
+    assert service._tasks == set()
+    service._execute.assert_not_called()
+
+
 def test_two_database_claimants_cannot_start_two_turns(ready_session):
-    store, service, sid, spec, checkpoint = ready_session
+    store, _, sid, spec, checkpoint = ready_session
 
     def claim(_):
         candidate = spec.model_copy(

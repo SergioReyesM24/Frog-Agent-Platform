@@ -1,9 +1,11 @@
 import asyncio
+import contextlib
 import json
 import os
 import tempfile
 import threading
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +14,12 @@ from app.evidence.models import EvidenceBundle, EvidenceStatus, LogRecord
 from app.repositories.git.auth import GitCredentials
 from app.repositories.git.workspace import GitWorkspace
 from app.run_registry import RunRegistry
-from app.runner import _prepare_cli_home_directories, _structured_error, execute_input
+from app.runner import (
+    _prepare_cli_home_directories,
+    _structured_error,
+    execute_input,
+    main,
+)
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
     FollowupWorkspaceIdentity,
@@ -24,8 +31,9 @@ from app.runtime.agent_runner import (
     require_shared_database,
     run_persisted_execution,
 )
-from app.runtime.events import RunnerEvent
-from app.runtime.process_runner import ProcessResult
+from app.runtime.events import EVENT_MARKER, RunnerEvent
+from app.runtime.process_runner import ProcessResult, RunCancelled
+from app.runtime.redaction import RedactionRegistry
 from app.storage.persistence import RunStore
 from app.workflows.models import AgentStep, Workflow
 from app.workflows.router import WorkflowRoute
@@ -595,6 +603,140 @@ class AgentExecutionSpecTest(unittest.TestCase):
         history = next(event for event in emitter.events if event.type == "execution_history")
         self.assertTrue(control.apply_runner_event(history.model_dump(mode="json")))
         self.assertEqual(control.list_runs()[0]["status"], "SUCCESS")
+
+    def test_retention_failure_preserves_cancelled_or_timed_out_outcome(self):
+        execution, local = self.input()
+        config_path = self.root / "config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "database_path": str(self.root / "control.db"),
+                    "repositories": {"backend": {"url": self.git.url}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        local = local.model_copy(
+            update={"config_path": config_path, "credential_source": "none"}
+        )
+        retention_secret = "q10-retention-secret"
+
+        class Timer:
+            def __init__(self, callback):
+                self.callback = callback
+
+            def start(self):
+                return None
+
+            def cancel(self):
+                return None
+
+        def run_case(timed_out, expected_status):
+            timers = []
+            emitter = _CapturingRunnerEvents(execution.execution_id)
+            retention = unittest.mock.Mock()
+            retention.retain.side_effect = RuntimeError(
+                f"retention backend exposed {retention_secret}"
+            )
+
+            def make_timer(_seconds, callback):
+                timer = Timer(callback)
+                timers.append(timer)
+                return timer
+
+            def cancel_workflow(*_args):
+                if timed_out:
+                    timers[-1].callback()
+                raise RunCancelled()
+
+            with (
+                patch.dict(os.environ, {"Q10_TEST_TOKEN": retention_secret}),
+                patch("app.runtime.redaction.redactions", RedactionRegistry()),
+                patch("app.runner.threading.Timer", side_effect=make_timer),
+                patch("app.runner._run_jira", side_effect=cancel_workflow),
+                patch(
+                    "app.integrations.trackers.jira.orchestrator._jira_workspace_retention",
+                    return_value=retention,
+                ),
+                patch("app.runner.JiraClient.from_environment", return_value=object()),
+                self.assertLogs("app.runner", level="WARNING") as captured,
+            ):
+                succeeded = execute_input(
+                    execution,
+                    local,
+                    emitter,
+                    self.root / "cancel",
+                    execution_timeout_seconds=30,
+                )
+
+            self.assertFalse(succeeded)
+            self.assertEqual(retention.retain.call_args.args, ("ABC-1", "failed"))
+            self.assertTrue(captured.records)
+            warning = "\n".join(record.getMessage() for record in captured.records)
+            self.assertIn("[redacted]", warning)
+            self.assertNotIn(retention_secret, warning)
+            finished = [
+                event.payload
+                for event in emitter.events
+                if event.type == "registry" and event.payload.get("operation") == "finish"
+            ]
+            self.assertEqual(finished[-1]["status"], expected_status)
+            errors = [event for event in emitter.events if event.type == "runner_error"]
+            self.assertEqual(len(errors), int(timed_out))
+            if timed_out:
+                self.assertEqual(errors[0].payload["phase"], "execution_timeout")
+
+        run_case(False, "CANCELLED")
+        run_case(True, "FAILED")
+
+    def test_main_emits_redacted_structured_runner_error_and_exit_two(self):
+        execution, local = self.input()
+        request = LocalAgentRunnerRequest(execution=execution, local=local)
+        secret = "q10-main-error-secret"
+        stdout = StringIO()
+        stderr = StringIO()
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "Q10_RUNNER_INPUT": request.model_dump_json(),
+                    "Q10_TEST_TOKEN": secret,
+                },
+            ),
+            patch("app.runtime.redaction.redactions", RedactionRegistry()),
+            patch("app.runner.execute_input", side_effect=RuntimeError(f"failed with {secret}")),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = main(
+                [
+                    "--event-token",
+                    "q10-token",
+                    "--cancel-file",
+                    str(self.root / "cancel"),
+                    "--input-environment",
+                    "Q10_RUNNER_INPUT",
+                ]
+            )
+
+        self.assertEqual(result, 2)
+        self.assertNotIn(secret, stdout.getvalue())
+        self.assertNotIn(secret, stderr.getvalue())
+        self.assertIn("[redacted]", stdout.getvalue())
+        self.assertIn("[redacted]", stderr.getvalue())
+        framed = [
+            line.split(EVENT_MARKER + "q10-token:", 1)[1]
+            for line in stdout.getvalue().split("\n")
+            if EVENT_MARKER + "q10-token:" in line
+        ]
+        events = [RunnerEvent.model_validate_json(line) for line in framed]
+        errors = [event for event in events if event.type == "runner_error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].payload["phase"], "workflow")
+        self.assertEqual(errors[0].payload["error_type"], "RuntimeError")
+        self.assertIn("[redacted]", errors[0].payload["message"])
+        self.assertFalse(any("checkpoint" in event.type for event in events))
 
     def test_local_runner_relays_child_status_to_server_registry(self):
         execution, local = self.input()

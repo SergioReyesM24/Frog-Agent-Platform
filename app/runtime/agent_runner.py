@@ -13,7 +13,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -114,8 +114,11 @@ class WorkItemInput(BaseModel):
     def from_work_item(cls, item: WorkItem) -> WorkItemInput:
         if item.source not in {"jira", "linear"}:
             raise ValueError(f"AgentRunner does not support source {item.source!r}")
+        source_literal: Literal["jira", "linear"] = (
+            "jira" if item.source == "jira" else "linear"
+        )
         return cls(
-            source=item.source,
+            source=source_literal,
             external_id=item.external_id,
             type=item.type,
             state=item.state,
@@ -214,6 +217,9 @@ class LocalRunnerContext(BaseModel):
             isinstance(repository_settings, Mapping)
             and repository_settings.get("credentials") is not None
         )
+        credential_source: Literal[
+            "none", "repository_config", "bitbucket_environment"
+        ]
         if git.git_credentials is None:
             credential_source = "none"
         elif configured_credentials:
@@ -249,7 +255,7 @@ class ConversationContinuation(BaseModel):
     message: str = Field(min_length=1, max_length=100_000)
 
 
-AGENT_EXECUTION_SPEC_SCHEMA_VERSION = 2
+AGENT_EXECUTION_SPEC_SCHEMA_VERSION: Final = 2
 
 
 class UnsupportedAgentExecutionSpecVersion(ValueError):

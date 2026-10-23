@@ -380,8 +380,17 @@ class _CodexStreamOutput:
             return
         item = event.get("item")
         if self._on_activity is not None and event.get("type") in {"item.started", "item.completed"} and isinstance(item, dict):
-            activity_type = {"command_execution": "command", "mcp_tool_call": "tool",
-                             "file_change": "changes", "web_search": "search"}.get(item.get("type"))
+            item_type = item.get("type")
+            activity_type = (
+                {
+                    "command_execution": "command",
+                    "mcp_tool_call": "tool",
+                    "file_change": "changes",
+                    "web_search": "search",
+                }.get(item_type)
+                if isinstance(item_type, str)
+                else None
+            )
             if activity_type:
                 summary = item.get("command") or item.get("tool") or item.get("query") or item.get("changes") or item.get("type")
                 self._on_activity(AgentActivity.model_validate({"type": activity_type, "summary": redact_output(str(summary))[:4000],

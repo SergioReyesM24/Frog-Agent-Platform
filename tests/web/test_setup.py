@@ -10,6 +10,7 @@ from app.integrations.trackers.jira.repository_routing import (
     JiraRepositoryResolver,
 )
 from app.web.server import create_app
+from app.web.setup import _remote_repository_from_setup
 
 
 class SetupApiTest(unittest.TestCase):
@@ -582,6 +583,21 @@ class SetupApiTest(unittest.TestCase):
         self.assertEqual(len(options["github"]["repositories"]), 1)
         self.assertEqual(len(options["github"]["available_repositories"]), 2)
         self.assertNotIn("github-secret", self.config_path.read_text(encoding="utf-8"))
+
+
+def test_setup_repository_invalid_display_name_is_optional():
+    repository = _remote_repository_from_setup(
+        {
+            "owner": "acme",
+            "name": "api",
+            "id": "acme/api",
+            "clone_url": "https://github.com/acme/api.git",
+            "default_branch": "main",
+            "display_name": 42,
+        },
+        "github",
+    )
+    assert repository.display_name is None
 
 
 if __name__ == "__main__":

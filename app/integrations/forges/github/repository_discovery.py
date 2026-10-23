@@ -39,9 +39,16 @@ class GitHubRepositoryDiscovery:
                     owner = item.get("owner")
                     owner_name = owner.get("login") if isinstance(owner, dict) else None
                     name, clone_url = item.get("name"), item.get("clone_url")
-                    if not all(isinstance(value, str) and value for value in (owner_name, name, clone_url)):
+                    if not isinstance(owner_name, str) or not owner_name:
+                        continue
+                    if not isinstance(name, str) or not name:
+                        continue
+                    if not isinstance(clone_url, str) or not clone_url:
                         continue
                     full_name = f"{owner_name}/{name}"
+                    default_branch = item.get("default_branch")
+                    if not isinstance(default_branch, str) or not default_branch:
+                        default_branch = "main"
                     repositories.append(
                         RemoteRepository(
                             provider="github",
@@ -50,7 +57,7 @@ class GitHubRepositoryDiscovery:
                             name=name,
                             display_name=full_name,
                             clone_url=clone_url,
-                            default_branch=item.get("default_branch") or "main",
+                            default_branch=default_branch,
                             visibility="private" if item.get("private") else "public",
                         )
                     )

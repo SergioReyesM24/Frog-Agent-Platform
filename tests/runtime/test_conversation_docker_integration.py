@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 from http.server import ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
@@ -242,7 +243,9 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
         assert first["runtime_cleaned_at"]
         assert (
             subprocess.run(
-                ["docker", "inspect", first["runtime_id"]], capture_output=True
+                ["docker", "inspect", first["runtime_id"]],
+                capture_output=True,
+                check=False,
             ).returncode
             != 0
         )
@@ -293,7 +296,9 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
             assert store.get_session_checkpoint(eid)
             assert (
                 subprocess.run(
-                    ["docker", "inspect", current["runtime_id"]], capture_output=True
+                    ["docker", "inspect", current["runtime_id"]],
+                    capture_output=True,
+                    check=False,
                 ).returncode
                 != 0
             )
@@ -310,7 +315,7 @@ def test_real_codex_three_turns_without_retained_runtime_or_workspace(
             for execution_id, capabilities in runtime_capabilities.items()
             for capability in capabilities
         ), "Runtime capability leaked into Docker logs"
-        for parent, child in zip(commits, commits[1:]):
+        for parent, child in pairwise(commits):
             _git(["merge-base", "--is-ancestor", parent, child], cwd=remote)
         assert len(GitHubHandler.pulls) == 1
         assert _git(["show", "agent/CONV-1:resumed.txt"], cwd=remote).strip() == nonce

@@ -807,6 +807,8 @@ def _resolve_python_interpreter(workspace: Path, executable: str) -> str:
     expected_lexical = Path(os.path.abspath(expected))
     if candidate != expected_lexical and normalized not in worktree_python_paths:
         raise ValueError("Python tests must use the worktree's .venv interpreter")
+    parent: Path | None
+    target: Path | None
     try:
         parent = expected.parent.resolve(strict=True)
         target = expected.resolve(strict=True)

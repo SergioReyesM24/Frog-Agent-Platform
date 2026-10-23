@@ -722,7 +722,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 )
         repository_name = None
         managed_repositories = bool(body.get("repositories_managed"))
-        forge_repository_names = set()
+        forge_repository_names: set[str] = set()
         for provider, available_key, selected_key in (
             ("github", "github_available_repositories", "github_repositories"),
             ("bitbucket", "bitbucket_available_repositories", "bitbucket_repositories"),
@@ -1501,7 +1501,7 @@ def _sync_forge_repository_catalog(
         "github": {"username_env": "GITHUB_GIT_USERNAME", "password_env": "GITHUB_TOKEN"},
         "bitbucket": {"username_env": "BITBUCKET_USERNAME", "password_env": "BITBUCKET_API_TOKEN"},
     }
-    for provider in credentials_by_provider:
+    for provider, credentials in credentials_by_provider.items():
         settings = configuration.get(provider)
         available = (
             settings.get("available_repositories", settings.get("repositories"))
@@ -1534,7 +1534,7 @@ def _sync_forge_repository_catalog(
                 "local_path": local_path,
                 "url": repository.clone_url,
                 "base_branch": repository.default_branch,
-                "credentials": credentials_by_provider[provider],
+                "credentials": credentials,
             }
 
 
@@ -1547,15 +1547,26 @@ def _remote_repository_from_setup(
     external_id = value.get("external_id", value.get("id"))
     clone_url = value.get("clone_url")
     default_branch = value.get("default_branch")
-    if not all(isinstance(item, str) and item for item in (owner, name, external_id, clone_url, default_branch)):
+    if not isinstance(owner, str) or not owner:
+        raise ValueError("Configured remote repository is missing required fields")
+    if not isinstance(name, str) or not name:
+        raise ValueError("Configured remote repository is missing required fields")
+    if not isinstance(external_id, str) or not external_id:
+        raise ValueError("Configured remote repository is missing required fields")
+    if not isinstance(clone_url, str) or not clone_url:
+        raise ValueError("Configured remote repository is missing required fields")
+    if not isinstance(default_branch, str) or not default_branch:
         raise ValueError("Configured remote repository is missing required fields")
     private = value.get("private") in (True, "true")
+    display_name = value.get("display_name", value.get("full_name"))
+    if not isinstance(display_name, str):
+        display_name = None
     return RemoteRepository(
         provider=provider,
         external_id=external_id,
         owner=owner,
         name=name,
-        display_name=value.get("display_name", value.get("full_name")),
+        display_name=display_name,
         clone_url=clone_url,
         default_branch=default_branch,
         visibility="private" if private else "public",

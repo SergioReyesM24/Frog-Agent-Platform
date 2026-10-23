@@ -6,7 +6,7 @@ import os
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -407,7 +407,7 @@ Index(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _redact_json(value: Any) -> Any:
@@ -430,6 +430,16 @@ def _require_mapping(value: Any, name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"Runner history {name} must be an object")
     return value
+
+
+def _runner_history_rows(
+    payload: Mapping[str, Any],
+) -> tuple[list[Any], list[Any]]:
+    runs = payload.get("runs")
+    events = payload.get("events")
+    if not isinstance(runs, list) or not isinstance(events, list):
+        raise ValueError("Runner history payload is invalid")
+    return runs, events
 
 
 def _required_string(value: Any, name: str) -> str:
@@ -1766,11 +1776,11 @@ class RunStore:
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         )
         payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        stored_payload = (
-            {"run_count": len(payload.get("runs", [])), "event_count": len(payload.get("events", []))}
-            if event.type == "execution_history"
-            else payload
-        )
+        if event.type == "execution_history":
+            runs, events = _runner_history_rows(payload)
+            stored_payload = {"run_count": len(runs), "event_count": len(events)}
+        else:
+            stored_payload = payload
         with self._sqlite_runner_write_lock, self._engine.begin() as connection:
             execution = connection.execute(
                 select(_task_executions.c.execution_id).where(
@@ -1988,10 +1998,7 @@ class RunStore:
     ) -> None:
         if "session_checkpoint" in payload:
             raise ValueError("Runner history cannot contain provider checkpoints")
-        runs = payload.get("runs")
-        events = payload.get("events")
-        if not isinstance(runs, list) or not isinstance(events, list):
-            raise ValueError("Runner history payload is invalid")
+        runs, events = _runner_history_rows(payload)
         work_item_db_id = connection.execute(
             select(_task_executions.c.work_item_db_id).where(
                 _task_executions.c.execution_id == execution_id

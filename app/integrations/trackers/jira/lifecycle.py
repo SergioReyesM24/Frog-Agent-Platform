@@ -15,7 +15,6 @@ from app.integrations.trackers.lifecycle import (
     TrackerState,
 )
 
-
 _STATE_LABELS = {
     TrackerState.READY: DEFAULT_READY_LABEL,
     TrackerState.PROCESSING: PROCESSING_LABEL,

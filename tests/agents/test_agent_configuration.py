@@ -8,9 +8,9 @@ import pytest
 
 from app.agents.configuration import (
     command_backends,
-    create_configured_agents,
     configured_agent_planner,
     configured_execution_backend,
+    create_configured_agents,
 )
 from app.agents.policy import (
     AgentPolicy,

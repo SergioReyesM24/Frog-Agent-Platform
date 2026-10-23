@@ -4,7 +4,7 @@ import asyncio
 import json
 import queue
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,15 +21,14 @@ from app.repositories.action_publication import (
 from app.repositories.action_storage import RepositoryActionStore
 from app.repositories.catalog import RepositoryCatalog
 from app.repositories.namespace import scope_git_workspace
-from app.runtime.task_runtime import ObservationPaused
-from app.runtime.process_runner import RunCancelled
 from app.repositories.runtime import create_repository_runtime
 from app.runtime.environment import (
     repository_command_environment,
     repository_setup_environment,
 )
-from app.runtime.process_runner import ProcessCancelled, ProcessRunner
+from app.runtime.process_runner import ProcessCancelled, ProcessRunner, RunCancelled
 from app.runtime.redaction import redact_output
+from app.runtime.task_runtime import ObservationPaused
 from app.testing.configuration import create_repository_test_profile
 from app.workflows.engine import (
     AgentExecutionContext,
@@ -88,7 +87,7 @@ ACTIVE_STATUSES = {"QUEUED", "RUNNING"}
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class _PublicationBackend:
@@ -139,7 +138,7 @@ class RepositoryActions:
         self.store, self.registry = store, registry
         self.action_store = action_store or RepositoryActionStore(store.database_url)
         self._lock = threading.RLock()
-        self._queue = queue.Queue()
+        self._queue: queue.Queue[str] = queue.Queue()
         self._stop = threading.Event()
         self._active_cancel = None
         self.running = False

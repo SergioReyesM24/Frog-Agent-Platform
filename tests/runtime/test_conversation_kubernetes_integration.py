@@ -24,10 +24,12 @@ from app.runtime.kubernetes_jobs import LABEL
 from app.runtime.kubernetes_runner import KubernetesAgentRunner
 from app.workflows.models import AgentStep, CommandStep, Workflow
 
+from . import test_kubernetes_integration, test_runner_protocol
 from .test_docker_review_integration import _git
-from .test_kubernetes_integration import cluster as cluster
-from .test_kubernetes_integration import wait_until
-from .test_runner_protocol import execution_context as execution_context
+
+cluster = test_kubernetes_integration.cluster
+wait_until = test_kubernetes_integration.wait_until
+execution_context = test_runner_protocol.execution_context
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("FROG_CODEX_KUBERNETES_E2E"),

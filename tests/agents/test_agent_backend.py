@@ -357,9 +357,11 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(available_backends(MagicMock(), {"local": backend}), {"local": backend})
             with self.assertRaisesRegex(ValueError, "empty"):
                 available_backends(MagicMock(), {" ": backend})
-        with patch("app.agents.backend.shutil.which", side_effect=["codex", "claude"]):
-            with self.assertRaisesRegex(ValueError, "codex_cli"):
-                available_backends(MagicMock(), {"codex_cli": backend})
+        with (
+            patch("app.agents.backend.shutil.which", side_effect=["codex", "claude"]),
+            self.assertRaisesRegex(ValueError, "codex_cli"),
+        ):
+            available_backends(MagicMock(), {"codex_cli": backend})
 
     def test_provider_stream_parsers_extract_session_ids_and_answer(self):
         codex_output = _CodexStreamOutput(None)
@@ -386,6 +388,21 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             claude_output.session_id, "123e4567-e89b-12d3-a456-426614174001"
         )
+
+    def test_codex_activity_parser_skips_unhashable_item_types(self):
+        activities = []
+        output = _CodexStreamOutput(None, activities.append)
+
+        output(
+            "stdout",
+            '{"type":"item.started","item":{"type":[]}}\n'
+            '{"type":"item.started","item":{"type":"command_execution",'
+            '"command":"git status"}}\n',
+        )
+
+        self.assertEqual(len(activities), 1)
+        self.assertEqual(activities[0]["type"], "command")
+        self.assertEqual(activities[0]["summary"], "git status")
 
     async def test_codex_reports_exit_failures_and_timeouts(self):
         runner = SimpleNamespace(run=AsyncMock())

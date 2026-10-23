@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -43,3 +44,15 @@ def test_core_server_composes_arbitrary_sources_without_source_rules():
     assert github["display_url"].endswith("/GH-9")
     assert github["available_actions"] == []
     assert removed_action.status_code == 404
+
+
+def test_repository_catalog_accepts_read_only_mapping_entries():
+    app = create_app(
+        repository_catalog=(MappingProxyType({"name": "service"}),),
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/api/repository-actions")
+
+    assert response.status_code == 200
+    assert response.json()["repositories"] == [{"name": "service"}]

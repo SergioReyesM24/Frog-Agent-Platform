@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from app.runtime.process_runner import ProcessResult
 from app.testing.python_setup import prepare_python_workspace
+
 from .helpers import create_fake_worktree_python
 
 
@@ -172,7 +173,6 @@ class PythonWorkspaceSetupTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             (workspace / "requirements.txt").write_text("pytest\n", encoding="utf-8")
-            virtual_environment = workspace / ".venv"
             create_fake_worktree_python(workspace)
             runner = RecordingRunner()
 

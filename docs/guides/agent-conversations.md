@@ -124,6 +124,8 @@ Solo se admite una réplica del control plane. Antes de admitir varias hacen fal
 
 El POST usa `X-Requested-With: XMLHttpRequest` y rechaza un Origin diferente. Se conserva el modelo de acceso del dashboard/control plane existente; no se añade acceso directo al cluster.
 
+Antes de persistir un turno, el POST exige un preflight callable del runner; si falta, devuelve `409 runtime_validation_unavailable`. La disponibilidad de GET no garantiza detectar esa capacidad.
+
 La vista está integrada en `/runs?session_id=...`. Desde una ejecución remota aparece **Continue conversation**. Distingue mensajes del usuario/agente, herramientas, comandos, cambios, pruebas y estado de ejecución. La consola técnica es de lectura y conserva enlaces al detalle de ejecución.
 
 Se elige SSE porque solo hace falta enviar eventos del servidor al navegador. Los mensajes se envían mediante POST. Cada conexión empieza con un snapshot completo de DB y el cliente también hace GET al refrescar/reconectar. Antes de reconstruir historial, SSE consulta una revisión durable de metadata de conversación, ejecuciones, steps y eventos. Un heartbeat sin cambios no carga transcripts/logs ni reconstruye snapshots. Al cambiar la revisión se sigue enviando un snapshot completo; el coste de enviarlo crece con la conversación. No depende de eventos en memoria ni de un cursor irrecuperable. No hay PTY, stdin web ni WebSocket adicional.

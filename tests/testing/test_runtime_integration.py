@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from app.agents.backend import FakeAgentBackend
 from app.domain import AgentResult, WorkItem, WorkKind
@@ -21,7 +22,7 @@ from app.workflows.models import AgentStep, CommandStep, Workflow
 
 
 class FakeRepositoryRuntime:
-    test_command = ["python", "-m", "pytest"]
+    test_command: ClassVar[list[str]] = ["python", "-m", "pytest"]
 
     def __init__(self):
         self.calls = []

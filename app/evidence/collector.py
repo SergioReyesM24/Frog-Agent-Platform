@@ -1,7 +1,7 @@
 """Prepare provider-neutral evidence lookups from reported work item text."""
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Protocol
 
 from app.evidence.extraction import (
@@ -41,7 +41,7 @@ class EvidenceCollector:
         identifiers = self._extractor.extract(
             title, description, comments
         )
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         if not identifiers:
             return EvidenceBundle(
                 status=EvidenceStatus.NO_IDENTIFIER,

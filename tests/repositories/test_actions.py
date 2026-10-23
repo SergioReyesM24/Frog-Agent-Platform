@@ -1,6 +1,7 @@
 import json
 import subprocess
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from fastapi import FastAPI
@@ -8,8 +9,8 @@ from fastapi.testclient import TestClient
 
 from app.agents.policy import AgentAccess
 from app.domain import AgentResult
-from app.repositories.actions import RepositoryActions
 from app.repositories.action_runtime import RepositoryActionWorkerResult
+from app.repositories.actions import RepositoryActions
 from app.run_registry import RunRegistry
 from app.runtime.process_runner import ProcessResult
 from app.runtime.task_runtime import ObservationPaused
@@ -252,7 +253,7 @@ def test_publication_retry_reuses_pushed_branch_without_rerunning_agent(actions)
 
 
 def test_action_api_validation_and_reports(actions):
-    service, state = actions
+    service, _ = actions
     app = FastAPI()
     app.include_router(repository_actions_router(service))
     with TestClient(app) as client:
@@ -370,7 +371,7 @@ def test_remote_actions_publish_corrections_from_the_control_plane(actions):
 
     class RemoteRunner:
         runtime_backend = "kubernetes"
-        environment = {}
+        environment: ClassVar[dict[str, str]] = {}
 
         @staticmethod
         def execution_id(action_id, attempt):
@@ -425,7 +426,7 @@ def test_remote_report_is_recovered_after_control_plane_restart(actions):
 
     class RemoteRunner:
         runtime_backend = "kubernetes"
-        environment = {}
+        environment: ClassVar[dict[str, str]] = {}
 
         def __init__(self):
             self.results = {}
@@ -481,7 +482,7 @@ def test_remote_pr_publication_is_idempotent_after_control_plane_restart(actions
 
     class RemoteRunner:
         runtime_backend = "kubernetes"
-        environment = {}
+        environment: ClassVar[dict[str, str]] = {}
 
         @staticmethod
         def execution_id(action_id, attempt):

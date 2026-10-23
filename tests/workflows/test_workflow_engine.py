@@ -9,6 +9,11 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+from testing.helpers import (
+    create_fake_worktree_python,
+    temporary_workspace_directory,
+)
+
 from app.agents.backend import FakeAgentBackend
 from app.domain import AgentResult, WorkItem
 from app.repositories.catalog import default_python_test_command
@@ -27,10 +32,6 @@ from app.testing.profiles import (
 )
 from app.workflows.engine import WorkflowEngine
 from app.workflows.models import AgentStep, CommandStep, Workflow
-from testing.helpers import (
-    create_fake_worktree_python,
-    temporary_workspace_directory,
-)
 
 
 class RecordingRunner:
@@ -369,9 +370,8 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
             ["..\\outside\\python.exe", "-m", "pytest"],
             [str(external_python), "-m", "pytest"],
         ):
-            with self.subTest(command=command):
-                with self.assertRaises(ValueError):
-                    profile.resolve_command(self.workspace, command)
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                profile.resolve_command(self.workspace, command)
 
     async def test_repository_tests_fail_clearly_when_worktree_venv_is_missing(self):
         (self.workspace / default_python_test_command()[0]).unlink()

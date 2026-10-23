@@ -1,6 +1,7 @@
 """Durable progress and host-owned reporting across a disposable worker boundary."""
 
 import asyncio
+import copy
 import hashlib
 import json
 import sqlite3
@@ -71,6 +72,127 @@ def prepare_store(path, item, spec, **options):
     )
     store.update_task_execution(spec.execution_id, "RUNNING")
     return store, item_id
+
+
+def _malformed_history(history, case):
+    malformed = copy.deepcopy(history)
+    if case == "runs_not_list":
+        malformed["runs"] = None
+    elif case == "events_not_list":
+        malformed["events"] = None
+    elif case == "run_row_not_mapping":
+        malformed["runs"][0] = None
+    elif case == "event_row_not_mapping":
+        malformed["events"][0] = None
+    elif case == "workflow_id_bool":
+        malformed["runs"][0]["id"] = True
+    elif case == "workflow_id_not_int":
+        malformed["runs"][0]["id"] = "1"
+    elif case == "steps_not_list":
+        malformed["runs"][0]["steps"] = None
+    elif case == "step_row_not_mapping":
+        malformed["runs"][0]["steps"][0] = None
+    elif case == "step_id_bool":
+        malformed["runs"][0]["steps"][0]["id"] = True
+    elif case == "step_id_not_int":
+        malformed["runs"][0]["steps"][0]["id"] = "1"
+    elif case == "agent_runs_not_list":
+        malformed["runs"][0]["agent_runs"] = None
+    elif case == "agent_row_not_mapping":
+        malformed["runs"][0]["agent_runs"].append([])
+    elif case == "agent_step_id_bool":
+        malformed["runs"][0]["agent_runs"][0]["step_run_id"] = True
+    elif case == "agent_step_id_not_int":
+        malformed["runs"][0]["agent_runs"][0]["step_run_id"] = "1"
+    else:
+        raise AssertionError(f"Unknown malformed history case: {case}")
+    return malformed
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "runs_not_list",
+        "events_not_list",
+        "run_row_not_mapping",
+        "event_row_not_mapping",
+        "workflow_id_bool",
+        "workflow_id_not_int",
+        "steps_not_list",
+        "step_row_not_mapping",
+        "step_id_bool",
+        "step_id_not_int",
+        "agent_runs_not_list",
+        "agent_row_not_mapping",
+        "agent_step_id_bool",
+        "agent_step_id_not_int",
+    ],
+)
+def test_rejected_runner_history_is_atomic_and_same_sequence_can_retry(
+    tmp_path, execution_context, case
+):
+    item, spec, _ = execution_context
+    host, _ = prepare_store(tmp_path / "host.db", item, spec)
+    worker, item_id = prepare_store(tmp_path / "worker.db", item, spec)
+    try:
+        run_id = worker.start_workflow(item_id, "change", execution_id=spec.execution_id)
+        step_id = worker.start_step(run_id, "implement", "agent")
+        worker.record_agent_run(
+            step_id,
+            "synthetic",
+            "implementer",
+            "prompt",
+            "answer",
+            {},
+            0,
+            "2026-10-17T00:00:00Z",
+            "2026-10-17T00:01:00Z",
+        )
+        worker.record_event(item_id, "step_started", {
+            "run_id": run_id, "step_id": "implement",
+        })
+        valid_history = worker.export_execution_history(spec.execution_id)
+        rejected = RunnerEvent(
+            execution_id=spec.execution_id,
+            sequence=1,
+            type="execution_history",
+            payload=_malformed_history(valid_history, case),
+        ).model_dump(mode="json")
+        retry = RunnerEvent(
+            execution_id=spec.execution_id,
+            sequence=1,
+            type="execution_history",
+            payload=valid_history,
+        ).model_dump(mode="json")
+
+        with pytest.raises(ValueError):
+            host.apply_runner_event(rejected)
+        assert host.list_runs() == []
+
+        assert host.apply_runner_event(retry)
+        assert not host.apply_runner_event(retry)
+        snapshot = host.get_run(host.list_runs()[0]["id"])
+        assert len(snapshot["steps"]) == len(snapshot["agent_runs"]) == 1
+        assert len(snapshot["events"]) == 1
+    finally:
+        host.close()
+        worker.close()
+
+
+def test_non_history_runner_event_still_deduplicates(tmp_path, execution_context):
+    item, spec, _ = execution_context
+    host, _ = prepare_store(tmp_path / "host.db", item, spec)
+    event = RunnerEvent(
+        execution_id=spec.execution_id,
+        sequence=1,
+        type="runner_error",
+        payload={"message": "worker lost"},
+    ).model_dump(mode="json")
+    try:
+        assert host.apply_runner_event(event)
+        assert not host.apply_runner_event(event)
+    finally:
+        host.close()
 
 
 def test_progress_survives_worker_loss_without_final_history(tmp_path, execution_context):

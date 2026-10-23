@@ -2,7 +2,7 @@
 
 from collections import deque
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import Event, Lock
 from typing import Any
 
@@ -61,7 +61,7 @@ class RunRegistry:
         with self._lock:
             if identity in self._current:
                 raise ValueError(f"Run already active: {identity.external_id}")
-            timestamp = datetime.now(timezone.utc).isoformat()
+            timestamp = datetime.now(UTC).isoformat()
             run = {
                 "source": identity.source,
                 "connection_id": identity.connection_id,
@@ -141,7 +141,7 @@ class RunRegistry:
         with self._lock:
             self._current[identity]["events"].append(
                 {
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                     "message": message,
                 }
             )
@@ -187,7 +187,7 @@ class RunRegistry:
             run["status"] = status
             run["phase"] = status
             run["error"] = error
-            run["finished_at"] = datetime.now(timezone.utc).isoformat()
+            run["finished_at"] = datetime.now(UTC).isoformat()
             self._recent.appendleft(run)
 
     def cancellation_event(
@@ -226,7 +226,7 @@ class RunRegistry:
             run["phase"] = "CANCELLING"
             run["events"].append(
                 {
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                     "message": "Cancellation requested",
                 }
             )

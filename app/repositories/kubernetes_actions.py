@@ -9,7 +9,6 @@ from pydantic import Field
 from app.repositories.action_runtime import (
     RemoteRepositoryActionSettings,
 )
-from app.repositories.action_runtime_backend import RepositoryActionRuntimeBackend
 from app.runtime.kubernetes_jobs import KubernetesJobs, KubernetesJobSettings
 from app.runtime.task_runtime import RuntimeHandle, RuntimeStatus
 

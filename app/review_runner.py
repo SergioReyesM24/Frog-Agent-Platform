@@ -104,6 +104,9 @@ def execute_review(
         )
         store = RunStore(Path("/tmp/frog-review.db"))
         try:
+            def report_change(change: dict) -> None:
+                emitter.emit("review_progress", {"change": change})
+
             execution = run_coroutine_sync(execute_pr_review(
                 snapshot,
                 workspace,
@@ -111,9 +114,7 @@ def execute_review(
                 process_runner,
                 configured,
                 store,
-                on_change=lambda change: emitter.emit(
-                    "review_progress", {"change": change}
-                ),
+                on_change=report_change,
                 cancel_event=stop,
             ))
         finally:

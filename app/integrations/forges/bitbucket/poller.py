@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from app.integrations.forges.bitbucket.client import (
@@ -82,7 +82,7 @@ class BitbucketPoller:
             self.fix_requests.recover_pr_fix_claims()
             self._user_slug = await self.client.current_user_slug_async()
             while not self._stop.is_set():
-                self.last_poll = datetime.now(timezone.utc).isoformat()
+                self.last_poll = datetime.now(UTC).isoformat()
                 try:
                     await self._poll_once()
                 except Exception:

@@ -199,19 +199,14 @@ def execute_task(
     if cancellation is not None:
         cancellation.check()
     _advance(registry, identity, "FETCHING_REPOSITORY")
-    prepare_options = {"branch_name": branch_name}
-    if context.start_commit_sha is not None:
-        prepare_options["start_commit_sha"] = context.start_commit_sha
-    if context.expected_remote_head_sha is not None:
-        prepare_options["expected_remote_head_sha"] = context.expected_remote_head_sha
-    if context.remote_head_observed:
-        prepare_options["remote_head_observed"] = True
-    if not context.publish_branch_before_work:
-        prepare_options["publish_branch_before_work"] = False
     workspace, branch = git.prepare(
         key,
         progress if registry is not None else None,
-        **prepare_options,
+        branch_name=branch_name,
+        start_commit_sha=context.start_commit_sha,
+        expected_remote_head_sha=context.expected_remote_head_sha,
+        remote_head_observed=context.remote_head_observed,
+        publish_branch_before_work=context.publish_branch_before_work,
     )
     item.workspace = workspace
     item.branch = branch

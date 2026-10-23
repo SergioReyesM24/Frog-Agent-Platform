@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import os
 import sys
-import threading
 import tempfile
+import threading
 from pathlib import Path
 
 from app.agents.configuration import create_configured_agents
@@ -22,7 +21,10 @@ from app.repositories.git.auth import configured_git_credentials
 from app.repositories.namespace import scope_git_workspace
 from app.repositories.runtime import create_repository_runtime
 from app.runtime.async_bridge import run_coroutine_sync
-from app.runtime.environment import repository_command_environment, repository_setup_environment
+from app.runtime.environment import (
+    repository_command_environment,
+    repository_setup_environment,
+)
 from app.runtime.events import RunnerEventEmitter
 from app.runtime.input import download_repository_action_runtime_input
 from app.runtime.process_runner import ProcessRunner
@@ -43,8 +45,6 @@ def execute_repository_action(
     cancel_file: Path,
     emitter: RunnerEventEmitter,
 ) -> RepositoryActionWorkerResult:
-    spec = request.execution
-    context = request.docker
     stop = threading.Event()
 
     def watch_cancel() -> None:

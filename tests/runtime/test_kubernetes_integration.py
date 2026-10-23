@@ -22,12 +22,12 @@ import pytest
 from kubernetes import client, config
 
 from app.domain import RunIdentity
+from app.repositories.git.workspace import GitWorkspace
 from app.repositories.kubernetes_actions import (
     KubernetesRepositoryActionRuntime,
     KubernetesRepositoryActionSettings,
 )
 from app.repositories.remote_action import RemoteRepositoryActionRunner
-from app.repositories.git.workspace import GitWorkspace
 from app.reviews.contracts import PullRequestIdentity
 from app.reviews.kubernetes import KubernetesReviewRunner, KubernetesReviewSettings
 from app.reviews.publication import PublishedPullRequest, ensure_execution_pull_request

@@ -34,7 +34,13 @@ class BitbucketRepositoryDiscovery:
                     project_key = project.get("key") if isinstance(project, dict) else None
                     slug, name = item.get("slug"), item.get("name")
                     clone_url = _clone_url(item)
-                    if not all(isinstance(value, str) and value for value in (project_key, slug, name, clone_url)):
+                    if not isinstance(project_key, str) or not project_key:
+                        continue
+                    if not isinstance(slug, str) or not slug:
+                        continue
+                    if not isinstance(name, str) or not name:
+                        continue
+                    if not isinstance(clone_url, str) or not clone_url:
                         continue
                     default_branch = item.get("defaultBranch")
                     branch = default_branch.get("displayId") if isinstance(default_branch, dict) else None
@@ -42,6 +48,8 @@ class BitbucketRepositoryDiscovery:
                         branch = default_branch.get("id") if isinstance(default_branch, dict) else None
                     if isinstance(branch, str) and branch.startswith("refs/heads/"):
                         branch = branch[len("refs/heads/"):]
+                    if not isinstance(branch, str) or not branch:
+                        branch = "main"
                     repositories.append(
                         RemoteRepository(
                             provider="bitbucket",
@@ -50,7 +58,7 @@ class BitbucketRepositoryDiscovery:
                             name=slug,
                             display_name=name,
                             clone_url=clone_url,
-                            default_branch=branch or "main",
+                            default_branch=branch,
                             visibility="public" if item.get("public") else "private",
                         )
                     )

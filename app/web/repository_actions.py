@@ -1,8 +1,10 @@
 """HTTP boundary for repository actions; execution stays in the domain service."""
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
-from fastapi.responses import JSONResponse
 
 from app.repositories.actions import ActionTemplate, RepositoryActions
 from app.web.presentation import frontend_page
@@ -24,7 +26,7 @@ class EditTemplate(BaseModel):
 def repository_actions_router(
     service: RepositoryActions | None,
     *,
-    repository_catalog: list[dict] | None = None,
+    repository_catalog: Sequence[Mapping[str, Any]] | None = None,
     setup_available=True,
 ):
     router = APIRouter()

@@ -6,13 +6,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import unittest
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-import tomllib
 from fastapi.testclient import TestClient
 
 from app.agents.configuration import create_resume_configuration

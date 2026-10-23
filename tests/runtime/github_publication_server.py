@@ -3,12 +3,13 @@
 import json
 import subprocess
 from http.server import BaseHTTPRequestHandler
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 
 class GitHubHandler(BaseHTTPRequestHandler):
-    pulls = []
-    comments = []
+    pulls: ClassVar[list[dict[str, Any]]] = []
+    comments: ClassVar[list[dict[str, Any]]] = []
     remote = None
 
     def git(self, *args):

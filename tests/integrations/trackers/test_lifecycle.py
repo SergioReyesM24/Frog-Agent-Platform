@@ -8,7 +8,6 @@ from app.integrations.trackers.lifecycle import (
     TrackerState,
 )
 
-
 ITEM = RunIdentity("linear", "workspace-1", "issue-1")
 
 

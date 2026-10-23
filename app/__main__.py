@@ -50,6 +50,7 @@ from app.integrations.trackers.linear.poller import LinearIssueLabels, LinearPol
 from app.integrations.trackers.linear.poller import (
     validate_poll_config as validate_linear_poll_config,
 )
+from app.repositories.action_runtime_backend import RepositoryActionRuntimeBackend
 from app.repositories.catalog import RepositoryCatalog, default_python_test_command
 from app.repositories.git.auth import GitCredentials
 from app.repositories.git.workspace import GitWorkspace
@@ -281,7 +282,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             raise ValueError("linear.connection_id must be nonempty")
         if auth_scheme not in {"api_key", "bearer"}:
             raise ValueError("linear.auth_scheme must be api_key or bearer")
-        team_id, _, project_id, interval = validate_linear_poll_config(settings)
+        team_id, _, project_id, linear_interval = validate_linear_poll_config(settings)
         labels = LinearIssueLabels.from_settings(settings)
         linear_client = LinearClient(
             token,
@@ -305,7 +306,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             )
 
         linear_poller = LinearPoller(
-            interval,
+            linear_interval,
             linear_client,
             team_id,
             labels,
@@ -326,8 +327,8 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         api_url = settings.get("api_url", "https://api.github.com")
         if not isinstance(api_url, str) or not api_url.strip():
             raise ValueError("github.api_url must be nonempty")
-        interval = settings.get("poll_interval_seconds", 60)
-        if isinstance(interval, bool) or not isinstance(interval, int) or interval < 5:
+        github_interval = settings.get("poll_interval_seconds", 60)
+        if isinstance(github_interval, bool) or not isinstance(github_interval, int) or github_interval < 5:
             raise ValueError("github.poll_interval_seconds must be at least 5")
         configured_repositories = settings.get("repositories")
         if not isinstance(configured_repositories, list) or not configured_repositories:
@@ -403,7 +404,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 connection_id,
                 GitCredentials("x-access-token", token),
             )
-            processor = GitHubReviewProcessor(
+            github_processor = GitHubReviewProcessor(
                 provider,
                 github_workspace,
                 config_path,
@@ -415,7 +416,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             )
             github_pollers.append(
                 GitHubPoller(
-                    interval, provider, store, processor, on_stop=cancellation.stop
+                    github_interval, provider, store, github_processor, on_stop=cancellation.stop
                 )
             )
         github_poller = (
@@ -429,9 +430,9 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
         assert jira_resolver is not None
         git = jira_resolver
         test_command = None
-        interval, jql, ready_label = validate_poll_config(config)
+        jira_interval, jql, ready_label = validate_poll_config(config)
         jira_poller = JiraPoller(
-            interval,
+            jira_interval,
             lambda: jira_client.ready_issues_async(jql, ready_label),
             lambda issue_key: process_ready_issue(
                 issue_key,
@@ -475,7 +476,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
 
     bitbucket_poller = None
     if "bitbucket" in config:
-        base_url, interval, cache_root = load_bitbucket_config(config["bitbucket"])
+        base_url, bitbucket_interval, cache_root = load_bitbucket_config(config["bitbucket"])
         if not cache_root.is_absolute():
             cache_root = config_path.resolve().parent / cache_root
         credentials = BitbucketCredentials.load(environment=os.environ.copy())
@@ -489,7 +490,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                 config.get("codex_cli")
             ),
         )
-        processor = BitbucketReviewProcessor(
+        bitbucket_processor = BitbucketReviewProcessor(
             client,
             create_bitbucket_workspace(
                 cache_root,
@@ -506,10 +507,10 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             review_execution,
         )
         bitbucket_poller = BitbucketPoller(
-            interval,
+            bitbucket_interval,
             client,
             store,
-            processor,
+            bitbucket_processor,
             on_stop=cancellation.stop,
             repositories={
                 f"{item['project_key']}/{item['slug']}"
@@ -544,6 +545,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     if config.get("repositories"):
         action_backend = agent_settings.get("backend", "local")
         remote_action_runner = None
+        runtime: RepositoryActionRuntimeBackend
         if action_backend in {"docker", "kubernetes"}:
             from app.repositories.remote_action import RemoteRepositoryActionRunner
 
@@ -558,7 +560,9 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
                     action_configuration["agent_runner"]["control_plane_url"] = (
                         f"http://host.docker.internal:{server_port}"
                     )
-                from app.repositories.action_runtime import DockerRepositoryActionSettings
+                from app.repositories.action_runtime import (
+                    DockerRepositoryActionSettings,
+                )
 
                 settings = DockerRepositoryActionSettings.model_validate(
                     {

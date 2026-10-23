@@ -87,9 +87,7 @@ class AgentConversations:
             .get(session["agent_role"], {})
             .get("backend")
             != session["provider"]
-        ):
-            reason = "provider_configuration_changed"
-        elif session["runtime_policy"].get("configuration", {}).get(
+        ) or session["runtime_policy"].get("configuration", {}).get(
             "codex_cli"
         ) != self.configuration.get("codex_cli"):
             reason = "provider_configuration_changed"
@@ -271,8 +269,10 @@ class AgentConversations:
             shutdown_event=self._stop,
             input_store=self.store,
         )
+        validate = getattr(runner, "validate", None)
+        if not callable(validate):
+            raise ConversationUnavailable("runtime_validation_unavailable")
         try:
-            validate = getattr(runner, "validate")
             validate(spec, context)
             self.store.create_conversation_turn(
                 session_id, spec.model_dump(mode="json")

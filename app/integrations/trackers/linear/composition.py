@@ -7,8 +7,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from app.runtime.task_runtime import ObservationPaused
-
 from app.agents.configuration import (
     configured_agent_planner,
     create_configured_agents,
@@ -30,13 +28,14 @@ from app.repositories.git.workspace import GitError
 from app.repositories.namespace import scope_git_workspace
 from app.repositories.retention import WorkspaceRetention, WorkspaceRetentionPolicy
 from app.run_registry import RunRegistry
-from app.runtime.async_bridge import run_coroutine_sync
 from app.runtime.agent_runner import (
     AgentRunner,
     prepare_agent_execution,
     run_persisted_execution,
 )
+from app.runtime.async_bridge import run_coroutine_sync
 from app.runtime.redaction import redactions
+from app.runtime.task_runtime import ObservationPaused
 from app.storage.persistence import RunStore, open_run_store
 from app.testing.configuration import create_repository_test_profile
 from app.workflows.bug_planning import bug_agent_plan

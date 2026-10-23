@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 LOGGER = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ class JiraPoller:
         self.running = True
         try:
             while not self._stop.is_set():
-                self.last_poll = datetime.now(timezone.utc).isoformat()
+                self.last_poll = datetime.now(UTC).isoformat()
                 LOGGER.info("Jira poll started")
                 try:
                     issues = await self.search()

@@ -223,20 +223,30 @@ class RegressionRedTest(unittest.TestCase):
                         changed = {"value": False}
                         head = {"value": "HEAD"}
                         git = Mock()
-                        git.snapshot.side_effect = lambda _workspace: WorktreeSnapshot(
-                            head=(head["value"], ""),
-                            changed_files=(
-                                ("src.py",)
-                                if changed["value"] and mutation == "product"
-                                else ()
-                            ),
-                            diff=(
-                                "source diff"
-                                if changed["value"] and mutation == "product"
-                                else ""
-                            ),
-                            content_hashes=(),
-                        )
+
+                        def snapshot(
+                            _workspace,
+                            *,
+                            changed=changed,
+                            head=head,
+                            mutation=mutation,
+                        ):
+                            return WorktreeSnapshot(
+                                head=(head["value"], ""),
+                                changed_files=(
+                                    ("src.py",)
+                                    if changed["value"] and mutation == "product"
+                                    else ()
+                                ),
+                                diff=(
+                                    "source diff"
+                                    if changed["value"] and mutation == "product"
+                                    else ""
+                                ),
+                                content_hashes=(),
+                            )
+
+                        git.snapshot.side_effect = snapshot
                         profile = Mock()
                         profile.prepare = AsyncMock(
                             return_value=ProcessResult(0, "", "", 0.0)
@@ -245,7 +255,13 @@ class RegressionRedTest(unittest.TestCase):
                             outcome=JUnitOutcome.PASS
                         )
 
-                        async def run_tests(*_args, **_kwargs):
+                        async def run_tests(
+                            *_args,
+                            changed=changed,
+                            head=head,
+                            mutation=mutation,
+                            **_kwargs,
+                        ):
                             if mutation == "product":
                                 changed["value"] = True
                             else:
@@ -334,7 +350,7 @@ class RegressionRedTest(unittest.TestCase):
                         outcome=JUnitOutcome.PASS
                     )
 
-                    async def run_tests(*_args, **_kwargs):
+                    async def run_tests(*_args, source_path=source_path, **_kwargs):
                         source_path.write_text("VALUE = 2\n", encoding="utf-8")
                         return ProcessResult(0, "", "", 0.0)
 

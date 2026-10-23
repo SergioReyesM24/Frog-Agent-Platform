@@ -144,7 +144,9 @@ class CorrectionPublisher:
             if self.provider == "github"
             else payload["links"]["self"][0]["href"]
         )
-        parsed = urlsplit(url or "")
+        if not isinstance(url, str) or not url:
+            raise ValueError("La API devolvió una URL de PR inválida")
+        parsed = urlsplit(url)
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.netloc

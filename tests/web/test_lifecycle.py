@@ -173,9 +173,9 @@ class BootstrapTest(unittest.TestCase):
             patch("app.__main__.shutil.which", return_value="codex.cmd"),
             patch("app.integrations.trackers.jira.poller.JiraPoller", wraps=JiraPoller) as build_poller,
             patch("uvicorn.run") as serve,
+            self.assertRaisesRegex(TypeError, "jira_projects must be configured"),
         ):
-            with self.assertRaisesRegex(TypeError, "jira_projects must be configured"):
-                run_server(self.config, None)
+            run_server(self.config, None)
         build_poller.assert_not_called()
         serve.assert_not_called()
 

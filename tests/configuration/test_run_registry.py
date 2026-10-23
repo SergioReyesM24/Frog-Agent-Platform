@@ -1,7 +1,7 @@
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.domain import RunIdentity
 from app.run_registry import RunRegistry
@@ -13,7 +13,7 @@ class RunRegistryTest(unittest.TestCase):
 
     def assert_utc(self, timestamp):
         self.assertEqual(
-            datetime.fromisoformat(timestamp).utcoffset(), timezone.utc.utcoffset(None)
+            datetime.fromisoformat(timestamp).utcoffset(), UTC.utcoffset(None)
         )
 
     def test_creation_and_initial_snapshot(self):

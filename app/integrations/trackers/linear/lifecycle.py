@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.domain import RunIdentity
-from app.integrations.trackers.linear.client import LinearClient
 from app.integrations.trackers.lifecycle import (
     CANCELLED_LABEL,
     DEFAULT_READY_LABEL,
@@ -14,6 +13,7 @@ from app.integrations.trackers.lifecycle import (
     PROCESSING_LABEL,
     TrackerState,
 )
+from app.integrations.trackers.linear.client import LinearClient
 
 
 @dataclass(frozen=True)

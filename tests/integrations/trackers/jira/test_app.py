@@ -234,9 +234,11 @@ class GitFlowTest(unittest.TestCase):
             },
             "bitbucket": {"base_url": "https://bitbucket.example"},
         }
-        with patch("app.__main__.BitbucketCredentials.load", side_effect=AssertionError):
-            with self.assertRaisesRegex(TypeError, "jira_projects must be configured"):
-                load_jira_repository_resolver(config)
+        with (
+            patch("app.__main__.BitbucketCredentials.load", side_effect=AssertionError),
+            self.assertRaisesRegex(TypeError, "jira_projects must be configured"),
+        ):
+            load_jira_repository_resolver(config)
 
     def test_main_uses_neutral_resolver_without_repository_option(self):
         config_path = self.root / "config.json"

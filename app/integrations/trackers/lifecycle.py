@@ -9,9 +9,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Generic, Protocol, TypeVar
 
-from app.runtime.task_runtime import ObservationPaused
-
 from app.domain import RunIdentity
+from app.runtime.task_runtime import ObservationPaused
 
 LOGGER = logging.getLogger(__name__)
 

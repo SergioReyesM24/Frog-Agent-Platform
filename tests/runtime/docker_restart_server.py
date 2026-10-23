@@ -12,7 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from app.domain import RunIdentity
 from app.integrations.trackers.recovery import recovered_tracker_services
 from app.run_registry import RunRegistry
-from app.runtime.agent_runner import AgentExecutionSpec, LocalRunnerContext, run_persisted_execution
+from app.runtime.agent_runner import (
+    AgentExecutionSpec,
+    LocalRunnerContext,
+    run_persisted_execution,
+)
 from app.runtime.docker_runner import DockerAgentRunner, DockerRunnerSettings
 from app.runtime.recovery import RuntimeRecoveryWorker
 from app.storage.persistence import RunStore

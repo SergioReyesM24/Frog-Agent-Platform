@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from app.agents.codex_cli import CodexCliSettings
@@ -19,11 +18,13 @@ from app.repositories.action_runtime import (
 )
 from app.repositories.action_runtime_backend import RepositoryActionRuntimeBackend
 from app.runtime.events import EVENT_MARKER, RunnerEvent
-from app.runtime.input import stage_repository_action_runtime_input, validate_control_plane_url
+from app.runtime.input import (
+    stage_repository_action_runtime_input,
+    validate_control_plane_url,
+)
 from app.runtime.process_runner import RunCancelled
 from app.runtime.task_runtime import ObservationPaused, RuntimeHandle
 from app.storage.persistence import RunStore
-
 
 _PROTECTED_CREDENTIALS = {
     "DATABASE_URL", "KUBECONFIG", "GITHUB_TOKEN", "JIRA_URL", "JIRA_TOKEN",
@@ -85,7 +86,9 @@ class RemoteRepositoryActionRunner:
                         self._cleanup_finished(execution_id)
                     return RepositoryActionWorkerResult.model_validate(existing["result"])
                 elif spec.action == "corrections":
-                    return self.recover(existing, cancel_event, on_change)
+                    result = self.recover(existing, cancel_event, on_change)
+                    if result is not None:
+                        return result
                 raise ObservationPaused("Repository action execution needs recovery")
 
             request = self._request(spec)

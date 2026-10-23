@@ -5,21 +5,20 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-from app.runtime.task_runtime import ObservationPaused
-
 from app.domain import RunIdentity
+from app.integrations.trackers.lifecycle import (
+    DEFAULT_READY_LABEL,
+    TrackerLifecycleService,
+)
 from app.integrations.trackers.linear.client import LinearClient
 from app.integrations.trackers.linear.lifecycle import (
     LinearIssueLabels,
     LinearTrackerLifecycle,
 )
-from app.integrations.trackers.lifecycle import (
-    DEFAULT_READY_LABEL,
-    TrackerLifecycleService,
-)
+from app.runtime.task_runtime import ObservationPaused
 from app.storage.persistence import RunStore
 
 LOGGER = logging.getLogger(__name__)
@@ -60,7 +59,7 @@ class LinearPoller:
         self.running = True
         try:
             while not self._stop.is_set():
-                self.last_poll = datetime.now(timezone.utc).isoformat()
+                self.last_poll = datetime.now(UTC).isoformat()
                 try:
                     await self._poll_once()
                 except Exception:
@@ -87,7 +86,7 @@ class LinearPoller:
                 break
             self.current_issue = issue_id
             try:
-                async def process_issue() -> bool | None:
+                async def process_issue(issue_id: str = issue_id) -> bool | None:
                     try:
                         return await self.process(issue_id)
                     except ObservationPaused:

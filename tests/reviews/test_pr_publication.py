@@ -5,8 +5,11 @@ import httpx
 import pytest
 
 from app.domain import RunIdentity
+from app.integrations.forges.bitbucket.client import (
+    BitbucketClient,
+    BitbucketCredentials,
+)
 from app.integrations.forges.github.review import GitHubReviewProvider
-from app.integrations.forges.bitbucket.client import BitbucketClient, BitbucketCredentials
 from app.reviews.publication import ensure_execution_pull_request, plan_pull_request
 from app.runtime.events import RunnerEvent
 from app.storage.persistence import RunStore
@@ -68,9 +71,11 @@ def test_github_adopts_remote_pr_after_database_confirmation_is_lost(publication
         return httpx.Response(201, json=pull)
 
     with GitHubReviewProvider("owner", "repo", "test-token", transport=httpx.MockTransport(api)) as publisher:
-        with patch.object(publication_store, "save_execution_pull_request", side_effect=OSError("DB unavailable")):
-            with pytest.raises(OSError):
-                ensure_execution_pull_request(publication_store, "exec", publisher, "owner/repo")
+        with (
+            patch.object(publication_store, "save_execution_pull_request", side_effect=OSError("DB unavailable")),
+            pytest.raises(OSError),
+        ):
+            ensure_execution_pull_request(publication_store, "exec", publisher, "owner/repo")
         assert publication_store.get_task_execution("exec")["pull_request"] is None
         result = ensure_execution_pull_request(publication_store, "exec", publisher, "owner/repo")
     assert len(posts) == 1
@@ -112,6 +117,7 @@ def test_bitbucket_ensures_draft_and_adopts_existing_branch_pair(monkeypatch):
 
 def test_persisted_draft_is_promoted_once_when_validation_passes(publication_store):
     from dataclasses import replace
+
     from app.reviews.contracts import PullRequestIdentity
     from app.reviews.publication import PublishedPullRequest
 

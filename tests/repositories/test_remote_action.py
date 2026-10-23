@@ -1,6 +1,6 @@
-import json
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -208,6 +208,27 @@ def test_remote_action_replays_persisted_event_after_supervisor_restart(tmp_path
         assert runtime.observations == 2
         assert runtime.cleanups == 1
         assert len(store.repository_action_execution_events(result.execution_id)) == 1
+    finally:
+        store.close()
+
+
+def test_remote_correction_with_missing_terminal_result_pauses_without_launching(tmp_path):
+    runtime = _ActionRuntime()
+    runner, store, job, repository = _runner(tmp_path, runtime)
+    job.update(action="corrections", base_sha="a" * 40)
+    try:
+        with (
+            patch.object(
+                store,
+                "get_repository_action_execution",
+                return_value={"status": "FAILED", "result": None},
+            ),
+            patch.object(runner, "recover", return_value=None),
+            pytest.raises(ObservationPaused, match="needs recovery"),
+        ):
+            runner.run(job, {"report": "# Parent report"}, repository)
+
+        assert runtime.launches == 0
     finally:
         store.close()
 

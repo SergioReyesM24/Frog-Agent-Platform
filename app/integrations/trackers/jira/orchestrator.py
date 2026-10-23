@@ -9,8 +9,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from app.runtime.task_runtime import ObservationPaused
-
 from app.agents.configuration import (
     configured_agent_planner,
     create_configured_agents,
@@ -40,15 +38,16 @@ from app.repositories.git.workspace import GitError, GitWorkspace
 from app.repositories.namespace import scope_git_workspace
 from app.repositories.retention import WorkspaceRetentionPolicy
 from app.run_registry import RunRegistry
-from app.runtime.async_bridge import run_coroutine_sync
 from app.runtime.agent_runner import (
     AgentRunner,
     FollowupWorkspaceIdentity,
     prepare_agent_execution,
     run_persisted_execution,
 )
+from app.runtime.async_bridge import run_coroutine_sync
 from app.runtime.process_runner import RunCancelled
 from app.runtime.redaction import redact_output
+from app.runtime.task_runtime import ObservationPaused
 from app.storage.persistence import RunStore, open_run_store
 from app.testing.configuration import create_repository_test_profile
 from app.workflows.models import WorkflowLoader
@@ -620,17 +619,31 @@ async def process_ready_issue(
 
     async def process_issue() -> bool:
         try:
-            run_options = {
-                "cancellation": cancellation,
-                "config_path": config_path,
-                "store": store,
-                "workspace_retention": workspace_retention,
-                "jira_client": jira_client,
-            }
             if agent_runner is not None:
-                run_options["agent_runner"] = agent_runner
+                return await asyncio.to_thread(
+                    run,
+                    issue_key,
+                    git,
+                    test_command,
+                    registry,
+                    jira_client=jira_client,
+                    cancellation=cancellation,
+                    config_path=config_path,
+                    store=store,
+                    workspace_retention=workspace_retention,
+                    agent_runner=agent_runner,
+                )
             return await asyncio.to_thread(
-                run, issue_key, git, test_command, registry, **run_options
+                run,
+                issue_key,
+                git,
+                test_command,
+                registry,
+                jira_client=jira_client,
+                cancellation=cancellation,
+                config_path=config_path,
+                store=store,
+                workspace_retention=workspace_retention,
             )
         except ObservationPaused:
             raise

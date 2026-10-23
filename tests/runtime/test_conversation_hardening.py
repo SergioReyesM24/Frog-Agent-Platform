@@ -23,8 +23,10 @@ from app.storage import persistence as sql
 from app.web.conversations import conversation_router
 
 from . import test_conversations as fixtures
-from .test_conversations import ready_session as ready_session
-from .test_runner_protocol import execution_context as execution_context
+from . import test_runner_protocol
+
+ready_session = fixtures.ready_session
+execution_context = test_runner_protocol.execution_context
 
 
 @pytest.fixture(params=["sqlite", "postgresql"])
@@ -264,10 +266,10 @@ def test_unavailable_preflight_does_not_create_execution(hardened_session, damag
 def test_existing_foreign_keys_reject_orphans(hardened_session):
     store, _, sid, _, _ = hardened_session
     for table, values in [
-        (sql._conversation_turns, dict(execution_id="absent", session_id=sid)),
+        (sql._conversation_turns, {"execution_id": "absent", "session_id": sid}),
         (
             sql._session_checkpoints,
-            dict(execution_id="absent", metadata={}, payload=b"x"),
+            {"execution_id": "absent", "metadata": {}, "payload": b"x"},
         ),
     ]:
         with pytest.raises(IntegrityError), store._engine.begin() as connection:

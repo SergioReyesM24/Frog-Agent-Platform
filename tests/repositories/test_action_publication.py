@@ -136,3 +136,48 @@ def test_unknown_forge_requires_explicit_target():
             },
             "service",
         )
+
+
+@pytest.mark.parametrize(
+    "provider,existing_pull_request",
+    [
+        ("github", {"html_url": ["invalid"]}),
+        ("bitbucket", {"links": {"self": [{"href": ["invalid"]}]}}),
+    ],
+)
+def test_publication_rejects_non_text_url_in_existing_pull_request(
+    provider, existing_pull_request, monkeypatch
+):
+    monkeypatch.setenv("GITHUB_TOKEN", "test-secret")
+    monkeypatch.setenv("BITBUCKET_USERNAME", "tester")
+    monkeypatch.setenv("BITBUCKET_API_TOKEN", "test-secret")
+    requests = []
+
+    def handle(request):
+        requests.append(request.method)
+        payload = (
+            [existing_pull_request]
+            if provider == "github"
+            else {"values": [existing_pull_request]}
+        )
+        return httpx.Response(200, json=payload)
+
+    publisher = CorrectionPublisher(
+        {
+            "repositories": {
+                "service": {
+                    "url": "https://github.com/acme/service.git",
+                    "pull_request": {
+                        "provider": provider,
+                        "api_url": "https://forge.example",
+                    },
+                }
+            }
+        },
+        "service",
+        transport=httpx.MockTransport(handle),
+    )
+
+    with pytest.raises(ValueError, match="URL de PR inválida"):
+        publisher.publish("codex/fixes", "main", "Fix", "Report")
+    assert requests == ["GET"]

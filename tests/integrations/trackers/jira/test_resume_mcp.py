@@ -2,11 +2,10 @@ import json
 import os
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-
-import tomllib
 
 from app.integrations.trackers.jira.resume_mcp import create_resume_mcp_configuration
 

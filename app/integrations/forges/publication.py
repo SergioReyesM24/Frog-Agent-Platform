@@ -20,7 +20,8 @@ def publish_configured_pull_request(configuration, store, execution_id):
     parts = urlsplit(remote).path.removesuffix(".git").strip("/").split("/")
     if settings is None:
         github = configuration.get("github")
-        api_host = (
+        # Parse api_url before repository fallback to preserve malformed-URL errors.
+        _api_host = (
             urlsplit(github.get("api_url", "https://api.github.com")).hostname
             if github
             else None
@@ -79,7 +80,10 @@ def publish_configured_pull_request(configuration, store, execution_id):
                                   connection_id=settings.get("connection_id")) as publisher:
             ensure_execution_pull_request(store, execution_id, publisher, f"{owner}/{name}")
     elif provider == "bitbucket":
-        from app.integrations.forges.bitbucket.client import BitbucketClient, BitbucketCredentials
+        from app.integrations.forges.bitbucket.client import (
+            BitbucketClient,
+            BitbucketCredentials,
+        )
 
         publisher = BitbucketClient(settings["base_url"], BitbucketCredentials.load())
         ensure_execution_pull_request(store, execution_id, publisher, f"{settings['project']}/{settings['repository']}")

@@ -6,7 +6,7 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,7 +60,7 @@ class RunStoreTest(unittest.TestCase):
         work_item_id = self.store.save_work_item(self.work_item(revision="a83cd12"))
         run_id = self.store.start_workflow(work_item_id, "ticket-workflow")
         step_run_id = self.store.start_step(run_id, "implement", "agent")
-        started_at = datetime.now(timezone.utc)
+        started_at = datetime.now(UTC)
         agent_run_id = self.store.record_agent_run(
             step_run_id,
             "codex",
@@ -103,7 +103,7 @@ class RunStoreTest(unittest.TestCase):
         self.assertEqual(run["events"][0]["payload"], {"origin": "poller"})
         self.assertEqual(
             datetime.fromisoformat(run["started_at"]).utcoffset(),
-            timezone.utc.utcoffset(None),
+            UTC.utcoffset(None),
         )
         json.dumps(run)
 
@@ -175,8 +175,8 @@ class RunStoreTest(unittest.TestCase):
             "Done",
             None,
             0,
-            datetime.now(timezone.utc),
-            datetime.now(timezone.utc),
+            datetime.now(UTC),
+            datetime.now(UTC),
             "123e4567-e89b-12d3-a456-426614174000",
         )
         self.store.register_workspace(
@@ -834,11 +834,10 @@ class RunStoreTest(unittest.TestCase):
             self.store,
             "finish_step",
             side_effect=sqlite3.OperationalError("unable to open database file"),
+        ), self.assertRaisesRegex(
+            sqlite3.OperationalError, "unable to open database file"
         ):
-            with self.assertRaisesRegex(
-                sqlite3.OperationalError, "unable to open database file"
-            ):
-                self.store.finish_step(step_id, "SUCCESS")
+            self.store.finish_step(step_id, "SUCCESS")
 
         self.store.finish_task_execution(
             execution_id, "FAILED", "sqlite: unable to open database file"

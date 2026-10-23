@@ -3,7 +3,9 @@ from unittest.mock import patch
 from app.integrations.forges.bitbucket.repository_discovery import (
     BitbucketRepositoryDiscovery,
 )
-from app.integrations.forges.github.repository_discovery import GitHubRepositoryDiscovery
+from app.integrations.forges.github.repository_discovery import (
+    GitHubRepositoryDiscovery,
+)
 
 
 class Response:
@@ -107,3 +109,47 @@ def test_bitbucket_clone_url_credentials_are_removed():
         factory.return_value.__enter__.return_value.get.return_value = Response(payload)
         result = BitbucketRepositoryDiscovery("https://git.example.test", "u", "t").discover()
     assert result[0].clone_url == "https://git.example.test/scm/pay/payments.git"
+
+
+def test_github_invalid_default_branch_falls_back_to_main():
+    payload = [
+        {
+            "name": "api",
+            "owner": {"login": "acme"},
+            "clone_url": "https://github.com/acme/api.git",
+            "default_branch": 42,
+        }
+    ]
+    with patch("app.integrations.forges.github.repository_discovery.httpx.Client") as factory:
+        factory.return_value.__enter__.return_value.get.return_value = Response(payload)
+        result = GitHubRepositoryDiscovery("https://api.github.com", "token").discover()
+    assert result[0].default_branch == "main"
+
+
+def test_bitbucket_invalid_branch_and_empty_ref_fall_back_to_main():
+    for default_branch in (
+        {"displayId": 42, "id": None},
+        {"displayId": "refs/heads/", "id": None},
+    ):
+        payload = {
+            "values": [
+                {
+                    "name": "API",
+                    "slug": "api",
+                    "project": {"key": "ENG"},
+                    "defaultBranch": default_branch,
+                    "links": {
+                        "clone": [
+                            {"name": "https", "href": "https://git.example/scm/eng/api.git"}
+                        ]
+                    },
+                }
+            ],
+            "isLastPage": True,
+        }
+        with patch("app.integrations.forges.bitbucket.repository_discovery.httpx.Client") as factory:
+            factory.return_value.__enter__.return_value.get.return_value = Response(payload)
+            result = BitbucketRepositoryDiscovery(
+                "https://git.example", "user", "token"
+            ).discover()
+        assert result[0].default_branch == "main"
