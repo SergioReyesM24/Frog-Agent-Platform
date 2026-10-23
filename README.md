@@ -16,6 +16,10 @@ Orquestación de agentes CLI para tareas y revisiones de PR, con adaptadores de 
 
 Consulta la [guía de estructura](docs/architecture/estructura-proyecto.md) y el [índice de documentación](docs/README.md).
 
+La [matriz de soporte](docs/guides/support-matrix.md) distingue los recorridos probados con servicios reales, las simulaciones y las combinaciones pendientes de validar.
+
+El [roadmap del producto](ROADMAP.md) recoge hitos, tareas marcables, evidencias y decisiones pendientes.
+
 ## Ejecutar
 
 Instala `requirements.txt` en un entorno virtual. Para la primera configuración, ejecuta el asistente incluido; los ejemplos `.env.example` y `config.example.json` quedan como referencia manual.

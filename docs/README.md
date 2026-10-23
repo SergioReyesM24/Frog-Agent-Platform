@@ -1,5 +1,7 @@
 # Documentación
 
+- [Roadmap del producto y seguimiento de tareas](../ROADMAP.md).
+
 ## Arquitectura
 
 - [Estructura del proyecto y ubicación de nuevas capacidades](architecture/estructura-proyecto.md).
@@ -9,6 +11,7 @@
 
 ## Guías
 
+- [Matriz de soporte: recorridos reales, simulados y pendientes](guides/support-matrix.md).
 - [Docker para dependencias y tests](guides/docker-repositories.md).
 - [Docker para AgentRunner y workflows completos](guides/docker-agent-runner.md).
 - [Kubernetes: configuración, aislamiento y E2E](guides/kubernetes.md).

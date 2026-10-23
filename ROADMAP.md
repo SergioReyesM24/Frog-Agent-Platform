@@ -1,0 +1,268 @@
+# Roadmap de Frog Agent Platform
+
+Última revisión: **23 de octubre de 2026**. Documento de trabajo vivo.
+
+Objetivo: convertir Frog en una plataforma que ejecuta cambios mediante agentes, los valida y reúne evidencia para revisarlos, aprovechando las herramientas y la infraestructura de cada organización.
+
+**Prioridad confirmada:** alpha pública y piloto interno en paralelo. La disponibilidad de una pipeline corporativa que entregue endpoint y SHA todavía está por aclarar. El piloto comenzará por descubrir esa integración; no se presupone acceso ni se bloquea la alpha por ella.
+
+**Capacidad de producto añadida, 23/10/2026:** entrada nativa por API, sin Jira ni Linear. Alcance inicial confirmado por el usuario: crear tareas y lanzar ejecuciones con agentes ya configurados. Se incorpora como H8; crear/configurar agentes mediante API y un tablero de ticketing completo quedan fuera del primer alcance.
+
+## Visión técnica compartida
+
+```mermaid
+flowchart TD
+    W[WorkItem] --> E[Execution: agente e intento]
+    E --> S[Estado exacto del workspace: H1]
+    S --> V[Validación: H1]
+    V --> C[Commit candidato: SHA inmutable]
+    C --> N[Entorno del cliente: H3]
+    N --> A[Evaluación: H4]
+    C --> R[Review]
+    V --> F[Evidencias correlacionadas]
+    A --> F
+    R --> F
+    K[H2: acreditar ejecución y recovery en EKS] -.-> E
+```
+
+Es una visión de relaciones y trazabilidad, no una definición de clases, tablas, Protocols ni un pipeline obligatorio para todos los workflows. Las validaciones previas al commit identifican el estado exacto del workspace y su intento; los entornos desplegados y sus evaluaciones identifican el SHA publicado. Build, lint o análisis de seguridad podrán consumir el mismo estado si un caso real lo necesita, sin comprometer ahora esas ampliaciones.
+
+**Invariante para H3/H4:** un entorno solo puede acreditar un cambio si se verifica que ejecuta el SHA inmutable esperado. Una rama, etiqueta o URL sirve para localizarlo, pero no basta como identidad de la revisión; si la correspondencia no se puede comprobar, la evaluación no acredita ese cambio.
+
+## Cómo llevar el control
+
+- `[x]` significa cerrado con evidencia enlazada; `[ ]` significa que queda trabajo, incluida la validación pendiente de algo parcialmente implementado.
+- Los IDs son estables: pueden usarse en issues, PRs y conversaciones. Al cerrar una tarea, añadir enlace al cambio o informe y fecha. No marcar una fase completa por tener solo su implementación.
+- Estados adicionales en el texto: **POR DEFINIR**, **BLOQUEADO** y **DIFERIDO**. Una dependencia futura no es por sí sola un bloqueo actual.
+- Mantener como máximo un hito técnico principal y una tarea de producto en curso. Responsable inicial de las tareas abiertas: por asignar.
+- Revisar el documento al cerrar cada hito y durante el piloto. Los informes históricos prueban su versión y escenario; no certifican automáticamente el HEAD actual.
+- No hay fechas de entrega comprometidas: faltan capacidad semanal, alcance del piloto y presupuesto. Estimar después de cerrar esas decisiones.
+
+## Punto de partida comprobado
+
+| ID | Capacidad | Estado y evidencia |
+|---|---|---|
+| B01 | Separación entre ejecución CLI y lifecycle del runtime | Implementada: [arquitectura de runners](docs/architecture/agent-runner.md). |
+| B02 | Jira/Linear, GitHub/Bitbucket y selección de agentes | Adaptadores presentes; la cobertura real varía por proveedor. [Estructura](docs/architecture/estructura-proyecto.md). No equivale a certificar todas las combinaciones. |
+| B03 | Golden externo Python con Linear, GitHub y agentes Docker | PASS documentado: cuatro tickets y cuatro PRs, continuaciones y reinicios. [Golden 22/10](docs/validation/golden-e2e-docker-codex-orchestrator-2026-10-22.md). La planificación y los merges los hizo el orquestador externo; Frog no incorpora por ello un scheduler o auto-merge permanente. |
+| B04 | Kubernetes, PostgreSQL y recovery | Jobs reales en kind y validación del control plane; varios proveedores/agentes son sintéticos. [MVP Kubernetes](docs/validation/kubernetes-mvp-2026-10-19.md). Falta golden externo completo en EKS. |
+| B05 | Conversaciones Codex en runtimes efímeros | Checkpoints durables y ACK; [cierre de hardening](docs/validation/agent-conversations-hardening-closeout.md) y golden posterior. No se presupone la misma garantía para todos los CLIs. |
+| B06 | Entornos Docker por repositorio y perfiles Python/JUnit | Existen: [Docker](docs/guides/docker-repositories.md), [perfiles](docs/guides/repository-test-profiles.md). Node tiene pruebas de flujo; falta acreditar el recorrido remoto polyglot completo. |
+| B07 | Dashboard, configuración asistida y acciones de repositorio | Presentes: [README](README.md), [acciones](docs/guides/repository-actions.md). Queda medir la experiencia de una instalación nueva. |
+| B08 | Base Terraform AWS y manifiestos Kubernetes | Existen: [guía EKS](docs/guides/aws-eks-terraform.md), [manifiestos](deploy/kubernetes/). Tenerlos no demuestra un despliegue cloud validado. |
+| B09 | Calidad medida en el golden del 22/10 | Informe final: 848 passed, 47 skipped; build frontend PASS. Ruff: 65 errores; mypy: 38 errores en 15 archivos, también reproducidos en su baseline. No se ha vuelto a ejecutar esa suite para redactar este roadmap. |
+
+## Decisiones de arquitectura que condicionan el plan
+
+Se conservan las fronteras de [AGENTS.md](AGENTS.md) y la [arquitectura documentada](docs/architecture/estructura-proyecto.md). Este roadmap no aprueba contratos nuevos ni modifica código de ejecución.
+
+| Tema del material original | Tratamiento en el roadmap |
+|---|---|
+| SPI, registry universal y plugins descargables como primera fase | **No se adopta:** contradice AGENTS.md. Primero mejorar una capacidad concreta mediante adaptadores y protocolos existentes. La composición puede seguir conociendo proveedores. |
+| «Añadir un proveedor sin tocar nada» | Añadir un proveedor debe quedar limitado a su adaptador, configuración y composición, sin modificar reglas de dominio, persistencia, workflows ni lógica de ejecución existente. Una capacidad nueva que exija cambiar esas reglas necesita alcance y decisión propios. Un fake sirve para pruebas, pero no cuenta como segunda implementación real para justificar un Protocol. |
+| Nuevos `EnvironmentProvider`, `EvaluationProvider`, etc. | Nombres orientativos del material, no interfaces aprobadas. Primero un caso real concreto; solo extraer un Protocol con dos implementaciones reales, misma semántica, consumidor neutral y sin protocolo existente equivalente. |
+| Frog desplegando cualquier aplicación | La primera integración reutilizará el CI/CD del cliente o un entorno aportado. El cliente mantiene build, secretos y dependencias de la aplicación. Frog correlaciona revisión, disponibilidad y evaluación. |
+| Una imagen con todos los lenguajes | Evitarla. Comparar imágenes de runner por proyecto con validaciones separadas coordinadas por el control plane, antes de decidir implementación. |
+| Una entidad persistida para cada nombre de fase | Persistir identidades, intentos y resultados necesarios para recovery y auditoría; decidir tablas/modelos cuando exista el flujo concreto. |
+| Open core inspirado en LiteLLM | Dirección a definir, sin copiar automáticamente su licencia, catálogo comercial ni arquitectura. La licencia de Frog y el reparto OSS/comercial siguen abiertos. |
+
+## Hitos y dependencias
+
+| Hito | Resultado verificable | Depende de | Prioridad |
+|---|---|---|---|
+| H0 | Alcance, decisiones iniciales y baseline reproducible | — | Ahora |
+| H8 | API propia para crear tareas y lanzar agentes sin tracker externo | H0 y contrato mínimo de entrada nativa; reutiliza la ejecución existente | Prioridad de producto añadida el 23/10; diseño antes de otro proveedor externo |
+| H1 | Extensibilidad demostrable y validación remota polyglot | H0 | Siguiente hito técnico |
+| H2 | Golden externo completo en EKS | H0 y alcance runtime elegido; H1 para afirmar polyglot | Después de H1; infraestructura preparable en paralelo |
+| H3 | Primer entorno evaluable vinculado a un SHA | Descubrimiento del piloto; H0 | Descubrimiento desde ahora; implementación tras H1 |
+| H4 | Evaluación reproducible y evidencia de mejora | H3; H1 si requiere toolchain separada | Tras primer entorno |
+| H5 | Alpha pública instalable y honesta | H0 y checklist de publicación | Licencia, revisión de contenido y quickstart desde ahora; antes que otro proveedor |
+| H6 | Piloto interno medido | H0; H3/H4 para evaluar comportamiento | En paralelo a alpha |
+| H7 | Gobernanza comercial y operación a escala | Demanda observada en H6 | Diferido |
+
+La alpha no necesita esperar a evaluaciones, EKS o todos los lenguajes: deberá describir el alcance que esté acreditado. Anunciar soporte polyglot remoto o preparación para producción exige cerrar sus hitos respectivos.
+
+## H0 — Alcance y baseline
+
+- [x] **H0-01** Consolidar el material en este roadmap y contrastarlo con documentación y puntos relevantes del código. Evidencia: este documento, 22/10/2026.
+- [x] **H0-02** Confirmar la prioridad: alpha pública y piloto interno en paralelo. Decisión del usuario, 22/10/2026.
+
+- [x] **H0-05** Reproducir el baseline del HEAD elegido: suite, frontend, Ruff y mypy; distinguir skips, fallos y deuda aceptada con seguimiento. Evidencia: [baseline del roadmap](docs/validation/roadmap-baseline-2026-10-22.md), 22/10/2026, revisión `1310e64181d8228552793c56fe65792ccd529cb0`: 848 passed, 47 skipped, 209 subtests; tests y build frontend PASS; Ruff 65 avisos en app/137 incluyendo tests; mypy 38 errores en 15 archivos. Deuda registrada, sin aceptación de release implícita; correcciones en H0-06.
+- [ ] **H0-06** Triar deuda de calidad y convertirla en tareas concretas; corregir primero defectos que afecten al alcance publicado. Lotes Q01–Q06 en el [baseline del roadmap](docs/validation/roadmap-baseline-2026-10-22.md). No relajar tipos, tests o reglas para cerrar el hito.
+  - **Q01 cerrado, 22/10/2026:** [composición y ejecución](docs/validation/quality-q01-2026-10-22.md), 19 diagnósticos mypy eliminados, 126 tests y 27 subtests aprobados.
+  - **Q02 cerrado, 22/10/2026:** [datos opcionales y resultados](docs/validation/quality-q02-2026-10-22.md), otros 11 diagnósticos eliminados, 41 tests aprobados (35 anteriores conservados y 6 nuevos).
+  - **Q03 cerrado, 23/10/2026:** [tipado restante](docs/validation/quality-q03-2026-10-23.md), ocho diagnósticos eliminados; mypy PASS en 151 archivos; 63 tests y 8 subtests aprobados, 1 skip; stub del SDK contrastado con su implementación. Sin avisos Ruff nuevos en Q01–Q03.
+  - **Q04 cerrado como auditoría, 23/10/2026:** [lint con posible efecto funcional](docs/validation/quality-q04-2026-10-23.md), 37 avisos clasificados sin defecto demostrado ni cambios de fuente; 145 tests y 14 subtests aprobados, 7 skips PostgreSQL. Mypy sigue PASS; 903 IDs de tests conservados. Los avisos revisados no se silenciaron.
+  - **Q05 cerrado, 23/10/2026:** [limpieza mecánica de lint](docs/validation/quality-q05-2026-10-23.md), 106 avisos eliminados en 58 archivos; Ruff 137 → 31, mypy PASS, 903 IDs conservados. Suite global: 855 passed, 47 skipped y un fallo introducido al combinar contextos de un test; se corrigió su alcance y el módulo se revalidó con 13 passed. La corrida global fallida se conserva como tal, sin etiquetarla como PASS posterior.
+  - **Q06 cerrado, 23/10/2026:** [dependencias de tests HTTP](docs/validation/quality-q06-2026-10-23.md), httpx2 y sus dependencias fijadas sin modificar los pins anteriores; advertencia Starlette resuelta sin silenciarla. Instalación limpia y pruebas HTTP PASS; suite global posterior a Q05: 856 passed, 47 skipped, 209 subtests, sin warnings. Frontend 7 tests y build PASS; mypy PASS en 151 archivos.
+  - **Q07 cerrado, 23/10/2026:** [capturas explícitas en callbacks](docs/validation/quality-q07-2026-10-23.md), once B023 eliminados fijando las variables de cada iteración, sin cambiar lifecycle ni assertions. Ruff 31 → 20; 17 tests y 6 subtests PASS; mypy PASS en 151 archivos; 903 IDs conservados.
+  - **Q08 cerrado, 23/10/2026:** [preflight obligatorio de conversaciones](docs/validation/quality-q08-2026-10-23.md), rechazo controlado antes de persistir si el runner no ofrece validación invocable; B009 eliminado sin ampliar Protocols. Ruff 20 → 19; 46 tests PASS, 18 skips PostgreSQL; mypy PASS en 151 archivos; colección 903 → 908 con cinco casos nuevos y ninguno retirado.
+  - **Q09 cerrado, 23/10/2026:** [rechazo atómico de historia remota inválida](docs/validation/quality-q09-2026-10-23.md), corregido `TypeError` previo a validación con `runs/events=None`; regla de listas compartida entre resumen e importación. Catorce variantes comprueban rechazo, rollback y reintento con la misma secuencia; módulos completos 54 tests PASS, mypy PASS en 151 archivos. Colección 908 → 923; Ruff conserva 19 avisos, sin relajar reglas.
+  - **Q10 cerrado como cobertura, 23/10/2026:** [barreras de error del worker](docs/validation/quality-q10-2026-10-23.md), dos tests nuevos verifican que un fallo de retención no oculte cancelación/timeout y que el entrypoint emita un error estructurado redactado con salida 2. Aplicación intacta; módulos de runtime 54 tests y 2 subtests PASS, mypy PASS; colección 923 → 925. Ruff conserva 19 avisos.
+  - **Revalidación conjunta Q01–Q10, 23/10/2026:** [consolidación anterior a H8](docs/validation/quality-consolidation-2026-10-23.md), suite completa 878 passed, 47 skipped y 209 subtests; frontend 7 tests y build PASS; mypy PASS. Base consolidada y publicada en `ee41415`; Ruff conserva los 19 avisos auditados.
+  - **Pendiente:** 19 avisos Ruff en aplicación (13 TRY004 y 6 BLE001) y decisión sobre deuda aceptada para publicar; tests sin avisos Ruff. Los avisos conservados no conceden una excepción de release. Q01–Q10 están cerrados; H0-06 sigue abierto hasta resolver o acordar la deuda restante.
+- [x] **H0-07** Crear matriz de soporte: proveedor × operación × runtime × CLI, indicando probado real, sintético y no soportado; empezar por las combinaciones del piloto y alpha. Evidencia: [matriz de soporte](docs/guides/support-matrix.md), 23/10/2026, 24 combinaciones con fuentes versionadas y límites explícitos. Distingue golden Docker externo, escenarios mixtos en kind, adaptadores sin E2E externo, capacidades no soportadas y EKS pendiente; no acredita un nuevo golden ni cierra H0-06.
+
+**Cierre:** caso de uso y alcance escritos, baseline trazable, deudas priorizadas y decisiones que bloquean H1 resueltas.
+
+## H1 — Extensibilidad y ejecución polyglot
+
+### Integraciones mantenibles
+
+**Criterio de aceptación:** incorporar un proveedor para una capacidad ya soportada no exige modificar dominio, persistencia, workflows ni ejecución compartida. Los cambios de producción quedan en adaptador, configuración y composition root; las pruebas y documentación acompañan esos cambios. La selección explícita de proveedores sigue permitida en composición. H1-02/03 pueden posponerse si no existe una ampliación real; no bloquean el golden polyglot ni el quickstart.
+
+- [ ] **H1-01** Inventariar las capacidades y Protocols existentes y sus consumidores. Revisar selección/publicación de PR y dependencias de proveedores; no tratar los imports de composición como defectos por sí mismos.
+- [ ] **H1-02** Identificar una ampliación real que demuestre extensibilidad. GitLab es candidato por confirmar; no construirlo solo para justificar una abstracción.
+- [ ] **H1-03** Para esa ampliación, documentar qué cambia en adaptador/configuración/composición y qué reglas neutrales deben conservarse. Corregir únicamente acoplamientos que impidan el caso real.
+- [ ] **H1-04** Añadir regresiones de las capacidades afectadas de GitHub/Bitbucket y Jira/Linear, incluidas identidades de conexión y publicación idempotente. Publicar una guía para añadir un adaptador con esas fronteras.
+- [ ] **H1-12** Añadir un test arquitectónico de imports: `app/domain.py` y módulos neutrales de `app/runtime/`, `app/workflows/`, `app/reviews/` y `app/storage/` no importan adaptadores concretos de `app.integrations.trackers.{jira,linear}` ni `app.integrations.forges.{github,bitbucket}`; incluir los nuevos proveedores al incorporarlos. Comprobar imports absolutos y relativos, también dentro de funciones. Identificar composición/fábricas por módulo y responsabilidad, sin excluir paquetes completos ni aceptar excepciones para reglas de dominio. Revisar hallazgos reales antes de mover código y probar que la regla detecta un import prohibido y permite composición legítima.
+
+### Entorno del repositorio
+
+**Hallazgo concreto:** `app/runtime/task_input.py` genera configuración remota con `repository_runtime.mode = local` y no transporta el bloque de runtime por repositorio. El runner incluye Python y Node, pero eso no acredita toolchains ni dependencias arbitrarias. No basta con activar el modo Docker dentro de otro Pod.
+
+- [ ] **H1-05** Elegir el primer stack adicional. Propuesta inicial: Node/TypeScript para el primer golden y Java o Go para demostrar independencia respecto a las herramientas incluidas en el runner. **POR DEFINIR con el piloto.**
+- [ ] **H1-06** Comparar dos diseños: runner con imagen del proyecto frente a validaciones en contenedores/Jobs separados coordinados por el control plane. Documentar edición con herramientas del proyecto, complejidad, transferencia del workspace y aislamiento. Recomendación provisional: validación separada si el caso real exige toolchains independientes; evitar una decisión genérica sin ese caso.
+- [ ] **H1-07** Resolver **D09**, decisión arquitectónica previa a H1-08: representar y transportar un estado inmutable y reconstruible del workspace, incluidos cambios sin commit para RED/GREEN. Comparar SHA base + patch completo + archivos nuevos/eliminados con un archivo snapshot de contenido; cubrir cambios binarios, permisos y enlaces según el soporte acordado. Examinar `WorktreeSnapshot` existente: una huella que detecta mutaciones no equivale a contenido portable. Definir identidad/checksum, vínculo a execution/intento, reconstrucción exacta, límites, exclusión de secretos y rutas inseguras, caducidad y entrega de resultados del mismo snapshot. Elegir la solución mínima para los runtimes reales, sin aprobar por adelantado un nuevo modelo `WorkspaceSnapshot`.
+- [ ] **H1-08** Implementar el diseño elegido con configuración por repositorio, setup y comandos explícitos, dependencias, artefactos y límites de recursos. Reutilizar `RepositoryRuntime` y perfiles cuando su semántica encaje; evitar un segundo YAML equivalente sin necesidad.
+- [ ] **H1-09** Cubrir timeout, cancelación, fallo de setup/build, reintentos, restart/recovery y limpieza después de persistir resultados. No montar docker.sock, usar Docker-in-Docker ni entregar credenciales administrativas al agente.
+- [ ] **H1-10** Ejecutar golden real Node/TypeScript: ticket → cambio → tests/build → PR → review, con agente remoto y dependencias reales. Guardar SHAs, versiones e informes.
+- [ ] **H1-11** Ejecutar un segundo stack del piloto ausente de la imagen base, sin modificar el motor ni añadir esa toolchain al runner común. Este es el criterio que demuestra independencia de toolchain: Node por sí solo puede pasar porque ya está incluido para los CLIs. Python conserva su regresión. Java y Go restantes quedan como expansión de matriz, no como soporte anunciado.
+
+**Cierre:** el entorno necesario para el piloto está demostrado de extremo a extremo y los límites de soporte publicados coinciden con las evidencias.
+
+## H2 — Golden cloud en EKS
+
+- [ ] **H2-01** Confirmar cuenta, región, presupuesto, acceso a Git/modelos y alcance de red. Preparar infraestructura existente y almacenamiento seguro del state; revisar el plan antes de desplegar recursos facturables.
+- [ ] **H2-02** Desplegar imágenes versionadas, PostgreSQL/RDS y una réplica del control plane; verificar backups/restauración y permisos efectivos.
+- [ ] **H2-03** Repetir el golden externo Docker en EKS con tracker, forge y CLI reales: tareas, revisión, continuación y PR. Distinguir cualquier paso manual del automático.
+- [ ] **H2-04** Probar caída del control plane durante ejecución y durante entrega del checkpoint, recuperación del mismo Job y ausencia de PRs/comentarios duplicados.
+- [ ] **H2-05** Verificar cancelación, timeout, OOM, cleanup y aislamiento de red efectivo con el CNI elegido. La validación de esquema de NetworkPolicy en kind no demuestra aislamiento.
+- [ ] **H2-06** Publicar informe con versiones, SHAs, costes medidos, límites, recursos retirados y recursos conservados. No habilitar múltiples réplicas como parte de este hito.
+
+**Cierre:** golden externo cloud trazable, recuperación y limpieza probadas; siguen explícitos los límites de una réplica.
+
+## H3 — Entornos del cliente y CI/CD
+
+**Situación confirmada:** todavía no sabemos si la pipeline corporativa puede proporcionar endpoint y SHA. Descubrirlo es la primera tarea; no asumir un proveedor o acceso disponible.
+
+- [ ] **H3-01** Hablar con los responsables del piloto y describir el flujo actual: disparador, SHA desplegado, estado, endpoint, autenticación, TTL, red y propietario de la limpieza. Confirmar si Frog dispara la pipeline o solo observa un despliegue existente.
+- [ ] **H3-02** Elegir el recorrido mínimo: consumir una URL aportada con SHA verificable, observar la pipeline existente o desencadenarla mediante su API. Documentar la alternativa si no hay acceso corporativo: aplicación de demostración controlada.
+- [ ] **H3-03** Definir datos y estados mínimos: identidad del entorno/intento, SHA inmutable esperado y desplegado verificable, preparación, disponibilidad, fallo, caducidad y endpoints permitidos. Aplicar la invariante de revisión: una rama no basta y un entorno que no corresponda al SHA no puede acreditar el cambio. Probar rama movida, SHA discordante y revisión no verificable.
+- [ ] **H3-04** Implementar la primera integración concreta. Elegir polling o callback según el sistema real; no exigir ambos desde el principio. Conservar secretos de despliegue en CI/CD y entregar al evaluador solo su acceso mínimo.
+- [ ] **H3-05** Validar identidad y autorización de callbacks si se usan; rechazar revisiones incorrectas, eventos repetidos/tardíos y destinos no permitidos. Definir acceso a endpoints privados sin exponerlos públicamente.
+- [ ] **H3-06** Probar readiness, timeout, caducidad y cleanup con propiedad explícita: Frog no destruye un entorno ajeno que solo está consumiendo. Reintentar tras éxito externo y fallo de persistencia sin crear despliegues duplicados.
+- [ ] **H3-07** Documentar el recorrido del piloto y la información que debe aportar otro cliente. Considerar una segunda integración real solo cuando haya demanda; entonces evaluar si justifica un Protocol compartido.
+
+**Cierre:** Frog identifica un entorno accesible, listo y ligado al SHA correcto; recuperación y responsabilidad de limpieza verificadas.
+
+## H4 — Evaluaciones y evidencia
+
+Progresión preferida: HTTP/API determinista → navegador/Playwright cuando haga falta UI → baseline/candidate → LLM judge calibrado → agente evaluador solo si aporta valor adicional. No obliga a añadir etapas sin utilidad para el caso real. Las evaluaciones comienzan informativas; su uso bloqueante requiere medir errores de clasificación.
+
+- [ ] **H4-01** Elegir una suite pequeña de aceptación del piloto con métricas, datos permitidos y resultado esperado definidos antes de evaluar al agente.
+- [ ] **H4-02** Ejecutar un primer evaluador determinista como comando aislado: HTTP o navegador según el producto. Guardar suite/versiones, revisión, entorno, intento y resultado durable. No crear un framework de evaluadores.
+- [ ] **H4-03** Guardar evidencias útiles y redactadas: assertions, logs acotados y, cuando aporten valor, trazas/capturas. Definir límites de tamaño, acceso y retención.
+- [ ] **H4-04** Separar fallo funcional, fallo de infraestructura, timeout y resultado inconcluso; ningún resultado inconcluso puede convertirse silenciosamente en PASS.
+- [ ] **H4-05** Publicar resumen enlazado en dashboard y PR/tracker, actualizado de forma idempotente y ligado al HEAD evaluado. Invalidar la aprobación si cambia la revisión.
+- [ ] **H4-06** Incorporar baseline/candidate con datasets y configuración comparables; fijar umbrales de mejora/regresión, política de repeticiones y presupuestos antes de calcular el veredicto.
+- [ ] **H4-07** Añadir LLM judge o agente evaluador solo si el caso requiere juicio semántico: rúbrica, modelo/prompt versionados, calibración humana, variabilidad y coste registrados.
+- [ ] **H4-08** Definir si la evaluación informa, bloquea revisión o bloquea merge. Comenzar como informativa; antes de hacerla bloqueante, acordar y medir falsos positivos y falsos negativos sobre casos etiquetados, con revisión humana y umbrales aceptables. Mantener aprobación humana según la política acordada.
+- [ ] **H4-09** Demostrar un cambio que mejora el comportamiento y otro que regresa y es detectado. Publicar evidencia reproducible, incluyendo falsos positivos, falsos negativos y límites.
+
+**Cierre:** la evaluación distingue mejora, regresión e incertidumbre y aporta evidencia del cambio correcto, sin depender de que pasen solo los unit tests.
+
+## H5 — Producto OSS y publicación alpha
+
+**Prioridad inmediata:** comenzar H5-02/03 junto al baseline y adelantar H5-05 frente a incorporar otro proveedor. Descubrir problemas de publicación ahora; cualquier reescritura del historial o separación de contenido privado se decide después del diagnóstico, con alcance explícito.
+
+- [ ] **H5-01** Definir público y promesa de la alpha, matriz soportada y limitaciones. Propuesta: equipos técnicos que operan agentes sobre su SDLC existente, inicialmente self-hosted.
+- [ ] **H5-02** Decidir licencia del core y límites de la futura parte comercial; revisar derechos de contribuciones/dependencias. Incorporar LICENSE y avisos correspondientes antes de publicar. MIT y Apache-2.0 son opciones por evaluar, no una decisión ya tomada.
+- [ ] **H5-03** Revisar el material que se hará público, incluido historial Git: secretos, datos privados, logs y enlaces del piloto; corregir o retirar contenido no publicable. No publicar automáticamente por cerrar el roadmap.
+- [ ] **H5-04** Mejorar README con propuesta de valor, diagrama, demo, instalación, alcance probado y enlaces a documentación/roadmap.
+- [ ] **H5-05** Crear quickstart reproducible desde un clon limpio con configuración de ejemplo y un repositorio demo. Objetivo: copiar el ejemplo de entorno, aportar las credenciales necesarias, ejecutar `docker compose up` y entrar en `/setup`, con los componentes requeridos por el recorrido empaquetados y sin instalar manualmente Python, Node, DB o frontend. Verificar conectividad con runners y persistencia tras reinicio. Reutilizar el asistente existente y conservar la ejecución de tests: el `compose.yaml` actual solo ofrece ese servicio. Estos pasos son el resultado deseado, no instrucciones que ya funcionen.
+- [ ] **H5-06** Medir primer ticket → PR con alguien ajeno al desarrollo. Objetivo de onboarding: menos de 15 minutos una vez disponibles credenciales, CLI y requisitos; medir también preparación total y fricciones.
+- [ ] **H5-07** Añadir CONTRIBUTING, SECURITY y CODE_OF_CONDUCT; explicar cómo reportar bugs y vulnerabilidades y qué soporte se ofrece.
+- [ ] **H5-08** Definir versionado/changelog, automatizar checks de release y publicar artefactos/imágenes reproducibles con versiones fijadas. Verificar instalación sin configuración local del desarrollador.
+- [ ] **H5-09** Elegir distribución Kubernetes inicial: mejorar manifiestos existentes o Helm según usuarios reales. Reutilizar Terraform actual como ejemplo, no como requisito del quickstart.
+- [ ] **H5-10** Preparar vídeo/capturas y post de lanzamiento como alpha/developer preview; describir el golden sin atribuir a Frog planificación, merges o combinaciones que no se han demostrado.
+- [ ] **H5-11** Publicar la alpha cuando licencia, revisión de contenido, instalación y evidencia del alcance estén cerradas; recoger feedback en issues con prioridades. No exige completar H2/H4/H7.
+
+**Cierre:** una persona externa puede instalar, entender límites y reproducir el recorrido anunciado con una versión identificable.
+
+## H6 — Piloto interno y ciclo de mejora
+
+Pregunta de producto: **¿mejora Frog suficientemente el proceso real como para que una empresa quiera operarlo?** La aceptación técnica es necesaria; el piloto debe medir también utilidad, carga operativa y coste.
+
+- [ ] **H6-01** Acordar repositorios autorizados, alcance de cambios, red, datos permitidos, responsables y aprobación humana. No inferir acceso corporativo por disponer de un adaptador.
+- [ ] **H6-02** Medir baseline y objetivos sobre tickets comparables: tiempo ticket → PR aceptable, porcentaje de PRs aceptadas sin intervención correctiva, número y tiempo de interacciones humanas, tiempo de review, coste por PR aceptada, tasa de errores y regresiones detectadas/escapadas. Definir qué cuenta como aceptación e intervención, denominadores y tamaño del lote; incluir fallos y reintentos en los costes. Separar aprobación humana obligatoria de correcciones al trabajo del agente.
+- [ ] **H6-03** Ejecutar un lote pequeño de tickets reales con revisión humana; registrar fallos, cancelaciones y casos no soportados, además de éxitos.
+- [ ] **H6-04** Activar H3/H4 cuando el entorno esté disponible y comparar resultados con las pruebas actuales de la empresa. Si no lo está, medir primero ejecución/review y mantener evaluación como pendiente.
+- [ ] **H6-05** Validar la cadena observabilidad → incidente/ticket → corrección → evaluación con un caso real antes de automatizar creación masiva de tickets o merges.
+- [ ] **H6-06** Revisar resultados y decidir siguiente inversión: otro proveedor, otro stack, fiabilidad, evaluaciones o gobernanza. Documentar condiciones para ampliar o detener el piloto.
+
+**Cierre:** utilidad y costes observados, aceptación del responsable y prioridades basadas en uso real.
+
+## H7 — Backlog de gobernanza y escala, DIFERIDO
+
+Cada grupo requiere demanda y alcance propios; no es requisito para la primera alpha.
+
+- [ ] **H7-01** Definir reparto OSS/comercial sin retirar las capacidades necesarias para completar el caso de uso OSS; decidir licencia comercial y mecanismo de activación solo si se vende esa edición.
+- [ ] **H7-02** Identidad empresarial: OIDC/SAML/SSO y después SCIM si hace falta; organizaciones, equipos, RBAC y permisos por repositorio.
+- [ ] **H7-03** Aprobaciones y políticas organizativas, auditoría verificable, retención y exportaciones requeridas por clientes.
+- [ ] **H7-04** Integraciones necesarias de gestores de secretos, políticas de red y ejecución dentro de la VPC/cluster del cliente. Mantener separadas credenciales de despliegue, Git, evaluación y control plane.
+- [ ] **H7-05** Presupuestos, cuotas, costes/uso por organización y observabilidad operativa; evaluar facturación únicamente con modelo comercial definido.
+- [ ] **H7-06** Múltiples réplicas con claims, leases y fencing antes de activarlas; HA y recuperación ensayadas. Evaluar multi-cluster/región y autoscaling por demanda medida.
+- [ ] **H7-07** Evaluar transporte general de eventos HTTP con ACK, replay/backpressure, límites de logs y object storage cuando los volúmenes lo justifiquen. Los checkpoints con ACK ya existen; no confundir ambos trabajos.
+- [ ] **H7-08** Gobernanza avanzada de evaluaciones: datasets, trazabilidad, permisos, comparabilidad histórica y aprobación de rúbricas/modelos.
+- [ ] **H7-09** Definir soporte/SLA, mantenimiento y requisitos de cumplimiento que realmente se puedan ofrecer y demostrar.
+
+## H8 — Tareas nativas y API de producto
+
+**Objetivo confirmado:** una aplicación cliente envía trabajo directamente a Frog. Frog conserva la tarea, crea su ejecución y utiliza los agentes, workflows, pruebas, runtimes y efectos configurados existentes. Jira y Linear siguen siendo entradas opcionales; la tarea nativa no necesita un ticket espejo ni credenciales de tracker. El repositorio y la publicación en una forge conservan su configuración propia.
+
+**Primer alcance:** crear tareas y lanzar ejecuciones con agentes ya configurados, consultar progreso/resultados y operar cancelación/reintento. No incluye crear definiciones de agentes por API, un tablero completo de ticketing, organizaciones/RBAC empresarial ni auto-merge. La visualización reutilizará el dashboard cuando corresponda; esas ampliaciones tendrán alcance posterior.
+
+**Punto de partida:** existen `WorkItem`, `RunStore`, el motor de workflows y las APIs de ejecuciones/conversaciones/acciones de repositorio. No equivalen a una API general de tareas nativas: `WorkItemInput.source` y `from_work_item` en `app/runtime/agent_runner.py` todavía restringen tareas a Jira/Linear. Hay que revisar también composición, routing, reporting y enlaces del dashboard. Es una capacidad nueva del dominio, no un tracker ficticio ni una ampliación limitada a añadir un endpoint. No se aprueban modelos, tablas ni Protocols nuevos por adelantado; se prefieren las fronteras documentadas.
+
+- [ ] **H8-01** Definir el contrato mínimo y ejemplos de la API. Entrada propuesta: título/instrucciones, repositorio autorizado y workflow configurado; respuesta asíncrona con identidad de tarea y ejecución. Comparar crear y lanzar en una operación frente a creación y lanzamiento separados; elegir según el recorrido inicial, sin fijar todavía URLs o esquemas como contratos publicados.
+- [ ] **H8-02** Diseñar la identidad y persistencia de la tarea nativa reutilizando las entidades existentes cuando encajen. Separar tarea de intento de ejecución, revisar los supuestos Jira/Linear y mantener el reporting nativo en el control plane. Documentar los cambios necesarios y conservar las regresiones de ambos trackers; no inventar un cliente de tracker universal ni un ticket externo oculto.
+- [ ] **H8-03** Implementar creación y admisión durables, con clave de idempotencia y despacho por el lifecycle existente. Repetir una solicitud tras timeout o tras éxito externo/fallo de confirmación local no crea otra tarea, ejecución ni runtime. Persistir antes de lanzar; conservar límites de concurrencia y la restricción actual de una réplica.
+- [ ] **H8-04** Exponer consulta de tarea/ejecuciones, progreso, resultado, cancelación y reintento explícito mediante operaciones existentes cuando su semántica coincida. Distinguir reenvío idempotente de una petición y un nuevo intento solicitado; conservar historial y mostrar origen nativo en el dashboard, sin fabricar URLs de Jira/Linear.
+- [ ] **H8-05** Definir e implementar la autenticación mínima para un cliente API y su autorización sobre repositorios/workflows configurados antes de exponerla fuera del entorno local. Mantener credenciales de modelos, Git, forges y runtime en el servidor/configuración existente; no recibirlas como parte de cada tarea ni entregar capacidades internas al cliente. La gobernanza empresarial sigue en H7.
+- [ ] **H8-06** Probar el recorrido sin configurar Jira/Linear: endpoint → tarea durable → ejecución de agente → pruebas → resultado y PR cuando el workflow la requiera. Comenzar por un runtime y CLI ya acreditados en la matriz; identificar las combinaciones realmente probadas. Cubrir payload inválido, autorización, peticiones repetidas, cancelación, fallo de lanzamiento y reinicio con tarea pendiente o activa; comprobar recuperación sin duplicados y regresiones de las entradas externas.
+- [ ] **H8-07** Documentar un quickstart con ejemplos HTTP y consumo de estado/resultados, sin credenciales ni servicios de Jira/Linear. Actualizar la matriz de soporte y el alcance anunciado por la alpha; separar esta API operativa de las futuras funciones de ticketing y gestión de agentes.
+
+**Cierre:** un cliente crea y ejecuta una tarea mediante la API propia con agentes configurados, sin instalar/configurar Jira o Linear, y obtiene estado y resultado durables; idempotencia, recuperación y acceso mínimo están comprobados para el alcance publicado. H8 no exige completar polyglot, EKS ni un sistema de ticketing completo.
+
+## Decisiones abiertas
+
+| ID | Decisión | Alternativas y propuesta inicial | Bloquea |
+|---|---|---|---|
+| D01 | Capacidad y presupuesto | Horas semanales, personas y tope de gasto por acordar; no inventar fechas. | Estimación |
+| D02 | Primer stack fuera de la imagen común | Java o Go según piloto; Node/TypeScript primero como golden adicional. | H1-05/06 |
+| D03 | Integración corporativa | URL+SHA aportados, observar CI/CD o dispararlo. Disponibilidad **todavía no clara**, confirmado por usuario. Descubrir antes de diseñar proveedor. | H3-02 |
+| D04 | Primera evaluación | API/HTTP, navegador o comportamiento conversacional. Recomendada: la prueba determinista más corta que detecte el problema real del piloto. | H4-01 |
+| D05 | Licencia y oferta | MIT/Apache-2.0 u otra elección revisada; alcance comercial y distribución por acordar. | Publicación H5 |
+| D06 | Próxima integración real | GitLab u otra según usuario/cliente; también puede posponerse. Ninguna se convierte por sí sola en requisito de alpha. | H1-02/03 |
+| D07 | Gobierno de cambios | Evaluación informativa o bloqueante; actor que aprueba y fusiona; auto-merge solo con requisito y controles explícitos. | H4-08/piloto |
+| D08 | EKS y publicación | Cuenta/región/gasto por concretar; EKS no bloquea alpha limitada a Docker. | H2 |
+| D09 | Workspace exacto entre runtimes | SHA base + patch y contenido adicional frente a snapshot de contenido reconstruible; revisar `WorktreeSnapshot` antes de crear un modelo. Recomendación: elegir por fidelidad y complejidad en los dos runtimes reales, sin forzar commits para validar RED/GREEN. | H1-07/08 |
+| D10 | Límite comprobable core/composición | Clasificar módulos por responsabilidad y automatizar imports prohibidos en H1-12; permitir proveedores solo en adaptadores y composición/fábricas identificadas. No excluir todo `runtime` por contener selección de backends. | Cierre de frontera H1 |
+
+## Próxima tanda propuesta
+
+**Actualización del 23/10:** incorporar el diseño H8-01/02 como siguiente capacidad de producto, antes de implementar otra integración externa. El orden numérico de los hitos conserva sus IDs; H8 no queda diferido por aparecer después de H7. No iniciar otra implementación técnica principal mientras se concreta este contrato.
+
+1. **Baseline y matriz de soporte:** H0-05/07; acordar recursos y caso real de H0-03/04 para estimar y elegir el segundo stack, sin frenar el inventario.
+2. **Preparación OSS inmediata:** H5-02/03, decisión provisional de licencia y diagnóstico de contenido/historial publicable. Empezar el quickstart H5-05 antes que otro proveedor; cerrar la licencia definitiva antes de publicar.
+3. **Diseño de workspace y validación remota:** H1-06/07 y D09; concretar también la frontera core/composición y su test H1-12. Implementar H1-08/09 después de acordar el diseño.
+4. **Golden Node/TypeScript remoto:** H1-10, primera comprobación del recorrido adicional.
+5. **Segundo stack ausente del runner común:** H1-11, prueba decisiva de desacoplamiento de toolchain.
+6. **Golden externo EKS:** H2, con el runtime elegido y alcance explícito.
+7. **En paralelo desde ahora:** descubrir el CI/CD corporativo en H3-01 y avanzar alpha/piloto dentro del límite de trabajo en curso. No esperar a EKS para publicar una alpha de alcance ya demostrado.
+8. **Cuando el CI/CD esté entendido:** implementar H3 y después H4; ampliar según evidencia del piloto.
+
+Revisión del 22/10/2026: incorporado el segundo texto de feedback; se mantienen los IDs anteriores y se añade H1-12. El test arquitectónico, el snapshot portable y el quickstart siguen pendientes de implementación.
+
+Las decisiones abiertas no autorizan implementar la alternativa más general. Cuando una afecte arquitectura, acordarla antes de cambiar código.
