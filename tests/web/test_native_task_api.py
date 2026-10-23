@@ -115,6 +115,7 @@ class _ExecutionStore:
 
 class _Conversations:
     def __init__(self):
+        self.submissions: list[tuple[str, str]] = []
         self.records = {
             "native-session": {
                 "executions": [
@@ -142,6 +143,7 @@ class _Conversations:
         return {"id": session_id}
 
     async def submit(self, session_id, message):
+        self.submissions.append((session_id, message))
         return {"id": session_id, "message": message}
 
 
@@ -516,3 +518,63 @@ def test_native_conversation_requires_authentication_before_message_parsing():
         )
 
     assert response.status_code == 401
+
+
+def test_authenticated_native_conversation_rejects_followup_before_body_or_submit():
+    conversations = _Conversations()
+    native_tasks = _NativeTasks()
+    app = FastAPI()
+    app.include_router(conversation_router(conversations, native_tasks))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/agent-sessions/native-session/messages",
+            headers={
+                "Authorization": "Bearer client-secret",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            json={"message": "Please add a follow-up change"},
+        )
+
+    assert response.status_code == 403
+    assert conversations.submissions == []
+
+
+def test_native_conversation_rejects_invalid_bearer_before_body_parsing():
+    conversations = _Conversations()
+    native_tasks = _NativeTasks()
+    app = FastAPI()
+    app.include_router(conversation_router(conversations, native_tasks))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/agent-sessions/native-session/messages",
+            headers={
+                "Authorization": "Bearer wrong-secret",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            content="{",
+        )
+
+    assert response.status_code == 401
+    assert conversations.submissions == []
+
+
+def test_legacy_conversation_message_submission_is_unchanged():
+    conversations = _Conversations()
+    native_tasks = _NativeTasks()
+    app = FastAPI()
+    app.include_router(conversation_router(conversations, native_tasks))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/agent-sessions/jira-session/messages",
+            headers={"X-Requested-With": "XMLHttpRequest"},
+            json={"message": "Please continue the Jira task"},
+        )
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "id": "jira-session",
+        "message": "Please continue the Jira task",
+    }
+    assert conversations.submissions == [
+        ("jira-session", "Please continue the Jira task")
+    ]

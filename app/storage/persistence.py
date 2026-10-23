@@ -1892,7 +1892,7 @@ class RunStore:
                     )
                 work_item_db_id = latest["work_item_db_id"]
                 if isinstance(work_item_db_id, bool) or not isinstance(work_item_db_id, int):
-                    raise ValueError("Native task has no durable work item record")
+                    raise TypeError("Native task has no durable work item record")
                 _insert_native_execution(
                     connection,
                     execution_id=execution_id,

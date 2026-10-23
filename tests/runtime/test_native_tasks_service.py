@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.domain import RunIdentity
 from app.native_tasks import (
@@ -16,7 +18,7 @@ from app.native_tasks import (
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import DockerRunnerContext, WorkItemInput
 from app.runtime.events import RunnerEvent
-from app.runtime.task_runtime import RuntimeHandle
+from app.runtime.task_runtime import ObservationPaused, RuntimeHandle
 from app.storage.persistence import (
     NativeTaskAttemptConflict,
     NativeTaskIdempotencyConflict,
@@ -305,24 +307,46 @@ def test_dispatch_routes_queued_to_admission_and_running_to_resume_only(
     assert resumed.call_args.args[1] == spec
 
 
-def test_restart_replay_keeps_single_durable_admission(service_setup):
+def test_restart_replay_dispatches_the_original_durable_execution(
+    service_setup, monkeypatch
+):
     setup = service_setup
-    request = NativeTaskRequest(
-        title="Task",
-        instructions="Do it",
-        repository="reports-service",
-        workflow="change",
-    )
+    request = _request()
     accepted = setup.service.submit(request, "durable-key")
-    before = setup.store.list_native_pending("automation-client")
-    replay = setup.service.submit(request, "durable-key")
-    after = setup.store.list_native_pending("automation-client")
+    from app import native_tasks as native_tasks_module
+
+    original_dispatch = next(
+        row
+        for row in setup.store.list_native_pending(setup.service.scope)
+        if row["execution_id"] == accepted["execution_id"]
+    )
+    monkeypatch.setattr(
+        native_tasks_module,
+        "run_admitted_execution",
+        Mock(side_effect=OSError("Docker launch unavailable")),
+    )
+    with pytest.raises(OSError, match="Docker launch unavailable"):
+        setup.service._dispatch(original_dispatch)
+    assert (
+        setup.store.get_task_execution(accepted["execution_id"])["status"] == "QUEUED"
+    )
+
+    restarted = NativeTasks(
+        setup.configuration, setup.config_path, setup.store, setup.registry
+    )
+    monkeypatch.setattr(restarted, "_runner", lambda: object())
+    replay = restarted.submit(request, "durable-key")
+    pending = setup.store.list_native_pending(setup.service.scope)
+    assert len(pending) == 1
+    assert pending[0]["execution_id"] == accepted["execution_id"]
+
+    launch = Mock(return_value=True)
+    monkeypatch.setattr(native_tasks_module, "run_admitted_execution", launch)
+    restarted._dispatch(pending[0])
 
     assert replay == accepted
-    assert [row["execution_id"] for row in before] == [
-        row["execution_id"] for row in after
-    ]
-    assert len(after) == 1
+    assert launch.call_count == 1
+    assert launch.call_args.args[1].execution_id == accepted["execution_id"]
     with setup.store._engine.connect() as connection:
         assert (
             connection.exec_driver_sql("SELECT COUNT(*) FROM work_items").scalar_one()
@@ -334,6 +358,91 @@ def test_restart_replay_keeps_single_durable_admission(service_setup):
             ).scalar_one()
             == 1
         )
+
+
+def test_async_worker_resumes_after_paused_observation_without_relaunch(
+    service_setup, monkeypatch
+):
+    setup = service_setup
+    from app import native_tasks as native_tasks_module
+
+    admission = setup.service.submit(_request(), "worker-key")
+    monkeypatch.setattr(setup.service, "_runner", lambda: object())
+    calls = []
+
+    def launch_then_pause(_runner, execution, _policy, store, **_kwargs):
+        calls.append(("launch", execution.execution_id))
+        store.attach_task_runtime(
+            execution.execution_id, "docker", "container-1", {"event_token": "opaque"}
+        )
+        raise ObservationPaused("Docker observation is temporarily unavailable")
+
+    def resume_and_finish(_runner, execution, store, **_kwargs):
+        calls.append(("resume", execution.execution_id))
+        store.finish_task_execution(execution.execution_id, "SUCCESS")
+        store.mark_runtime_cleaned(execution.execution_id)
+        setup.service.stop()
+        return True
+
+    async def no_delay(_seconds):
+        return None
+
+    monkeypatch.setattr(
+        native_tasks_module, "run_admitted_execution", launch_then_pause
+    )
+    monkeypatch.setattr(
+        native_tasks_module, "resume_persisted_execution", resume_and_finish
+    )
+    monkeypatch.setattr(native_tasks_module.asyncio, "sleep", no_delay)
+
+    asyncio.run(setup.service.run())
+
+    assert calls == [
+        ("launch", admission["execution_id"]),
+        ("resume", admission["execution_id"]),
+    ]
+    assert (
+        setup.store.get_task_execution(admission["execution_id"])["status"] == "SUCCESS"
+    )
+    assert setup.store.list_native_pending(setup.service.scope) == []
+
+
+def test_async_worker_retries_a_transient_pending_queue_read(
+    service_setup, monkeypatch
+):
+    setup = service_setup
+    from app import native_tasks as native_tasks_module
+
+    admission = setup.service.submit(_request(), "read-retry-key")
+    original_list = setup.store.list_native_pending
+    read_attempts = 0
+    dispatches = []
+
+    def list_with_transient_failure(scope):
+        nonlocal read_attempts
+        read_attempts += 1
+        if read_attempts == 1:
+            raise SQLAlchemyError("temporary database read failure")
+        return original_list(scope)
+
+    def launch_and_stop(_runner, execution, _policy, _store, **_kwargs):
+        dispatches.append(execution.execution_id)
+        setup.service.stop()
+        return True
+
+    async def no_delay(_seconds):
+        return None
+
+    monkeypatch.setattr(setup.store, "list_native_pending", list_with_transient_failure)
+    monkeypatch.setattr(native_tasks_module, "run_admitted_execution", launch_and_stop)
+    monkeypatch.setattr(native_tasks_module.asyncio, "sleep", no_delay)
+    monkeypatch.setattr(setup.service, "_runner", lambda: object())
+
+    asyncio.run(setup.service.run())
+
+    assert read_attempts == 2
+    assert dispatches == [admission["execution_id"]]
+    assert setup.service.running is False
 
 
 def _request():
@@ -473,6 +582,22 @@ def test_task_query_exposes_safe_attempt_summary_and_validated_reports(service_s
         payload={"operation": "comment", "body": "Progress is saved."},
     )
     setup.store.apply_runner_event(event.model_dump(mode="json"))
+    setup.store.apply_runner_event(
+        RunnerEvent(
+            execution_id=admission["execution_id"],
+            sequence=2,
+            type="registry",
+            payload={
+                "operation": "update",
+                "fields": {
+                    "branch": "agent/native-task",
+                    "commit_sha": "b" * 40,
+                    "tests_status": "PASS",
+                    "push_status": "SUCCESS",
+                },
+            },
+        ).model_dump(mode="json")
+    )
 
     task = setup.service.get_task(admission["task_id"])
 
@@ -488,12 +613,16 @@ def test_task_query_exposes_safe_attempt_summary_and_validated_reports(service_s
         "started_at",
         "finished_at",
         "error",
-        "commit_sha",
-        "tests_status",
-        "push_status",
+        "result_branch",
+        "result_commit_sha",
+        "validation_status",
         "publication_status",
-        "pr_url",
+        "pull_request",
     }
+    assert summary["result_branch"] == "agent/native-task"
+    assert summary["result_commit_sha"] == "b" * 40
+    assert summary["validation_status"] == "PASS"
+    assert summary["publication_status"] == "PUSHED"
     assert task["reports"] == [
         {
             "sequence": 1,
@@ -542,6 +671,52 @@ def test_dispatch_finds_and_cleans_orphaned_runtime_for_cancelled_attempt(
         ("cancel", "orphan-container"),
         ("cleanup", "orphan-container"),
     ]
+    assert setup.store.get_task_execution(admission["execution_id"])[
+        "runtime_cleaned_at"
+    ]
+    assert setup.store.list_native_pending(setup.service.scope) == []
+
+
+def test_dispatch_keeps_cancelled_orphan_pending_when_runtime_lookup_fails(
+    service_setup, monkeypatch
+):
+    setup = service_setup
+    admission = setup.service.submit(_request(), "original-key")
+    setup.service.cancel(admission["execution_id"])
+    handle = RuntimeHandle("docker", "orphan-container", {"event_token": "opaque"})
+    lookups = 0
+
+    class RecoveringRunner:
+        def find(self, _execution):
+            nonlocal lookups
+            lookups += 1
+            if lookups == 1:
+                raise ObservationPaused("Docker lookup is temporarily unavailable")
+            return handle
+
+        def cancel(self, _runtime_id):
+            return None
+
+        def cleanup(self, _runtime_id):
+            return None
+
+    monkeypatch.setattr(setup.service, "_runner", lambda: RecoveringRunner())
+    row = next(
+        row
+        for row in setup.store.list_native_pending(setup.service.scope)
+        if row["execution_id"] == admission["execution_id"]
+    )
+
+    with pytest.raises(ObservationPaused):
+        setup.service._dispatch(row)
+    failed_lookup = setup.store.get_task_execution(admission["execution_id"])
+    assert failed_lookup["status"] == "CANCELLED"
+    assert failed_lookup["runtime_cleaned_at"] is None
+    assert len(setup.store.list_native_pending(setup.service.scope)) == 1
+
+    setup.service._dispatch(row)
+
+    assert lookups == 2
     assert setup.store.get_task_execution(admission["execution_id"])[
         "runtime_cleaned_at"
     ]

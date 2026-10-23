@@ -22,12 +22,13 @@ def conversation_router(
 ) -> APIRouter:
     router = APIRouter()
 
-    def authorize_session(session_id: str, request: Request) -> None:
+    def authorize_session(session_id: str, request: Request):
         record = conversations.store.get_agent_conversation(session_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
         for execution in record.get("executions", []):
             require_native_execution_access(request, native_tasks, execution)
+        return record
 
     def listable_session(session_id: str) -> bool:
         record = conversations.store.get_agent_conversation(session_id)
@@ -84,7 +85,15 @@ def conversation_router(
         origin = request.headers.get("origin")
         if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
             raise HTTPException(403, "Cross-origin conversation request rejected")
-        authorize_session(session_id, request)
+        record = authorize_session(session_id, request)
+        if any(
+            execution.get("source") == "native_api"
+            for execution in record.get("executions", [])
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Native task conversations do not accept follow-up messages",
+            )
         body = await parse_message(request)
         try:
             return await conversations.submit(session_id, body.message)

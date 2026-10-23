@@ -282,7 +282,8 @@ class NativeTasks:
             "executions": [
                 {key: row[key] for key in (
                     "execution_id", "attempt", "status", "created_at", "started_at", "finished_at",
-                    "error", "commit_sha", "tests_status", "push_status", "publication_status", "pr_url",
+                    "error", "result_branch", "result_commit_sha", "validation_status",
+                    "publication_status", "pull_request",
                 ) if key in row}
                 for row in task["executions"]
             ],
@@ -327,7 +328,13 @@ class NativeTasks:
         self.running = True
         try:
             while not self._stop.is_set():
-                for row in self.store.list_native_pending(self.scope):
+                try:
+                    pending = self.store.list_native_pending(self.scope)
+                except SQLAlchemyError as error:
+                    LOGGER.error("Native task queue read deferred error_type=%s", type(error).__name__)
+                    await asyncio.sleep(0.5)
+                    continue
+                for row in pending:
                     if self._stop.is_set():
                         break
                     try:
