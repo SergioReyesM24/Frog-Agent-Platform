@@ -86,6 +86,11 @@ def service_setup(tmp_path, monkeypatch):
                 "repository_url": "https://example.invalid/reports.git",
                 "base_branch": item.base_branch,
                 "work_item": WorkItemInput.from_work_item(item),
+                # This fixture stubs task preparation; copy the configured value
+                # only to exercise native admission's durable spec handling.
+                "runner_image": configuration["repositories"][
+                    "reports-service"
+                ].get("runner_image"),
             }
         )
         return spec, local
@@ -311,8 +316,13 @@ def test_restart_replay_dispatches_the_original_durable_execution(
     service_setup, monkeypatch
 ):
     setup = service_setup
+    setup.configuration["repositories"]["reports-service"][
+        "runner_image"
+    ] = "frog/reports-runner:v1"
     request = _request()
     accepted = setup.service.submit(request, "durable-key")
+    original_spec = setup.store.get_task_execution(accepted["execution_id"])["spec"]
+    assert original_spec["runner_image"] == "frog/reports-runner:v1"
     from app import native_tasks as native_tasks_module
 
     original_dispatch = next(
@@ -335,10 +345,14 @@ def test_restart_replay_dispatches_the_original_durable_execution(
         setup.configuration, setup.config_path, setup.store, setup.registry
     )
     monkeypatch.setattr(restarted, "_runner", lambda: object())
+    setup.configuration["repositories"]["reports-service"][
+        "runner_image"
+    ] = "frog/reports-runner:v2"
     replay = restarted.submit(request, "durable-key")
     pending = setup.store.list_native_pending(setup.service.scope)
     assert len(pending) == 1
     assert pending[0]["execution_id"] == accepted["execution_id"]
+    assert pending[0]["spec"]["runner_image"] == "frog/reports-runner:v1"
 
     launch = Mock(return_value=True)
     monkeypatch.setattr(native_tasks_module, "run_admitted_execution", launch)
@@ -347,6 +361,8 @@ def test_restart_replay_dispatches_the_original_durable_execution(
     assert replay == accepted
     assert launch.call_count == 1
     assert launch.call_args.args[1].execution_id == accepted["execution_id"]
+    assert launch.call_args.args[1].runner_image == "frog/reports-runner:v1"
+    assert setup.store.get_task_execution(accepted["execution_id"])["spec"] == original_spec
     with setup.store._engine.connect() as connection:
         assert (
             connection.exec_driver_sql("SELECT COUNT(*) FROM work_items").scalar_one()
@@ -480,6 +496,29 @@ def test_retry_after_terminal_attempt_reuses_task_and_creates_next_attempt(
         ]["id"]
     )
     assert [row["attempt"] for row in task["executions"]] == [2, 1]
+
+
+def test_explicit_retry_persists_new_repository_runner_image_without_changing_prior_attempt(
+    service_setup,
+):
+    setup = service_setup
+    setup.configuration["repositories"]["reports-service"][
+        "runner_image"
+    ] = "frog/reports-runner:v1"
+    first = setup.service.submit(_request(), "original-key")
+    first_spec = setup.store.get_task_execution(first["execution_id"])["spec"]
+    _finish_attempt(setup.store, first["execution_id"])
+
+    setup.configuration["repositories"]["reports-service"][
+        "runner_image"
+    ] = "frog/reports-runner:v2"
+    second = setup.service.retry(first["task_id"], "retry-key")
+
+    second_spec = setup.store.get_task_execution(second["execution_id"])["spec"]
+    assert second["attempt"] == 2
+    assert first_spec["runner_image"] == "frog/reports-runner:v1"
+    assert second_spec["runner_image"] == "frog/reports-runner:v2"
+    assert setup.store.get_task_execution(first["execution_id"])["spec"] == first_spec
 
 
 def test_original_and_retry_replays_keep_their_admitted_execution_after_later_retry(

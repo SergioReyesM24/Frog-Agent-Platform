@@ -278,6 +278,56 @@ class DockerAgentRunnerTest(unittest.TestCase):
         self.assertEqual(create_args[create_args.index("--memory") + 1], "6g")
         self.assertEqual(create_args[create_args.index("--pids-limit") + 1], "192")
 
+    def test_checkpoint_environment_does_not_displace_docker_create_for_image_named_create(self):
+        secret = "azure-key-for-checkpoint-test"
+        configuration = {
+            **self.configuration,
+            "codex_cli": {
+                "provider": "azure",
+                "base_url": "https://resource.openai.azure.com/openai/v1",
+                "model": "deployment-name",
+            },
+        }
+        execution = self.execution.model_copy(
+            update={
+                "agent_provider": {"implementer": "codex_cli"},
+                "runner_image": "create",
+            }
+        )
+        store = RunStore(self.root / "checkpoint-image.db")
+        self.addCleanup(store.close)
+        store.create_task_execution(
+            execution.execution_id,
+            RunIdentity("linear", "linear-test", "TASK-1"),
+            execution.attempt,
+            execution.base_commit_sha,
+            execution.model_dump(mode="json"),
+        )
+        process_runner = _RecordingDockerRunner()
+        process_runner.input_store = store
+        runner = DockerAgentRunner(
+            configuration,
+            self.root,
+            settings=DockerRunnerSettings(image="global-runner:latest"),
+            process_runner=process_runner,
+            environment={**self.environment, "AZURE_OPENAI_API_KEY": secret},
+            input_store=store,
+        )
+
+        runner.launch(execution, self.local)
+
+        create_request = next(
+            request for request in process_runner.requests if request.args[0] == "create"
+        )
+        args = create_request.args
+        self.assertEqual(args[0], "create")
+        self.assertEqual(process_runner.request_data.execution.runner_image, "create")
+        checkpoint_env_index = args.index("FROG_CHECKPOINT_TOKEN")
+        image_index = args.index("FROG_RUNTIME_TOKEN") + 1
+        self.assertEqual(args[checkpoint_env_index - 1], "--env")
+        self.assertLess(checkpoint_env_index, image_index)
+        self.assertEqual(args[image_index], "create")
+
     def test_docker_resource_limits_are_validated(self):
         for values in (
             {"cpus": 0},

@@ -127,6 +127,8 @@ class DockerAgentRunner:
 
         runtime_token, checkpoint_token = stage_runtime_input(self._input_store, request)
         args = self._docker_create_arguments(_container_name(execution), context)
+        if checkpoint_token:
+            args.extend(["--env", "FROG_CHECKPOINT_TOKEN"])
         args.extend([
             "--label", f"frog-agent.execution={execution.execution_id}",
             "--label", f"frog-agent.attempt={execution.attempt}",
@@ -139,9 +141,6 @@ class DockerAgentRunner:
         ])
         if self._settings.timeout_seconds is not None:
             args.append(f"--execution-timeout-seconds={self._settings.timeout_seconds}")
-        if checkpoint_token:
-            image_index = args.index(image)
-            args[image_index:image_index] = ["--env", "FROG_CHECKPOINT_TOKEN"]
         environment = os.environ.copy()
         for name in credential_names + self._settings.environment + self._settings.ticket_environment:
             if name in self._environment:

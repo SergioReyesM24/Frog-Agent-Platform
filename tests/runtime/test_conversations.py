@@ -35,11 +35,13 @@ def ready_session(tmp_path, execution_context, monkeypatch):
         update={
             "agent_provider": {"implementer": "codex_cli"},
             "branch_name": "agent/TASK-1",
+            "runner_image": "frog/backend-runner:initial",
         }
     )
     configuration = {
         "agents": {"implementer": {"backend": "codex_cli"}},
         "agent_runner": {"backend": "docker"},
+        "repositories": {"backend": {"runner_image": "frog/backend-runner:initial"}},
     }
     monkeypatch.setenv("OPENAI_API_KEY", "test-provider-key")
     host, _ = prepare_store(tmp_path / "host.db", item, spec)
@@ -131,6 +133,9 @@ def test_session_history_checkpoint_and_messages_survive_reopen(ready_session):
 
 def test_new_turn_same_session_atomic_claim_and_portable_spec(ready_session):
     store, service, sid, original, _ = ready_session
+    service.configuration["repositories"]["backend"][
+        "runner_image"
+    ] = "frog/backend-runner:updated"
 
     async def submit():
         result = await service.submit(sid, "Handle NaN")
@@ -140,6 +145,7 @@ def test_new_turn_same_session_atomic_claim_and_portable_spec(ready_session):
     result = asyncio.run(submit())
     assert result["execution_id"] != original.execution_id
     execution = store.get_task_execution(result["execution_id"])
+    assert execution["spec"]["runner_image"] == "frog/backend-runner:initial"
     assert execution["spec"]["base_commit_sha"] == original.base_commit_sha
     assert execution["spec"]["start_commit_sha"] == "b" * 40
     assert execution["spec"]["expected_remote_head_sha"] == "b" * 40
