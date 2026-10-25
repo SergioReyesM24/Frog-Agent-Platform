@@ -27,3 +27,5 @@
 ## Validación
 
 `validation/` conserva informes de ejecución y diagnósticos históricos. Los resultados de la reorganización se documentan en la guía de estructura; los resultados anteriores permanecen fechados para distinguirlos.
+
+- [H1-12: frontera de imports comprobada automáticamente](validation/h1-12-provider-boundaries-2026-10-25.md).
