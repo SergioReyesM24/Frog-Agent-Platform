@@ -1,11 +1,17 @@
 import asyncio
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.domain import RunIdentity
+from app.integrations.trackers.jira.lifecycle import JiraTrackerLifecycle
 from app.integrations.trackers.lifecycle import (
     TrackerLifecycleService,
     TrackerState,
+)
+from app.integrations.trackers.linear.lifecycle import (
+    LinearIssueLabels,
+    LinearTrackerLifecycle,
 )
 
 ITEM = RunIdentity("linear", "workspace-1", "issue-1")
@@ -114,3 +120,36 @@ def test_lifecycle_service_marks_stopped_work_cancelled():
 
     assert execution.state is TrackerState.CANCELLED
     assert tracker.transitions[-1][2] is TrackerState.CANCELLED
+
+
+@pytest.mark.parametrize(
+    ("source", "adapter_factory", "transition_method"),
+    [
+        (
+            "jira",
+            lambda client: JiraTrackerLifecycle(client),
+            "change_issue_label_async",
+        ),
+        (
+            "linear",
+            lambda client: LinearTrackerLifecycle(
+                client, "team-1", LinearIssueLabels()
+            ),
+            "change_issue_label",
+        ),
+    ],
+)
+def test_tracker_lifecycle_rejects_same_external_id_from_another_connection(
+    source, adapter_factory, transition_method
+):
+    client = Mock(connection_id="workspace-1")
+    setattr(client, transition_method, AsyncMock() if source == "jira" else Mock())
+    lifecycle = adapter_factory(client)
+    item = RunIdentity(source, "workspace-2", "same-issue-id")
+
+    with pytest.raises(ValueError, match="another connection"):
+        asyncio.run(
+            lifecycle.transition(item, TrackerState.READY, TrackerState.PROCESSING)
+        )
+
+    getattr(client, transition_method).assert_not_called()

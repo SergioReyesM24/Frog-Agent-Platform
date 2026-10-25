@@ -18,7 +18,8 @@ from app.storage.persistence import RunStore
 @pytest.fixture
 def publication_store(tmp_path):
     store = RunStore(tmp_path / "publication.db")
-    spec = {"base_branch": "main", "branch_name": "agent/TASK-1", "work_item": {
+    spec = {"base_branch": "main", "branch_name": "agent/TASK-1", "repository": "service",
+            "repository_url": "https://bitbucket.test/scm/APP/repo.git", "work_item": {
         "external_id": "TASK-1", "title": "Fix", "description": "Fix the issue", "kind": "change",
     }}
     store.create_task_execution("exec", RunIdentity("linear", "test", "TASK-1"), 1, "a" * 40, spec)
@@ -81,6 +82,111 @@ def test_github_adopts_remote_pr_after_database_confirmation_is_lost(publication
     assert len(posts) == 1
     assert result.identity.pull_request_id == "17"
     assert publication_store.get_task_execution("exec")["pull_request"]["url"] == result.url
+
+
+def test_bitbucket_adopts_remote_pr_after_database_confirmation_is_lost(publication_store, monkeypatch):
+    outcome(publication_store, "PASS", "SUCCESS")
+    pulls = []
+    posts = []
+    real_client = httpx.Client
+
+    def api(request):
+        if request.url.path.endswith("application-properties"):
+            return httpx.Response(200, json={"version": "9.2.0"})
+        if request.method == "GET":
+            return httpx.Response(200, json={"values": pulls, "isLastPage": True})
+        payload = json.loads(request.content)
+        posts.append(payload)
+        pull = {**payload, "id": 17, "links": {"self": [{
+            "href": "https://bitbucket.test/projects/APP/repos/repo/pull-requests/17"
+        }]}}
+        pulls.append(pull)
+        return httpx.Response(201, json=pull)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(api), **kwargs))
+    publisher = BitbucketClient("https://bitbucket.test", BitbucketCredentials("user", "test-token"))
+    with (
+        patch.object(publication_store, "save_execution_pull_request", side_effect=OSError("DB unavailable")),
+        pytest.raises(OSError),
+    ):
+        ensure_execution_pull_request(publication_store, "exec", publisher, "APP/repo")
+    assert publication_store.get_task_execution("exec")["pull_request"] is None
+
+    result = ensure_execution_pull_request(publication_store, "exec", publisher, "APP/repo")
+    assert len(posts) == 1
+    assert result.identity.pull_request_id == "17"
+    assert result.identity.connection_id == "https://bitbucket.test"
+    assert publication_store.get_task_execution("exec")["pull_request"]["url"] == result.url
+
+
+def test_review_pr_id_is_scoped_to_connection_and_survives_store_reopen(tmp_path):
+    from app.reviews.contracts import PullRequestIdentity
+
+    path = tmp_path / "review-identities.db"
+    first_identity = PullRequestIdentity("github_pr", "github-one", "owner/repo", "17")
+    second_identity = PullRequestIdentity("github_pr", "github-two", "owner/repo", "17")
+    snapshot = {"head_sha": "a" * 40, "base_sha": "b" * 40}
+    store = RunStore(path)
+    store.create_review_execution("review-one", first_identity, 1, {
+        "snapshot": snapshot, "workflow_version": "v1", "repository_url": "https://github.test/owner/repo.git",
+    })
+    store.create_review_execution("review-two", second_identity, 1, {
+        "snapshot": snapshot, "workflow_version": "v1", "repository_url": "https://github.test/owner/repo.git",
+    })
+    store.close()
+
+    reopened = RunStore(path)
+    try:
+        query = {"snapshot_input": snapshot, "workflow_version": "v1",
+                 "repository_url": "https://github.test/owner/repo.git"}
+        first = reopened.latest_review_execution(first_identity, **query)
+        second = reopened.latest_review_execution(second_identity, **query)
+        assert first["execution_id"] == "review-one"
+        assert first["connection_id"] == "github-one"
+        assert second["execution_id"] == "review-two"
+        assert second["connection_id"] == "github-two"
+    finally:
+        reopened.close()
+
+
+def test_configured_bitbucket_repository_overrides_github_fallback(publication_store, monkeypatch):
+    from app.integrations.forges.publication import publish_configured_pull_request
+
+    outcome(publication_store, "PASS", "SUCCESS")
+    requests = []
+    real_client = httpx.Client
+
+    def api(request):
+        requests.append(request)
+        if request.url.path.endswith("application-properties"):
+            return httpx.Response(200, json={"version": "9.2.0"})
+        if request.method == "GET":
+            return httpx.Response(200, json={"values": [], "isLastPage": True})
+        payload = json.loads(request.content)
+        pull = {**payload, "id": 23, "links": {"self": [{
+            "href": "https://bitbucket.test/projects/APP/repos/repo/pull-requests/23"
+        }]}}
+        return httpx.Response(201, json=pull)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(api), **kwargs))
+    monkeypatch.setenv("BITBUCKET_USERNAME", "user")
+    monkeypatch.setenv("BITBUCKET_API_TOKEN", "test-token")
+    configuration = {
+        "repositories": {"service": {"pull_request": {
+            "provider": "bitbucket", "base_url": "https://bitbucket.test",
+            "project": "APP", "repository": "repo",
+        }}},
+        "github": {"owner": "fallback", "repository": "repo", "token_env": "MISSING_GITHUB_TOKEN"},
+    }
+
+    publish_configured_pull_request(configuration, publication_store, "exec")
+
+    saved = publication_store.get_task_execution("exec")["pull_request"]
+    assert saved["identity"] == {
+        "source": "bitbucket_pr", "connection_id": "https://bitbucket.test",
+        "repository_id": "APP/repo", "pull_request_id": "23",
+    }
+    assert requests and all(request.url.host == "bitbucket.test" for request in requests)
 
 
 def test_bug_policy_blocks_pr_even_if_failed_changes_were_pushed(publication_store):

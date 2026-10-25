@@ -16,6 +16,7 @@
 - [Crear tareas y ejecutar agentes mediante la API propia](guides/native-tasks-api.md).
 
 - [Matriz de soporte: recorridos reales, simulados y pendientes](guides/support-matrix.md).
+- [Añadir un adaptador: contratos, composición y reintentos](guides/adding-an-adapter.md).
 - [Docker para dependencias y tests](guides/docker-repositories.md).
 - [Docker para AgentRunner y workflows completos](guides/docker-agent-runner.md).
 - [Kubernetes: configuración, aislamiento y E2E](guides/kubernetes.md).
