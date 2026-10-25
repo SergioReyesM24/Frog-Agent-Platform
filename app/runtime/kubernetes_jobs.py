@@ -36,6 +36,7 @@ class KubernetesJobSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     namespace: str = Field(default="frog-runners", pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
     context: str | None = None
+    node_selector: dict[str, str] = Field(default_factory=dict)
     max_concurrent_jobs: int = Field(default=4, ge=1)
     image_pull_policy: Literal["Always", "IfNotPresent", "Never"] = "IfNotPresent"
     image_pull_secrets: list[str] = Field(default_factory=list)
@@ -213,6 +214,10 @@ class KubernetesJobs:
                              }],
                          }}},
             }
+            if self.settings.node_selector:
+                body["spec"]["template"]["spec"]["nodeSelector"] = dict(
+                    self.settings.node_selector
+                )
             if kind == "task":
                 body["metadata"]["annotations"][LABEL + "checkpoint-delivery"] = "http-v1"
                 body["spec"].pop("activeDeadlineSeconds", None)

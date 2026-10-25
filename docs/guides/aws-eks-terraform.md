@@ -145,17 +145,23 @@ Copy-Item deploy/kubernetes/config.example.json deploy/kubernetes/config.dev.jso
 
 Edita el archivo para incluir la configuración funcional real: conexiones de Linear y GitHub, repositorio y SHA/base branch, workflows, modelo/deployment Azure, mapeo de secretos y límites. La configuración contiene nombres de variables y referencias Kubernetes, nunca los valores de las credenciales. Mantén `agent_runner.backend` y `review_runner.backend` en `kubernetes`, y el namespace `frog-runners` para ambos.
 
-Una vez creados todos los Secrets necesarios, publica imágenes y aplica Frog:
+Una vez creados todos los Secrets necesarios, publica imágenes y aplica Frog. Para conservar el kubeconfig global, pasa el archivo dedicado y su contexto explícito:
 
 ```powershell
-./scripts/Publish-FrogEcrImages.ps1 -Apply -ConfigPath deploy/kubernetes/config.dev.json
+$kubeconfigPath = [System.IO.Path]::GetFullPath('docs_local/h2_20261025/private/kubeconfig.yaml')
+$expectedContext = 'frog-dev-h2'
+./scripts/Publish-FrogEcrImages.ps1 -Apply `
+  -ConfigPath deploy/kubernetes/config.dev.json `
+  -KubeconfigPath $kubeconfigPath -ExpectedContext $expectedContext
 ```
 
-El script aplica namespaces, habilita el Network Policy Controller de EKS Auto Mode, valida que existan el Secret de base de datos y los Secrets de runners referenciados, genera el ConfigMap `frog-config` sin valores secretos y aplica Service, Deployment, RBAC y NetworkPolicy. El manifiesto temporal usa el tag ECR; no cambia los archivos versionados.
+El script aplica namespaces y activa el Network Policy Controller de EKS Auto Mode. Antes de configurar Jobs, comprueba que el rol del NodeClass integrado ya tiene una entrada EKS tipo `EC2` con `AmazonEKSAutoNodePolicy` a nivel de cluster; si falta, se detiene sin crear ni modificar IAM. Clona el `spec` efectivo de `NodeClass/default` para conservar el mismo rol, selectors de subnets y security groups, y crea `NodeClass/frog-runners-deny` con `networkPolicy: DefaultDeny`. Después crea el `NodePool/frog-runners-deny` con capacidad on-demand, límite de 4 vCPU, consolidación solo cuando quede vacío y la etiqueta `frog.dev/network-profile=runner-default-deny`.
+
+El publicador añade esa etiqueta como `node_selector` a las configuraciones Kubernetes de tareas, reviews y acciones. También crea un Deployment temporal en JSON y fija solo ese objeto EKS a `karpenter.sh/nodepool=general-purpose`; el manifiesto versionado del Deployment sigue genérico para kind y otros clusters. El script valida que existan el Secret de base de datos y los Secrets de runners referenciados, genera el ConfigMap `frog-config` sin valores secretos y aplica Service, Deployment, RBAC y NetworkPolicy. No añade credenciales a Terraform ni cambia los recursos IAM existentes.
 
 El script también aplica `runners-eks-dns`, una NetworkPolicy que permite TCP/UDP 53 hacia el resolver local de Auto Mode. Su IP se deriva del output `cluster_service_cidr`: para `172.20.0.0/16` corresponde a `172.20.0.10/32`. Auto Mode no utiliza Pods `kube-dns` para este resolver; permitir solo el selector de esos Pods impide resolver nombres cuando entra en vigor la política.
 
-Si prefieres revisar y aplicar cada manifiesto a mano, antes de `network-policy.yaml` aplica `deploy/kubernetes/eks-auto-mode-network-policy.yaml`. EKS Auto Mode requiere ese ConfigMap para hacer cumplir las NetworkPolicy.
+El NodeClass y NodePool aislados dependen del role y selectors reales del NodeClass integrado; deja que el publicador los derive y verifique. Si aplicas otros recursos a mano, antes de `network-policy.yaml` aplica `deploy/kubernetes/eks-auto-mode-network-policy.yaml`; EKS Auto Mode requiere ese ConfigMap para hacer cumplir las NetworkPolicy.
 
 ## Validar el despliegue
 
@@ -177,7 +183,7 @@ Las dos primeras comprobaciones de RBAC deben responder `yes`; la lectura de Sec
 
 La regla AWS del Security Group de RDS acepta PostgreSQL desde el Security Group primario de EKS. En EKS Auto Mode ese es un límite de red del cluster, no un Security Group individual del Pod. La política Kubernetes de `frog-runners`, aplicada por el controlador Auto Mode, permite control plane, DNS y HTTPS público, y deniega ingress y destinos privados como PostgreSQL. Los Jobs tampoco tienen credenciales de base de datos. Verifica la aplicación real de la política en el cluster; no concluyas aislamiento solo por ver el YAML. El egress HTTPS de runners permite direcciones públicas en 443, sin allowlist FQDN.
 
-En la validación real de este entorno dev se observó una ventana inicial en la que un Job recién arrancado podía conectar con RDS antes de converger la política. El NodeClass integrado usa `networkPolicy: DefaultAllow`. Una vez aplicada la política, se verificó bloqueo de PostgreSQL y acceso permitido a DNS, Frog y HTTPS público desde un worker. Esto no acredita aislamiento desde el primer paquete: para exigirlo hay que preparar y validar un NodeClass/NodePool con comportamiento inicial restrictivo y reglas explícitas para todos sus workloads. No se ha cambiado el NodeClass integrado en este despliegue.
+En la validación real de este entorno dev se observó una ventana inicial en la que un Job recién arrancado podía conectar con RDS antes de converger la política: el NodeClass integrado usa `networkPolicy: DefaultAllow`. El publicador prepara ahora un pool separado `frog-runners-deny` con `DefaultDeny`; el NodeClass integrado permanece intacto. Hasta aplicar este cambio y pasar la prueba en un nodo nuevo asignado a ese pool, el bloqueo observado después de la convergencia no acredita aislamiento desde el primer paquete. Los Pods deben quedar en `DefaultDeny` desde el inicio y recuperar solo DNS, control plane y HTTPS que permite la NetworkPolicy actual. La regla HTTPS permite destinos públicos TCP/443 sin allowlist FQDN.
 
 Prueba la conectividad a RDS observando la disponibilidad y los logs del control plane, no copiando la contraseña a un cliente local:
 

@@ -6,7 +6,7 @@ Se utiliza el [cliente Python oficial](https://github.com/kubernetes-client/pyth
 
 Construir Dockerfile.runner y Dockerfile.control-plane; publicar una imagen por versión, nunca por ticket. Fusionar [config.example.json](../../deploy/kubernetes/config.example.json) con repositorios, workflows, agentes y conexiones actuales. Es un fragmento, no una instalación lista con proveedores configurados.
 
-Seleccionar `agent_runner.backend: "kubernetes"`. Ese backend ejecuta también las acciones manuales de `/repositories` como Jobs `repository-action`. Si se omite `review_runner.backend`, las reviews heredan el backend de tareas. Cada bloque `kubernetes` configura namespace, context opcional para desarrollo, image_pull_policy, image_pull_secrets, secrets (variable → name/key), requests, limits y max_concurrent_jobs (4 por defecto).
+Seleccionar `agent_runner.backend: "kubernetes"`. Ese backend ejecuta también las acciones manuales de `/repositories` como Jobs `repository-action`. Si se omite `review_runner.backend`, las reviews heredan el backend de tareas. Cada bloque `kubernetes` configura namespace, context opcional para desarrollo, un `node_selector` opcional, image_pull_policy, image_pull_secrets, secrets (variable → name/key), requests, limits y max_concurrent_jobs (4 por defecto). El selector se copia al Pod de cada Job; si se omite, el scheduler aplica las reglas normales del cluster.
 
 Para una acción manual, las referencias worker pueden separar lectura y escritura Git:
 

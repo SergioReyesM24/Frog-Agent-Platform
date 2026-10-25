@@ -110,12 +110,29 @@ def test_launch_adopts_after_create_response_loss_and_has_portable_identity(jobs
     handle = launch(jobs)
     assert handle == launch(jobs)
     assert jobs.batch.creates == 1
+    assert "nodeSelector" not in jobs.batch.body["spec"]["template"]["spec"]
     assert handle.runtime_id.startswith("frog-runners/frog-task-")
     assert set(handle.metadata) == {
         "namespace", "event_token", "created_at", "timeout_seconds", "checkpoint_delivery"
     }
     assert jobs.find("review", "test-execution", 1) is None
     assert jobs.find("task", "test-execution", 2) is None
+
+
+@pytest.mark.parametrize("kind", ["task", "review", "repository-action"])
+def test_job_uses_configured_node_selector_and_adopts_same_job(jobs, kind):
+    selector = {"frog.dev/network-profile": "runner-default-deny"}
+    jobs.settings = KubernetesJobSettings(node_selector=selector)
+    jobs.batch.lost_response = True
+
+    handle = launch(jobs, kind=kind, identity=f"{kind}-selector-test")
+
+    assert handle == launch(jobs, kind=kind, identity=f"{kind}-selector-test")
+    assert jobs.batch.creates == 1
+    assert (
+        jobs.batch.body["spec"]["template"]["spec"]["nodeSelector"]
+        == selector
+    )
 
 
 def test_repository_action_job_uses_its_own_worker_contract_and_secret_allowlist(jobs):

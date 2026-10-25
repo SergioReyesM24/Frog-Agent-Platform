@@ -141,7 +141,7 @@ La alpha no necesita esperar a evaluaciones, EKS o todos los lenguajes: deberá 
 - [ ] **H2-02** Desplegar imágenes versionadas, PostgreSQL/RDS y una réplica del control plane; verificar backups/restauración y permisos efectivos. Avance 25/10/2026: [despliegue](docs/validation/h2-deployment-2026-10-25.md), imágenes ECR inmutables de `da64653`, RDS privado/cifrado con backup de un día y Frog `Recreate` con una réplica lista; health HTTP 200, conexión a RDS y RBAC efectivo PASS. Configuración/Secrets cargados con scope exacto de pruebas. Falta la restauración con verificación de datos; no se cierra por readiness.
 - [ ] **H2-03** Repetir el golden externo Docker en EKS con tracker, forge y CLI reales: tareas, revisión, continuación y PR. Distinguir cualquier paso manual del automático.
 - [ ] **H2-04** Probar caída del control plane durante ejecución y durante entrega del checkpoint, recuperación del mismo Job y ausencia de PRs/comentarios duplicados.
-- [ ] **H2-05** Verificar cancelación, timeout, OOM, cleanup y aislamiento de red efectivo con el CNI elegido. La validación de esquema de NetworkPolicy en kind no demuestra aislamiento.
+- [ ] **H2-05** Verificar cancelación, timeout, OOM, cleanup y aislamiento de red efectivo con el CNI elegido. La validación de esquema de NetworkPolicy en kind no demuestra aislamiento. Avance 25/10: probe real FAIL por acceso a RDS durante ~1 s con DefaultAllow; [corrección del arranque](docs/validation/h2-runner-default-deny-2026-10-25.md), selector Kubernetes y pool DefaultDeny preparados, 66 tests/9 subtests y dry-runs del servidor PASS. Falta desplegar y probar nodo nuevo, además de los escenarios de lifecycle; golden detenido hasta pasar la red.
 - [ ] **H2-06** Publicar informe con versiones, SHAs, costes medidos, límites, recursos retirados y recursos conservados. No habilitar múltiples réplicas como parte de este hito.
 
 **Cierre:** golden externo cloud trazable, recuperación y limpieza probadas; siguen explícitos los límites de una réplica.
@@ -260,7 +260,7 @@ Cada grupo requiere demanda y alcance propios; no es requisito para la primera a
 |---|---|---|---|
 | D01 | Capacidad y presupuesto | Horas semanales, personas y tope de gasto por acordar; no inventar fechas. | Estimación |
 | D02 — RESUELTA | Primer stack fuera de la imagen común | Node/TypeScript + Go, confirmados por el usuario el 25/10/2026; Go sin añadirlo al runner común. [Piloto](docs/architecture/polyglot-pilot.md). | H1-05/06 cerrados; imagen derivada por proyecto aceptada |
-| D03 | Integración corporativa | URL+SHA aportados, observar CI/CD o dispararlo. Disponibilidad **todavía no clara**, confirmado por usuario. Descubrir antes de diseñar proveedor. | H3-02 |
+| D03 — DEMO ELEGIDA | Primer entorno evaluable | El usuario elige una aplicación demo controlada el 25/10. La integración corporativa sigue sin acceso confirmado; H3 concretará endpoint/SHA de la demo al retomarse, sin proveedor genérico anticipado. | H3 pendiente de reanudación |
 | D04 | Primera evaluación | API/HTTP, navegador o comportamiento conversacional. Recomendada: la prueba determinista más corta que detecte el problema real del piloto. | H4-01 |
 | D05 | Licencia y oferta | MIT/Apache-2.0 u otra elección revisada; alcance comercial y distribución por acordar. | Publicación H5 |
 | D06 | Próxima integración real | Aplazada por el usuario el 25/10/2026: no existe necesidad real ahora. GitLab no es requisito de alpha; se retoma al existir demanda. | H1-02/03 diferidos |
@@ -272,6 +272,8 @@ Cada grupo requiere demanda y alcance propios; no es requisito para la primera a
 ## Orden de continuación confirmado
 
 **Actualización del 25/10:** seguir el orden del roadmap, retomado por instrucción del usuario en H1-01. H8 ya está completado y no cambia esta secuencia. La auditoría previa de H5 es preparatoria; no se hará público el repositorio ni se reescribirá su historial por continuar este plan.
+
+**Instrucción posterior del 25/10:** terminar H2, guardar sus resultados con commit/push y parar antes de H3. La aplicación demo queda elegida para H3 cuando el usuario reanude; no se inicia por cerrar H2.
 
 1. **H1-01, cerrado:** inventario de capacidades, Protocols, consumidores y publicación de PR.
 2. **H1-02, diferido:** el usuario confirma el 25/10 que no existe necesidad real de otro proveedor.
