@@ -13,8 +13,8 @@ Python mantiene su regresión. Java queda fuera del alcance de este piloto. Las 
 
 H1-06 compara imagen del runner con herramientas del proyecto y validación separada coordinada por el control plane. Debe cubrir tanto tests/build como la posibilidad del agente de usar herramientas al editar, sin acceso al daemon Docker ni credenciales administrativas.
 
-La [comparación H1-06](polyglot-execution-options.md) recomienda una imagen derivada por proyecto; el acuerdo de arquitectura sigue pendiente antes de implementar. Si se adopta, H1-07 deberá registrar el alcance de D09 para ese diseño antes de crear transporte entre runtimes.
+La [comparación H1-06](polyglot-execution-options.md) recomienda una imagen derivada por proyecto, aceptada por el usuario el 25/10/2026.
 
-Antes de implementar, H1-07 resuelve D09: transferir exactamente los cambios sin commit entre el agente y el entorno de validación, incluidos tests RED/GREEN. El resultado debe quedar vinculado al contenido validado, ejecución e intento. Una huella de `WorktreeSnapshot` no proporciona ese contenido.
+[H1-07 resuelve D09 para este diseño](polyglot-workspace-decision.md): agente y validación comparten checkout y runtime, incluidos los cambios sin commit de RED/GREEN. No se implementa transferencia entre validadores ni se presenta la huella `WorktreeSnapshot` como contenido portable. Ese transporte se difiere hasta que exista un consumidor separado.
 
 H1-08/09 implementan y prueban el diseño acordado; H1-10/11 aportan evidencia real y actualizan la matriz de soporte. H1-05 no cambia contratos, configuración de producción, dependencias ni Protocols.

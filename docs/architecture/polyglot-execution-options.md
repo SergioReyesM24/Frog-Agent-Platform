@@ -1,6 +1,6 @@
 # H1-06 — Entorno de proyecto para Node/TypeScript y Go
 
-Fecha: 25/10/2026. Piloto confirmado en [H1-05](polyglot-pilot.md). Este documento compara diseños; la recomendación está pendiente de acuerdo antes de implementar.
+Fecha: 25/10/2026. Piloto confirmado en [H1-05](polyglot-pilot.md). El usuario acepta la opción A, imagen derivada por proyecto. El alcance de workspace queda registrado en [H1-07 / D09](polyglot-workspace-decision.md).
 
 ## Necesidad y estado actual
 
