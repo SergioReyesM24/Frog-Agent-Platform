@@ -17,6 +17,8 @@ El inventario incorpora Q01–Q10, consolidados en `ee41415`. Su [revalidación 
 
 ## Combinaciones con evidencia
 
+Actualización polyglot del 25/10/2026: las filas Node/TypeScript y, cuando exista su informe, Go identifican sus propias versiones y revisión; no sustituyen la evidencia histórica anterior.
+
 | Proveedor y operación | Runtime | CLI / stack relevante | Nivel y alcance demostrado | Evidencia |
 |---|---|---|---|---|
 | API nativa: POST autenticado, admisión idempotente, workflow, tests, push y consulta durable | Docker | CLI sintético configurado; Python + tests de fixture | **Sintético con runtime real.** HTTP, SQLite, Docker y Git reales; sin Jira/Linear, modelo externo ni PR requerida. | [Validación local H8](../validation/native-api-local-2026-10-23.md); `tests/runtime/test_native_docker_integration.py` |
@@ -39,6 +41,7 @@ El inventario incorpora Q01–Q10, consolidados en `ee41415`. Su [revalidación 
 | GitHub/Linear: pruebas de integración Docker con agentes y endpoints simulados | Docker | Agentes sintéticos; APIs locales simuladas; Git real | **Sintético.** Cubre bootstrap, reintento y efectos idempotentes, y no sustituye el golden con cuentas reales. | [guía Docker](docker-agent-runner.md); `tests/runtime/test_docker_runner_integration.py::DockerRunnerIntegrationTest::test_server_restart_reattaches_live_container_without_duplicate_effects` |
 | GitHub/Linear: tarea y review en Kubernetes | Kubernetes Job en kind | Agentes sintéticos; APIs de proveedor simuladas; Git y PostgreSQL reales | **Mixto.** La integración de runtime es real; tracker, forge, reporting y agentes no lo son. | [Kubernetes MVP](../validation/kubernetes-mvp-2026-10-19.md); [guía Kubernetes](kubernetes.md) |
 | Python: comando local y pruebas de repositorio | Local | CLI: no aplica; intérprete Python y runner de proceso reales | **Real histórico** para ejecución de comandos locales; no demuestra un proveedor remoto. | [test de proceso Python](../../tests/workflows/test_workflow_engine.py); [Q06: suite Python](../validation/quality-q06-2026-10-23.md); [perfiles de pruebas](repository-test-profiles.md) |
+| API nativa + GitHub: cambio Node/TypeScript, tests/build, PR y review | Docker | Codex CLI 0.162.1 / Azure gpt-6-luna; Node 20.20.2, TypeScript 5.7.3, Vitest 2.1.8 | **Real histórico, 25/10.** PR #6, 3 tests JUnit y 81 regresiones Python independientes; review remota publicada y replays sin duplicados. Node ya existe en el runner común. | [Golden H1-10 y límites](../validation/h1-10-node-typescript-golden-2026-10-25.md) |
 
 ## Límites y trabajo sin demostrar
 
