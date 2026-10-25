@@ -1,6 +1,6 @@
 # Validación opt-in de conversaciones en EKS
 
-No ejecutada en este hito. Requiere autorización humana expresa para usar el cluster, sus recursos y credenciales. No requiere Terraform ni crea infraestructura AWS. Mantener el control plane en una réplica.
+El [golden real H2](../validation/h2-eks-golden-2026-10-25.md) del 25/10/2026 acreditó las continuaciones y recuperaciones en EKS con integraciones reales. Los fixtures descritos debajo son otro recorrido opt-in y no se presentan como esa evidencia. Para repetirlos se requiere autorización del cluster, sus recursos y credenciales. No requiere Terraform ni crea infraestructura AWS. Mantener el control plane en una réplica.
 
 ## E2E equivalente a kind con fixtures
 

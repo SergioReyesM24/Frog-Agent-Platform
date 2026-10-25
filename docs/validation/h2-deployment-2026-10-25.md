@@ -1,8 +1,10 @@
 # Despliegue de infraestructura H2 — 25/10/2026
 
-## Estado
+## Corte histórico del despliegue inicial
 
-El sustrato AWS y el control plane de una réplica están desplegados en `eu-west-1` con el perfil local `frog-dev`. Esto deja preparado el entorno para las validaciones H2; **no cierra H2 ni acredita el golden**.
+Este documento conserva la evidencia del primer despliegue. El [golden H2](h2-eks-golden-2026-10-25.md) utilizó después imágenes del código 97dbf11 y terminó correctamente; [EKS fue retirado](h2-teardown-2026-10-25.md) al cierre. RDS y el resto se conservaron por indicación del usuario.
+
+En este corte, el sustrato AWS y el control plane de una réplica estaban desplegados en `eu-west-1` con el perfil local `frog-dev`. Esto deja preparado el entorno para las validaciones H2; **no cierra H2 ni acredita el golden**.
 
 Terraform terminó con `64 added, 0 changed, 0 destroyed`. El state quedó en serial `384`, con `43` bloques `managed` que contienen `64` instancias. Se consultaron metadatos y recuentos; no se imprimieron valores del state, tfvars ni outputs sensibles. El state activo no contenía instancias `managed` antes del apply; no se usó el backup histórico.
 

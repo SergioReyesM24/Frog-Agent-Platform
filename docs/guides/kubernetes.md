@@ -71,7 +71,7 @@ Se verifican eventos, pruebas, commit/push, resultado durable, análisis manual 
 
 Asegurar retención de logs hasta importar el resultado: la rotación o pérdida de logs puede impedir recovery y requerir intervención.
 
-Queda pendiente el golden E2E con Codex/Azure + Linear/GitHub reales, cuentas/repositorios de prueba y publicación real.
+El [golden EKS del 25/10/2026](../validation/h2-eks-golden-2026-10-25.md) validó Codex/Azure + Linear/GitHub reales, continuación, reviews dirigidas, recuperación, red y cleanup. Distingue los pasos de operador y los límites del tracker/harness; no acredita operación con múltiples réplicas.
 
 Para desplegar este MVP en Amazon EKS con infraestructura reproducible, consulta la [guía de Terraform para AWS/EKS](aws-eks-terraform.md).
 

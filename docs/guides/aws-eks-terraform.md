@@ -244,7 +244,11 @@ terraform -chdir=infra/terraform/environments/dev destroy
 
 Con `postgres_skip_final_snapshot=true`, la base y sus datos se eliminan sin snapshot. ECR tiene `force_delete=true`, así que elimina las imágenes restantes. Terraform también elimina la VPC, NAT, EKS, roles, repositorios, RDS, Secret gestionado por RDS y log group. Revisa los recursos facturables que AWS aún muestre antes de cerrar el trabajo.
 
-Este entorno no ofrece producción HA. Siguen pendientes: más de una réplica del control plane, claims/leases/fencing, transporte HTTP/ACK para eventos, cold resume, Helm, Ingress/ALB, storage de artifacts y golden E2E con integraciones reales. Los nodos Auto Mode pueden actualizarse/reciclarse durante la vida del entorno.
+Si se conserva RDS al retirar solo EKS, no aplicar directamente un destroy dirigido al módulo: el ingress inline de PostgreSQL referencia el SG primario del cluster y puede arrastrar RDS. En H2 se separó temporalmente esa única regla, se revisó/aplicó un plan normal completo con solo ese cambio (para actualizar también las dependencias persistidas), y luego se generó un nuevo destroy dirigido cuyo alcance contenía exclusivamente objetos del módulo EKS. El override se retiró al acabar; no se editó el state manualmente. [Planes, guards y resultado](../validation/h2-teardown-2026-10-25.md). Conservar RDS/NAT/ECR implica conservar sus costes.
+
+El [golden H2](../validation/h2-eks-golden-2026-10-25.md) ya validó las integraciones reales, con admisión y reviews iniciadas por operador dentro del scope acotado. El descubrimiento automático del paso 6 debe verificarse aparte cuando se configure ese poller.
+
+Este entorno no ofrece producción HA. Siguen pendientes: más de una réplica del control plane, claims/leases/fencing, transporte HTTP/ACK para eventos, cold resume, Helm, Ingress/ALB y storage de artifacts. Los nodos Auto Mode pueden actualizarse/reciclarse durante la vida del entorno.
 
 ## Referencias AWS
 
