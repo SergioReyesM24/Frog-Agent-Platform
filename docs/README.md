@@ -5,6 +5,7 @@
 ## Arquitectura
 
 - [Estructura del proyecto y ubicación de nuevas capacidades](architecture/estructura-proyecto.md).
+- [H1-01: inventario de capacidades, Protocols y consumidores](architecture/capabilities-protocols-inventory-2026-10-25.md).
 - [Runtimes local, Docker y Kubernetes](architecture/agent-runner.md).
 - [Contrato y diseño de tareas nativas por API](architecture/native-tasks-api.md).
 - [Estado del desacoplamiento y criterios de aceptación](architecture/estado-desacoplamiento.md).

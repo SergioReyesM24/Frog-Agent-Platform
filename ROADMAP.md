@@ -1,12 +1,14 @@
 # Roadmap de Frog Agent Platform
 
-Última revisión: **23 de octubre de 2026**. Documento de trabajo vivo.
+Última revisión: **25 de octubre de 2026**. Documento de trabajo vivo.
 
 Objetivo: convertir Frog en una plataforma que ejecuta cambios mediante agentes, los valida y reúne evidencia para revisarlos, aprovechando las herramientas y la infraestructura de cada organización.
 
 **Prioridad confirmada:** alpha pública y piloto interno en paralelo. La disponibilidad de una pipeline corporativa que entregue endpoint y SHA todavía está por aclarar. El piloto comenzará por descubrir esa integración; no se presupone acceso ni se bloquea la alpha por ella.
 
 **Capacidad de producto añadida, 23/10/2026:** entrada nativa por API, sin Jira ni Linear. Alcance inicial confirmado por el usuario: crear tareas y lanzar ejecuciones con agentes ya configurados. Se incorpora como H8; crear/configurar agentes mediante API y un tablero de ticketing completo quedan fuera del primer alcance.
+
+**Orden de trabajo confirmado, 25/10/2026:** continuar H1 desde H1-01 y seguir los puntos del roadmap. La auditoría preparatoria de H5 ya realizada no adelanta publicación, cambio de visibilidad ni quickstart respecto a H1.
 
 ## Visión técnica compartida
 
@@ -111,7 +113,7 @@ La alpha no necesita esperar a evaluaciones, EKS o todos los lenguajes: deberá 
 
 **Criterio de aceptación:** incorporar un proveedor para una capacidad ya soportada no exige modificar dominio, persistencia, workflows ni ejecución compartida. Los cambios de producción quedan en adaptador, configuración y composition root; las pruebas y documentación acompañan esos cambios. La selección explícita de proveedores sigue permitida en composición. H1-02/03 pueden posponerse si no existe una ampliación real; no bloquean el golden polyglot ni el quickstart.
 
-- [ ] **H1-01** Inventariar las capacidades y Protocols existentes y sus consumidores. Revisar selección/publicación de PR y dependencias de proveedores; no tratar los imports de composición como defectos por sí mismos.
+- [x] **H1-01** Inventariar las capacidades y Protocols existentes y sus consumidores. Revisar selección/publicación de PR y dependencias de proveedores; no tratar los imports de composición como defectos por sí mismos. Evidencia: [inventario de capacidades y Protocols](docs/architecture/capabilities-protocols-inventory-2026-10-25.md), 25/10/2026: 24 Protocols contrastados con AST, implementaciones/consumidores actuales, recorrido de publicación de PR y dependencias que revisar solo ante una ampliación real. 38 regresiones dirigidas PASS; sin cambios de código ni Protocols nuevos.
 - [ ] **H1-02** Identificar una ampliación real que demuestre extensibilidad. GitLab es candidato por confirmar; no construirlo solo para justificar una abstracción.
 - [ ] **H1-03** Para esa ampliación, documentar qué cambia en adaptador/configuración/composición y qué reglas neutrales deben conservarse. Corregir únicamente acoplamientos que impidan el caso real.
 - [ ] **H1-04** Añadir regresiones de las capacidades afectadas de GitHub/Bitbucket y Jira/Linear, incluidas identidades de conexión y publicación idempotente. Publicar una guía para añadir un adaptador con esas fronteras.
@@ -250,18 +252,17 @@ Cada grupo requiere demanda y alcance propios; no es requisito para la primera a
 | D09 | Workspace exacto entre runtimes | SHA base + patch y contenido adicional frente a snapshot de contenido reconstruible; revisar `WorktreeSnapshot` antes de crear un modelo. Recomendación: elegir por fidelidad y complejidad en los dos runtimes reales, sin forzar commits para validar RED/GREEN. | H1-07/08 |
 | D10 | Límite comprobable core/composición | Clasificar módulos por responsabilidad y automatizar imports prohibidos en H1-12; permitir proveedores solo en adaptadores y composición/fábricas identificadas. No excluir todo `runtime` por contener selección de backends. | Cierre de frontera H1 |
 
-## Próxima tanda propuesta
+## Orden de continuación confirmado
 
-**Actualización del 23/10:** H8 completado con API nativa y golden real Docker/Codex/Azure/GitHub en Prueba-codex. La siguiente tanda retoma preparación OSS y quickstart; no se presupone una nueva integración externa. H0-06 conserva 18 avisos auditados tras Q11, pendientes de decisión semántica o deuda de release.
+**Actualización del 25/10:** seguir el orden del roadmap, retomado por instrucción del usuario en H1-01. H8 ya está completado y no cambia esta secuencia. La auditoría previa de H5 es preparatoria; no se hará público el repositorio ni se reescribirá su historial por continuar este plan.
 
-1. **Baseline y matriz de soporte:** H0-05/07; acordar recursos y caso real de H0-03/04 para estimar y elegir el segundo stack, sin frenar el inventario.
-2. **Preparación OSS inmediata:** H5-02/03, decisión provisional de licencia y diagnóstico de contenido/historial publicable. Empezar el quickstart H5-05 antes que otro proveedor; cerrar la licencia definitiva antes de publicar.
-3. **Diseño de workspace y validación remota:** H1-06/07 y D09; concretar también la frontera core/composición y su test H1-12. Implementar H1-08/09 después de acordar el diseño.
-4. **Golden Node/TypeScript remoto:** H1-10, primera comprobación del recorrido adicional.
-5. **Segundo stack ausente del runner común:** H1-11, prueba decisiva de desacoplamiento de toolchain.
-6. **Golden externo EKS:** H2, con el runtime elegido y alcance explícito.
-7. **En paralelo desde ahora:** descubrir el CI/CD corporativo en H3-01 y avanzar alpha/piloto dentro del límite de trabajo en curso. No esperar a EKS para publicar una alpha de alcance ya demostrado.
-8. **Cuando el CI/CD esté entendido:** implementar H3 y después H4; ampliar según evidencia del piloto.
+1. **H1-01, cerrado:** inventario de capacidades, Protocols, consumidores y publicación de PR.
+2. **H1-02:** confirmar una ampliación real. GitLab sigue siendo candidato sin requisito confirmado; no implementarlo para justificar una abstracción. Si no existe demanda, documentar el aplazamiento permitido por el propio hito.
+3. **H1-03:** acotar los cambios de esa ampliación y corregir solo los acoplamientos que la impidan; se aplaza junto con H1-02 si no hay caso real.
+4. **H1-04 y H1-12, en su posición dentro de H1:** regresiones/guía de adaptadores y prueba arquitectónica de imports, preservando composición legítima.
+5. **H1-05 a H1-11:** stack adicional, comparación de diseños, decisión D09, implementación y validaciones polyglot. Resolver las decisiones de arquitectura antes de codificar sus alternativas.
+6. **H2 y siguientes:** continuar por sus hitos y dependencias. Cuenta/presupuesto EKS, CI/CD corporativo y demás decisiones pendientes requieren datos reales; no se presuponen accesos ni se crean integraciones hipotéticas.
+7. **H5 cuando corresponda:** retomar producto/publicación/quickstart. El diagnóstico ya realizado se conserva; licencia y tratamiento del historial no son una autorización de publicación.
 
 Revisión del 22/10/2026: incorporado el segundo texto de feedback; se mantienen los IDs anteriores y se añade H1-12. El test arquitectónico, el snapshot portable y el quickstart siguen pendientes de implementación.
 
