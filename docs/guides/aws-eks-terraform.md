@@ -37,7 +37,7 @@ Copy-Item infra/terraform/environments/dev/terraform.tfvars.example `
 Edita `terraform.tfvars` antes de continuar:
 
 - Cambia `aws_region` por la región elegida.
-- Sustituye `203.0.113.10/32` por la IP pública de salida del operador en formato `/32`. El ejemplo no deja el endpoint Kubernetes abierto a Internet. No uses `0.0.0.0/0`.
+- Sustituye `203.0.113.10/32` por uno o más CIDR IPv4 restringidos que cubran el acceso administrativo necesario. `/32` es un ejemplo para una IP; también se admiten prefijos IPv4 más amplios. No uses `0.0.0.0/0`.
 - Deja `availability_zones = []` para seleccionar dos AZ disponibles o indica al menos dos AZ distintas.
 - Revisa clase, almacenamiento y retención de backups de RDS.
 - `postgres_skip_final_snapshot = true` descarta los datos al destruir. El ejemplo lo activa deliberadamente para el entorno desechable; ponlo en `false` si quieres snapshot final y establece entonces cómo vas a borrar ese snapshot después.

@@ -137,7 +137,7 @@ La alpha no necesita esperar a evaluaciones, EKS o todos los lenguajes: deberá 
 
 ## H2 — Golden cloud en EKS
 
-- [ ] **H2-01** Confirmar cuenta, región, presupuesto, acceso a Git/modelos y alcance de red. Preparar infraestructura existente y almacenamiento seguro del state; revisar el plan antes de desplegar recursos facturables.
+- [ ] **H2-01** Confirmar cuenta, región, presupuesto, acceso a Git/modelos y alcance de red. Preparar infraestructura existente y almacenamiento seguro del state; revisar el plan antes de desplegar recursos facturables. Avance 25/10/2026: [preflight EKS](docs/validation/h2-preflight-2026-10-25.md), perfil `frog-dev` autenticado, cuenta FREE activa y región `eu-west-1`; state activo vacío y plan nuevo de 64 altas, sin modificaciones ni bajas. Validación de CIDRs corregida con 8 pruebas Terraform offline PASS. El usuario autoriza desplegar los recursos necesarios manteniendo FREE y prohíbe convertir la cuenta a Paid; faltan comprobar permisos efectivos, endpoint y protección del state antes del cierre.
 - [ ] **H2-02** Desplegar imágenes versionadas, PostgreSQL/RDS y una réplica del control plane; verificar backups/restauración y permisos efectivos.
 - [ ] **H2-03** Repetir el golden externo Docker en EKS con tracker, forge y CLI reales: tareas, revisión, continuación y PR. Distinguir cualquier paso manual del automático.
 - [ ] **H2-04** Probar caída del control plane durante ejecución y durante entrega del checkpoint, recuperación del mismo Job y ausencia de PRs/comentarios duplicados.

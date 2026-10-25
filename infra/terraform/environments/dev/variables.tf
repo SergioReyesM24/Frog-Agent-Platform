@@ -70,14 +70,17 @@ variable "availability_zones" {
 }
 
 variable "cluster_endpoint_public_access_cidrs" {
-  description = "IPv4 CIDRs allowed to reach the Kubernetes API public endpoint. Replace the example with the operator's public IP /32."
+  description = "Restricted IPv4 CIDRs allowed to reach the Kubernetes API public endpoint. The /0 route is not allowed."
   type        = list(string)
 
   validation {
     condition = length(var.cluster_endpoint_public_access_cidrs) > 0 && alltrue([
-      for cidr in var.cluster_endpoint_public_access_cidrs : can(cidrhost(cidr, 0))
+      for cidr in var.cluster_endpoint_public_access_cidrs : (
+        can(cidrnetmask(cidr)) &&
+        try(tonumber(split("/", cidr)[1]) > 0, false)
+      )
     ])
-    error_message = "Provide one or more valid IPv4 CIDRs; do not use 0.0.0.0/0 for the EKS API endpoint."
+    error_message = "Provide one or more valid IPv4 CIDRs with prefixes /1 through /32; do not use 0.0.0.0/0 for the EKS API endpoint."
   }
 }
 
