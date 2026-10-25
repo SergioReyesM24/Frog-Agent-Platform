@@ -15,10 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agents.codex_cli import CodexCliSettings
 from app.agents.policy import CONVERSATION_AGENT_ROLE
 from app.runtime.agent_runner import (
+    DEFAULT_AGENT_RUNNER_IMAGE,
     AgentExecutionSpec,
     DockerAgentRunnerRequest,
     DockerRunnerContext,
     LocalRunnerContext,
+    validate_agent_runner_image,
 )
 from app.runtime.redaction import (
     PACKAGE_ENV_PREFIXES,
@@ -34,7 +36,7 @@ class RemoteTaskSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    image: str = "frog-agent-runner:latest"
+    image: str = DEFAULT_AGENT_RUNNER_IMAGE
     environment: list[str] = Field(default_factory=list)
     ticket_environment: list[str] = Field(default_factory=list)
     git_author_name: str = "Frog Agent"
@@ -57,8 +59,7 @@ class RemoteTaskSettings(BaseModel):
         _validate_environment_names(
             self.ticket_environment, "agent_runner.ticket_environment"
         )
-        if not self.image.strip():
-            raise ValueError("Docker runner image and executable must be nonempty")
+        validate_agent_runner_image(self.image)
         if any(
             not value.strip() or "\n" in value or "\r" in value
             for value in (self.git_author_name, self.git_author_email)

@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Final, Literal, Protocol
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -40,6 +40,42 @@ from app.workflows.models import Workflow
 from app.workflows.tasks import TaskExecutionPlan, TaskReporter
 
 LOGGER = logging.getLogger(__name__)
+
+DEFAULT_AGENT_RUNNER_IMAGE: Final = "frog-agent-runner:latest"
+
+
+def validate_agent_runner_image(value: Any) -> str:
+    """Validate an image reference before passing it as a Docker argument."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("Agent runner image must be a nonempty string")
+    if value.startswith("-") or any(
+        character.isspace() or ord(character) < 32 or 127 <= ord(character) <= 159
+        for character in value
+    ):
+        raise ValueError("Agent runner image must not contain whitespace or control characters and must not start with '-'")
+    return value
+
+
+def _configured_runner_image(
+    configuration: Mapping[str, Any], repository: str
+) -> str | None:
+    settings = configuration.get("agent_runner", {})
+    if not isinstance(settings, Mapping):
+        raise TypeError("agent_runner must be an object")
+    if settings.get("backend", "local") not in {"docker", "kubernetes"}:
+        return None
+
+    repositories = configuration.get("repositories", {})
+    if not isinstance(repositories, Mapping):
+        raise TypeError("repositories must be an object")
+    repository_settings = repositories.get(repository, {})
+    if not isinstance(repository_settings, Mapping):
+        raise TypeError(f"repositories.{repository} must be an object")
+    if "runner_image" in repository_settings:
+        image = repository_settings["runner_image"]
+    else:
+        image = settings.get("image", DEFAULT_AGENT_RUNNER_IMAGE)
+    return validate_agent_runner_image(image)
 
 
 class EvidenceRecordInput(BaseModel):
@@ -305,6 +341,12 @@ class AgentExecutionSpec(BaseModel):
     followup_workspace: FollowupWorkspaceIdentity | None = None
     protected_regression_tests: list[dict[str, str]] = Field(default_factory=list)
     continuation: ConversationContinuation | None = None
+    runner_image: str | None = None
+
+    @field_validator("runner_image")
+    @classmethod
+    def validate_runner_image(cls, value: str | None) -> str | None:
+        return validate_agent_runner_image(value) if value is not None else None
 
     @model_validator(mode="before")
     @classmethod
@@ -359,6 +401,7 @@ class AgentExecutionSpec(BaseModel):
         repository_url = _portable_repository_url(git.url)
         providers = _agent_providers(plan.workflow, configuration, item.kind)
         workflow_version = _workflow_version(plan.workflow)
+        runner_image = _configured_runner_image(configuration, item.repository)
         return cls(
             schema_version=AGENT_EXECUTION_SPEC_SCHEMA_VERSION,
             execution_id=execution_id,
@@ -385,6 +428,7 @@ class AgentExecutionSpec(BaseModel):
             followup_id=plan.followup_id,
             followup_workspace=followup_workspace,
             protected_regression_tests=protected_regression_tests or [],
+            runner_image=runner_image,
         )
 
     def to_task_plan(self) -> TaskExecutionPlan:

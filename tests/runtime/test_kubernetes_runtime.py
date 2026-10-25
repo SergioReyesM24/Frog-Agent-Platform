@@ -295,6 +295,25 @@ def test_kubernetes_task_credentials_use_secret_refs_without_host_values(jobs, t
     store.close()
 
 
+@pytest.mark.parametrize("pinned_image", ["repo-runner:v4", None])
+def test_kubernetes_launch_uses_pinned_image_or_legacy_global_fallback(
+    jobs, tmp_path, execution_context, pinned_image
+):
+    item, spec, local = execution_context
+    spec = spec.model_copy(update={"runner_image": pinned_image})
+    store, _ = prepare_store(tmp_path / "state.db", item, spec)
+    settings = KubernetesRunnerSettings(image="global-runner:latest")
+    runner = KubernetesAgentRunner(
+        {}, tmp_path, settings=settings, jobs=jobs, input_store=store
+    )
+
+    runner.launch(spec, local)
+
+    container = jobs.batch.body["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == (pinned_image or settings.image)
+    store.close()
+
+
 def test_review_channel_rejects_wrong_execution_or_revision():
     spec = _request(_snapshot()).execution
     channel = ReviewResultChannel("token", spec)

@@ -23,6 +23,7 @@
 - [Kubernetes: configuración, aislamiento y E2E](guides/kubernetes.md).
 - [Adaptadores CLI](guides/adaptadores-cli.md).
 - [Perfiles de tests](guides/repository-test-profiles.md).
+- [Imágenes del agente por repositorio y ejemplo Go](guides/project-runner-images.md).
 - [Linear](guides/linear.md).
 
 ## Validación

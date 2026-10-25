@@ -14,6 +14,8 @@ from pathlib import Path
 from threading import Event
 from typing import Any, Literal
 
+from pydantic import Field, field_validator
+
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
@@ -44,6 +46,16 @@ from app.runtime.task_input import (
 class DockerRunnerSettings(RemoteTaskSettings):
     backend: Literal["docker"] = "docker"
     executable: str = "docker"
+    cpus: float = Field(default=2.0, gt=0, allow_inf_nan=False)
+    memory: str = Field(default="4g", min_length=1, max_length=16)
+    pids_limit: int = Field(default=256, gt=0)
+
+    @field_validator("memory")
+    @classmethod
+    def validate_memory_limit(cls, value: str) -> str:
+        if not re.fullmatch(r"[1-9][0-9]*(?:b|k|m|g|kb|mb|gb)?", value, re.IGNORECASE):
+            raise ValueError("Docker memory must be a positive byte count with an optional b/k/m/g unit")
+        return value
 
 
 class DockerAgentRunner:
@@ -110,6 +122,7 @@ class DockerAgentRunner:
         token = secrets.token_urlsafe(24)
         request = self._task_input.prepare(execution, local)
         context = request.docker
+        image = execution.runner_image or self._settings.image
         from app.runtime.input import stage_runtime_input
 
         runtime_token, checkpoint_token = stage_runtime_input(self._input_store, request)
@@ -119,7 +132,7 @@ class DockerAgentRunner:
             "--label", f"frog-agent.attempt={execution.attempt}",
             "--label", f"frog-agent.event-token={token}",
             "--label", "frog-agent.checkpoint-delivery=http-v1",
-            "--env", "FROG_RUNTIME_TOKEN", self._settings.image,
+            "--env", "FROG_RUNTIME_TOKEN", image,
             f"--event-token={token}", "--cancel-file=/tmp/frog-agent-runner-cancel",
             f"--execution-id={execution.execution_id}",
             f"--control-plane-url={self._settings.control_plane_url}",
@@ -127,7 +140,7 @@ class DockerAgentRunner:
         if self._settings.timeout_seconds is not None:
             args.append(f"--execution-timeout-seconds={self._settings.timeout_seconds}")
         if checkpoint_token:
-            image_index = args.index(self._settings.image)
+            image_index = args.index(image)
             args[image_index:image_index] = ["--env", "FROG_CHECKPOINT_TOKEN"]
         environment = os.environ.copy()
         for name in credential_names + self._settings.environment + self._settings.ticket_environment:
@@ -266,6 +279,9 @@ class DockerAgentRunner:
             "--tmpfs", "/workspace:rw,nosuid,nodev,exec,size=8g,uid=10001,gid=10001",
             "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
             "--tmpfs", "/home/runner:rw,nosuid,nodev,size=512m,uid=10001,gid=10001",
+            "--cpus", str(self._settings.cpus),
+            "--memory", self._settings.memory,
+            "--pids-limit", str(self._settings.pids_limit),
             "--env", "PYTHONDONTWRITEBYTECODE=1",
         ]
         for name in dict.fromkeys(context.credential_environment + context.runtime_environment + context.ticket_environment):

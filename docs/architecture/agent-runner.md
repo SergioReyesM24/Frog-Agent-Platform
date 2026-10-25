@@ -6,6 +6,8 @@
 
 El control plane resuelve repositorio/SHA base y persiste `AgentExecutionSpec` antes de crear el runtime. Local conserva su contexto de filesystem. Docker y Kubernetes comparten la preparación del bootstrap en `RemoteTaskInput`; ejecutan `python -m app.runner` con el mismo spec portable. El worker clona, fija el SHA, ejecuta workflow/pruebas, valida y hace commit/push.
 
+Las tareas remotas fijan también `runner_image` en el spec: override `repositories.<alias>.runner_image`, imagen global o default. Docker/Kubernetes respetan esa referencia persistida; los specs v2 históricos sin campo mantienen el fallback global. Una referencia por tag puede cambiar de contenido: usa digest para reproducibilidad. Esto permite [imágenes derivadas por proyecto](../guides/project-runner-images.md) sin cambiar el contrato CLI ni activar Docker anidado. Reviews y acciones conservan sus imágenes independientes.
+
 ### Continuidad Git de tareas remotas
 
 Un container Docker o un Job Kubernetes nuevo no conserva el filesystem del intento anterior; la rama Git remota conserva los commits que sí llegaron a publicarse. Antes de lanzar esos runtimes, el control plane resuelve el nombre exacto de la rama de trabajo y consulta su HEAD remoto. Si no existe, `start_commit_sha` queda fijado a `base_commit_sha`; si existe, queda fijado al SHA observado de esa rama. Ambos valores, junto con `expected_remote_head_sha` y el nombre de rama, se guardan en `AgentExecutionSpec` antes del lanzamiento.

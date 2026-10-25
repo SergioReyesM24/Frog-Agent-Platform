@@ -199,6 +199,10 @@ class DockerAgentRunnerTest(unittest.TestCase):
             self.assertTrue(runner.run(self.execution, self.local, registry=registry))
 
         request = next(request for request in process_runner.requests if request.args[0] == "create")
+        self.assertIn("frog-agent-runner:test", request.args)
+        self.assertEqual(request.args[request.args.index("--cpus") + 1], "2.0")
+        self.assertEqual(request.args[request.args.index("--memory") + 1], "4g")
+        self.assertEqual(request.args[request.args.index("--pids-limit") + 1], "256")
         self.assertEqual(runner.runtime_backend, "docker")
         self.assertEqual(runner.runtime_id, "a" * 64)
         docker_request = process_runner.request_data
@@ -236,6 +240,55 @@ class DockerAgentRunnerTest(unittest.TestCase):
         )
         self.assertIn("host.docker.internal:host-gateway", request.args)
         self.assertNotIn("--volume", request.args)
+
+    def test_pinned_image_and_resource_limits_are_used_for_docker_create(self):
+        process_runner = _RecordingDockerRunner()
+        execution = self.execution.model_copy(update={"runner_image": "repo-runner:v4"})
+        store = RunStore(self.root / "pinned-image.db")
+        self.addCleanup(store.close)
+        store.create_task_execution(
+            execution.execution_id,
+            RunIdentity("linear", "linear-test", "TASK-1"),
+            execution.attempt,
+            execution.base_commit_sha,
+            execution.model_dump(mode="json"),
+        )
+        process_runner.input_store = store
+        runner = DockerAgentRunner(
+            self.configuration,
+            self.root,
+            settings=DockerRunnerSettings(
+                image="global-runner:latest", cpus=1.5, memory="6g", pids_limit=192
+            ),
+            process_runner=process_runner,
+            environment=self.environment,
+            input_store=store,
+        )
+
+        runner.launch(execution, self.local)
+
+        create_request = next(
+            request for request in process_runner.requests if request.args[0] == "create"
+        )
+        create_args = create_request.args
+        self.assertIn("repo-runner:v4", create_args)
+        self.assertNotIn("global-runner:latest", create_args)
+        self.assertEqual(process_runner.request_data.execution.runner_image, "repo-runner:v4")
+        self.assertEqual(create_args[create_args.index("--cpus") + 1], "1.5")
+        self.assertEqual(create_args[create_args.index("--memory") + 1], "6g")
+        self.assertEqual(create_args[create_args.index("--pids-limit") + 1], "192")
+
+    def test_docker_resource_limits_are_validated(self):
+        for values in (
+            {"cpus": 0},
+            {"cpus": float("inf")},
+            {"memory": "0g"},
+            {"memory": "4 g"},
+            {"memory": "--mount"},
+            {"pids_limit": 0},
+        ):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                DockerRunnerSettings(**values)
 
     def test_persists_docker_backend_and_container_id_on_execution(self):
         process_runner = _RecordingDockerRunner()

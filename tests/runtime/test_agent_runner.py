@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -265,6 +266,92 @@ class AgentExecutionSpecTest(unittest.TestCase):
         self.assertEqual(restored.base_commit_sha, "a" * 40)
         self.assertEqual(restored.execution_id, "execution-1")
 
+    def test_historical_spec_without_runner_image_uses_global_fallback(self):
+        execution, _local = self.input()
+        payload = execution.model_dump(mode="json")
+        payload.pop("runner_image")
+
+        restored = AgentExecutionSpec.model_validate_json(json.dumps(payload))
+
+        self.assertIsNone(restored.runner_image)
+
+    def test_remote_execution_pins_repository_image_or_global_fallback(self):
+        configuration = {
+            **self.configuration,
+            "agent_runner": {"backend": "docker", "image": "global-runner:v3"},
+            "repositories": {
+                "backend": {"runner_image": "backend-runner@sha256:" + "a" * 64},
+                "worker": {"runner_image": "worker-runner:v2"},
+            },
+        }
+
+        def prepare(repository):
+            item = replace(self.item, repository=repository)
+            return AgentExecutionSpec.from_task(
+                item,
+                self.plan,
+                self.git,
+                configuration,
+                base_commit_sha="a" * 40,
+                start_commit_sha="a" * 40,
+                expected_remote_head_sha=None,
+                remote_head_observed=True,
+                execution_id="execution-" + repository,
+                attempt=1,
+            )
+
+        self.assertEqual(
+            prepare("backend").runner_image, "backend-runner@sha256:" + "a" * 64
+        )
+        self.assertEqual(prepare("worker").runner_image, "worker-runner:v2")
+        self.assertEqual(prepare("unconfigured").runner_image, "global-runner:v3")
+
+        default_configuration = {
+            **self.configuration,
+            "agent_runner": {"backend": "kubernetes"},
+        }
+        default_execution = AgentExecutionSpec.from_task(
+            self.item,
+            self.plan,
+            self.git,
+            default_configuration,
+            base_commit_sha="a" * 40,
+            start_commit_sha="a" * 40,
+            expected_remote_head_sha=None,
+            remote_head_observed=True,
+            execution_id="execution-default-image",
+            attempt=1,
+        )
+        restored = AgentExecutionSpec.model_validate_json(default_execution.model_dump_json())
+        self.assertEqual(restored.runner_image, "frog-agent-runner:latest")
+
+    def test_remote_execution_rejects_unsafe_runner_image_references(self):
+        configuration = {
+            **self.configuration,
+            "agent_runner": {"backend": "docker"},
+        }
+        for image in (
+            "", " has-space", "has\t-tab", "has\x01-control", "-option", None, 12
+        ):
+            with self.subTest(image=image):
+                invalid_configuration = {
+                    **configuration,
+                    "repositories": {"backend": {"runner_image": image}},
+                }
+                with self.assertRaises(ValueError):
+                    AgentExecutionSpec.from_task(
+                        self.item,
+                        self.plan,
+                        self.git,
+                        invalid_configuration,
+                        base_commit_sha="a" * 40,
+                        start_commit_sha="a" * 40,
+                        expected_remote_head_sha=None,
+                        remote_head_observed=True,
+                        execution_id="execution-invalid-image",
+                        attempt=1,
+                    )
+
     def test_spec_validates_the_embedded_workflow_version(self):
         execution, _local = self.input()
         payload = execution.model_dump(mode="json")
@@ -468,10 +555,23 @@ class AgentExecutionSpecTest(unittest.TestCase):
         )
 
     def test_portable_contract_is_persisted_before_runner_completion(self):
+        self.configuration["agent_runner"] = {"backend": "docker"}
+        self.configuration["repositories"]["backend"]["runner_image"] = "backend-runner:v4"
         execution, local = self.input()
         store = RunStore(self.root / "runs.db")
         self.addCleanup(store.close)
-        runner = SuccessfulAgentRunner()
+
+        class PersistedSpecRunner(SuccessfulAgentRunner):
+            runtime_backend = "docker"
+
+            def run(inner_self, received_execution, received_local, *, registry=None):
+                row = store.get_task_execution(received_execution.execution_id)
+                inner_self.persisted_image = row["spec"]["runner_image"]
+                return super(PersistedSpecRunner, inner_self).run(
+                    received_execution, received_local, registry=registry
+                )
+
+        runner = PersistedSpecRunner()
 
         self.assertTrue(run_persisted_execution(runner, execution, local, store))
 
@@ -480,6 +580,8 @@ class AgentExecutionSpecTest(unittest.TestCase):
         self.assertEqual(persisted["spec"]["base_commit_sha"], "a" * 40)
         self.assertEqual(persisted["spec"]["start_commit_sha"], "a" * 40)
         self.assertIsNone(persisted["spec"]["expected_remote_head_sha"])
+        self.assertEqual(persisted["spec"]["runner_image"], "backend-runner:v4")
+        self.assertEqual(runner.persisted_image, "backend-runner:v4")
         self.assertNotIn(str(self.root), json.dumps(persisted["spec"]))
         self.assertEqual(runner.received, (execution, local))
         self.assertNotIn("work_item_db_id", persisted["spec"])
