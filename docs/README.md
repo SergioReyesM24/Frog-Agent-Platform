@@ -10,6 +10,7 @@
 - [Piloto polyglot Node/TypeScript + Go](architecture/polyglot-pilot.md) y [comparación de entornos de ejecución](architecture/polyglot-execution-options.md).
 - [Contrato y diseño de tareas nativas por API](architecture/native-tasks-api.md).
 - [H3: observación durable de la demo y verificación de SHA](architecture/demo-environments.md).
+- [H4: evaluación HTTP, resultados y publicación informativa](architecture/demo-evaluation.md).
 - [Estado del desacoplamiento y criterios de aceptación](architecture/estado-desacoplamiento.md).
 - [Auditoría original](architecture/auditoria-arquitectura-2026-10-09.md).
 
@@ -17,6 +18,7 @@
 
 - [Crear tareas y ejecutar agentes mediante la API propia](guides/native-tasks-api.md).
 - [Reproducir H3 con una demo local controlada](guides/demo-environments.md).
+- [Evaluar y comparar revisiones de la demo](guides/demo-evaluation.md).
 
 - [Matriz de soporte: recorridos reales, simulados y pendientes](guides/support-matrix.md).
 - [Añadir un adaptador: contratos, composición y reintentos](guides/adding-an-adapter.md).

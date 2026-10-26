@@ -1,0 +1,194 @@
+{
+  "suite": {
+    "version": "demo-sum-v1",
+    "cases": [
+      [
+        "positive",
+        2,
+        3,
+        5
+      ],
+      [
+        "zero",
+        0,
+        0,
+        0
+      ],
+      [
+        "negative",
+        -2,
+        -3,
+        -5
+      ],
+      [
+        "mixed",
+        -2,
+        3,
+        1
+      ]
+    ],
+    "repetitions": 1,
+    "timeout_seconds": 10,
+    "pass_threshold": 1.0,
+    "policy": "informational"
+  },
+  "evaluations": {
+    "baseline": {
+      "id": "baseline",
+      "request": {
+        "observation_id": "baseline",
+        "repository": "controlled-demo",
+        "expected_sha": "5f7b102d5d2f6c941c817937a0b1878504725fb6",
+        "suite": "demo-sum-v1",
+        "suite_hash": "2ad5089e2ac5f0a3c69eabc63b0600f31364e07c8f74f29f8890ffd658560f21",
+        "policy": "informational"
+      },
+      "result": {
+        "status": "FUNCTIONAL_FAILURE",
+        "reason": "ASSERTION_FAILED",
+        "assertions": [
+          {
+            "case": "positive",
+            "expected": 5,
+            "actual": 5,
+            "passed": true
+          },
+          {
+            "case": "zero",
+            "expected": 0,
+            "actual": 0,
+            "passed": true
+          },
+          {
+            "case": "negative",
+            "expected": -5,
+            "actual": 0,
+            "passed": false
+          },
+          {
+            "case": "mixed",
+            "expected": 1,
+            "actual": 3,
+            "passed": false
+          }
+        ],
+        "passed": 2,
+        "total": 4,
+        "duration_seconds": 2.344,
+        "finished_at": 1793004041.4435017
+      },
+      "created_at": "2026-10-26T08:40:39.091958+00:00"
+    },
+    "candidate": {
+      "id": "candidate",
+      "request": {
+        "observation_id": "candidate",
+        "repository": "controlled-demo",
+        "expected_sha": "b6f776122c457bbf486fbbbdf866266a54c1323f",
+        "suite": "demo-sum-v1",
+        "suite_hash": "2ad5089e2ac5f0a3c69eabc63b0600f31364e07c8f74f29f8890ffd658560f21",
+        "policy": "informational"
+      },
+      "result": {
+        "status": "PASS",
+        "reason": "ALL_ASSERTIONS_PASSED",
+        "assertions": [
+          {
+            "case": "positive",
+            "expected": 5,
+            "actual": 5,
+            "passed": true
+          },
+          {
+            "case": "zero",
+            "expected": 0,
+            "actual": 0,
+            "passed": true
+          },
+          {
+            "case": "negative",
+            "expected": -5,
+            "actual": -5,
+            "passed": true
+          },
+          {
+            "case": "mixed",
+            "expected": 1,
+            "actual": 1,
+            "passed": true
+          }
+        ],
+        "passed": 4,
+        "total": 4,
+        "duration_seconds": 2.61,
+        "finished_at": 1793004045.3885093
+      },
+      "created_at": "2026-10-26T08:40:42.764358+00:00"
+    },
+    "regression": {
+      "id": "regression",
+      "request": {
+        "observation_id": "regression",
+        "repository": "controlled-demo",
+        "expected_sha": "aab1123d9a748abce126980185debd24c251d840",
+        "suite": "demo-sum-v1",
+        "suite_hash": "2ad5089e2ac5f0a3c69eabc63b0600f31364e07c8f74f29f8890ffd658560f21",
+        "policy": "informational"
+      },
+      "result": {
+        "status": "FUNCTIONAL_FAILURE",
+        "reason": "ASSERTION_FAILED",
+        "assertions": [
+          {
+            "case": "positive",
+            "expected": 5,
+            "actual": -1,
+            "passed": false
+          },
+          {
+            "case": "zero",
+            "expected": 0,
+            "actual": 0,
+            "passed": true
+          },
+          {
+            "case": "negative",
+            "expected": -5,
+            "actual": 1,
+            "passed": false
+          },
+          {
+            "case": "mixed",
+            "expected": 1,
+            "actual": -5,
+            "passed": false
+          }
+        ],
+        "passed": 1,
+        "total": 4,
+        "duration_seconds": 2.531,
+        "finished_at": 1793004049.4802725
+      },
+      "created_at": "2026-10-26T08:40:46.944031+00:00"
+    }
+  },
+  "improvement": {
+    "verdict": "IMPROVEMENT",
+    "delta_passed": 2,
+    "total": 4,
+    "policy": "informational"
+  },
+  "regression": {
+    "verdict": "REGRESSION",
+    "delta_passed": -3,
+    "total": 4,
+    "policy": "informational"
+  },
+  "labeled_fixture_counts": {
+    "correct_positive": 1,
+    "correct_negative": 2,
+    "false_positive": 0,
+    "false_negative": 0
+  },
+  "cleanup": "PASS: three demo processes and temporary repositories/DB removed"
+}

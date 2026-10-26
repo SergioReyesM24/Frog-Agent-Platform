@@ -24,6 +24,8 @@ El [roadmap del producto](ROADMAP.md) recoge hitos, tareas marcables, evidencias
 
 El recorrido [H3 de entorno demo local](docs/guides/demo-environments.md) identifica disponibilidad y SHA inmutable con estado durable y recuperación. Observa una demo controlada aportada por el operador; no despliega aplicaciones ni implementa las evaluaciones de H4.
 
+La [evaluación HTTP de H4](docs/guides/demo-evaluation.md) compara revisiones de esa demo con una suite fija, conserva evidencia por SHA y muestra resultados informativos en `/evaluations`. No concede aprobación ni automatiza merges.
+
 ## Ejecutar
 
 Instala `requirements.txt` en un entorno virtual. Para la primera configuración, ejecuta el asistente incluido; los ejemplos `.env.example` y `config.example.json` quedan como referencia manual.

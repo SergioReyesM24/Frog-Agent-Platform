@@ -164,17 +164,17 @@ La alpha no necesita esperar a evaluaciones, EKS o todos los lenguajes: deberá 
 
 Progresión preferida: HTTP/API determinista → navegador/Playwright cuando haga falta UI → baseline/candidate → LLM judge calibrado → agente evaluador solo si aporta valor adicional. No obliga a añadir etapas sin utilidad para el caso real. Las evaluaciones comienzan informativas; su uso bloqueante requiere medir errores de clasificación.
 
-- [ ] **H4-01** Elegir una suite pequeña de aceptación del piloto con métricas, datos permitidos y resultado esperado definidos antes de evaluar al agente.
-- [ ] **H4-02** Ejecutar un primer evaluador determinista como comando aislado: HTTP o navegador según el producto. Guardar suite/versiones, revisión, entorno, intento y resultado durable. No crear un framework de evaluadores.
-- [ ] **H4-03** Guardar evidencias útiles y redactadas: assertions, logs acotados y, cuando aporten valor, trazas/capturas. Definir límites de tamaño, acceso y retención.
-- [ ] **H4-04** Separar fallo funcional, fallo de infraestructura, timeout y resultado inconcluso; ningún resultado inconcluso puede convertirse silenciosamente en PASS.
-- [ ] **H4-05** Publicar resumen enlazado en dashboard y PR/tracker, actualizado de forma idempotente y ligado al HEAD evaluado. Invalidar la aprobación si cambia la revisión.
-- [ ] **H4-06** Incorporar baseline/candidate con datasets y configuración comparables; fijar umbrales de mejora/regresión, política de repeticiones y presupuestos antes de calcular el veredicto.
-- [ ] **H4-07** Añadir LLM judge o agente evaluador solo si el caso requiere juicio semántico: rúbrica, modelo/prompt versionados, calibración humana, variabilidad y coste registrados.
-- [ ] **H4-08** Definir si la evaluación informa, bloquea revisión o bloquea merge. Comenzar como informativa; antes de hacerla bloqueante, acordar y medir falsos positivos y falsos negativos sobre casos etiquetados, con revisión humana y umbrales aceptables. Mantener aprobación humana según la política acordada.
-- [ ] **H4-09** Demostrar un cambio que mejora el comportamiento y otro que regresa y es detectado. Publicar evidencia reproducible, incluyendo falsos positivos, falsos negativos y límites.
+- [x] **H4-01** Elegir una suite pequeña de aceptación del piloto con métricas, datos permitidos y resultado esperado definidos antes de evaluar al agente.
+- [x] **H4-02** Ejecutar un primer evaluador determinista como comando aislado: HTTP o navegador según el producto. Guardar suite/versiones, revisión, entorno, intento y resultado durable. No crear un framework de evaluadores.
+- [x] **H4-03** Guardar evidencias útiles y redactadas: assertions, logs acotados y, cuando aporten valor, trazas/capturas. Definir límites de tamaño, acceso y retención.
+- [x] **H4-04** Separar fallo funcional, fallo de infraestructura, timeout y resultado inconcluso; ningún resultado inconcluso puede convertirse silenciosamente en PASS.
+- [x] **H4-05** Publicar resumen enlazado en dashboard y PR/tracker, actualizado de forma idempotente y ligado al HEAD evaluado. Invalidar la aprobación si cambia la revisión.
+- [x] **H4-06** Incorporar baseline/candidate con datasets y configuración comparables; fijar umbrales de mejora/regresión, política de repeticiones y presupuestos antes de calcular el veredicto.
+- [x] **H4-07** Añadir LLM judge o agente evaluador solo si el caso requiere juicio semántico: rúbrica, modelo/prompt versionados, calibración humana, variabilidad y coste registrados.
+- [x] **H4-08** Definir si la evaluación informa, bloquea revisión o bloquea merge. Comenzar como informativa; antes de hacerla bloqueante, acordar y medir falsos positivos y falsos negativos sobre casos etiquetados, con revisión humana y umbrales aceptables. Mantener aprobación humana según la política acordada.
+- [x] **H4-09** Demostrar un cambio que mejora el comportamiento y otro que regresa y es detectado. Publicar evidencia reproducible, incluyendo falsos positivos, falsos negativos y límites.
 
-**Cierre:** la evaluación distingue mejora, regresión e incertidumbre y aporta evidencia del cambio correcto, sin depender de que pasen solo los unit tests.
+**Cierre, 26/10/2026:** [evaluación HTTP concreta de la demo](docs/architecture/demo-evaluation.md), implementación `45ef6ad`, [guía](docs/guides/demo-evaluation.md) y [evidencia reproducible](docs/validation/h4-local-2026-10-26.md). Baseline 2/4 → candidate 4/4 → regresión 1/4 con procesos y SHAs reales; comparación informativa. H4-05: dashboard local y publicación GitHub explícita reutilizando comentarios, acreditada con adaptador real/HTTP simulado; no se afirma una publicación externa ni se fabrica un tracker. H4-07 no requiere LLM judge para esta suite determinista. H4-08 conserva política informativa, sin aprobación/merge ni gate bloqueante. Cero falsos positivos/negativos solo en los tres fixtures etiquetados; no se extrapola al piloto corporativo.
 
 ## H5 — Producto OSS y publicación alpha
 
@@ -261,10 +261,10 @@ Cada grupo requiere demanda y alcance propios; no es requisito para la primera a
 | D01 | Capacidad y presupuesto | Horas semanales, personas y tope de gasto por acordar; no inventar fechas. | Estimación |
 | D02 — RESUELTA | Primer stack fuera de la imagen común | Node/TypeScript + Go, confirmados por el usuario el 25/10/2026; Go sin añadirlo al runner común. [Piloto](docs/architecture/polyglot-pilot.md). | H1-05/06 cerrados; imagen derivada por proyecto aceptada |
 | D03 — RESUELTA PARA H3 | Primer entorno evaluable | Demo controlada local con endpoint loopback `/deployment`, SHA de checkout limpio/detached y polling concreto. Integración corporativa sin acceso confirmado. [Evidencia H3](docs/validation/h3-local-2026-10-26.md), 26/10/2026. | H3 cerrado; H4 pendiente |
-| D04 | Primera evaluación | API/HTTP, navegador o comportamiento conversacional. Recomendada: la prueba determinista más corta que detecte el problema real del piloto. | H4-01 |
-| D05 | Licencia y oferta | MIT/Apache-2.0 u otra elección revisada; alcance comercial y distribución por acordar. | Publicación H5 |
+| D04 — RESUELTA PARA LA DEMO | Primera evaluación | HTTP determinista de suma de enteros; suite/versiones, presupuesto y umbral fijados antes del ensayo. [H4](docs/validation/h4-local-2026-10-26.md). | H4 cerrado para demo local |
+| D05 — MIT ELEGIDA | Licencia y oferta | Usuario elige MIT para el core y copia limpia pública conservando historial privado, 26/10/2026. Revisar contribuciones/dependencias y candidato antes de publicar; alcance comercial futuro sin decidir. | Preparación/publicación H5 |
 | D06 | Próxima integración real | Aplazada por el usuario el 25/10/2026: no existe necesidad real ahora. GitLab no es requisito de alpha; se retoma al existir demanda. | H1-02/03 diferidos |
-| D07 | Gobierno de cambios | Evaluación informativa o bloqueante; actor que aprueba y fusiona; auto-merge solo con requisito y controles explícitos. | H4-08/piloto |
+| D07 — INFORMATIVA PARA H4 | Gobierno de cambios | Evaluación demo informativa, sin aprobación automática ni gate de merge. Política bloqueante y auto-merge requieren necesidad, corpus representativo y decisión posterior. | Piloto/gobernanza futura |
 | D08 — RESUELTA PARA EL ENSAYO EKS | Cuenta y alcance AWS | Frog-dev en eu-west-1, recursos autorizados manteniendo FREE y sin pasar a Paid. H2 cerrado; EKS/nodos destruidos a petición del usuario, RDS/VPC/NAT/ECR conservados. Costes y límites publicados en H2-06. | Sin bloqueo de H2; futuras altas requieren reanudación |
 | D09 — RESUELTA PARA EL PILOTO | Workspace exacto entre runtimes | Imagen por proyecto aceptada: edición y tests en el mismo checkout/runtime, sin transferencia. Snapshot portable diferido hasta un consumidor separado; [decisión y alternativas](docs/architecture/polyglot-workspace-decision.md). | H1-07 cerrado; reabrir antes de validación separada |
 | D10 | Límite comprobable core/composición | Clasificar módulos por responsabilidad y automatizar imports prohibidos en H1-12; permitir proveedores solo en adaptadores y composición/fábricas identificadas. No excluir todo `runtime` por contener selección de backends. | Cierre de frontera H1 |
@@ -286,3 +286,5 @@ Cada grupo requiere demanda y alcance propios; no es requisito para la primera a
 Revisión del 22/10/2026: incorporado el segundo texto de feedback; se mantienen los IDs anteriores y se añade H1-12. El test arquitectónico, el snapshot portable y el quickstart siguen pendientes de implementación.
 
 Las decisiones abiertas no autorizan implementar la alternativa más general. Cuando una afecte arquitectura, acordarla antes de cambiar código.
+
+Continuación del 26/10/2026: el usuario reanuda desde H4 y autoriza seguir el roadmap autónomamente. H4 cerrado para la demo local. H5 se prepara con licencia MIT y copia limpia elegidas por el propietario; el historial privado se conserva. No se autoriza por ello publicar la alpha sin revisar el candidato concreto, recrear EKS ni ampliar recursos AWS.
