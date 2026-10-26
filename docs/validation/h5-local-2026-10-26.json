@@ -1,0 +1,72 @@
+{
+  "core_revision": "85f1d3d308d71964d5ebc56ac091b252b0fcf3c0",
+  "candidate_revision": "efe42a30c310724cf5ebf1b894deb818fbc12722",
+  "compose": {
+    "project": "frog-h5-check-700768a9",
+    "checks": {
+      "clean_install_admin_and_runner_cli": "PASS",
+      "database_persistence_restart_without_env": "PASS",
+      "native_api_synthetic_agent_tests_and_replay": "PASS",
+      "no_plaintext_credentials_or_key_in_database": "PASS",
+      "no_credentials_in_responses_or_server_logs": "PASS",
+      "owned_resource_cleanup": "PASS"
+    },
+    "execution_id": "b8d58000-266c-4602-be6d-924547a39f22",
+    "runner_image_id": "sha256:63cea1d2fceb0c2f14966d03bae06887253e71b6e31aee847a4d2faabce5e29e"
+  },
+  "postgres": {
+    "engine": "PostgreSQL 16 (local Docker)",
+    "checks": {
+      "import_ui_edits_replay_restart_and_readonly_source": "PASS",
+      "wrong_or_missing_key_fails_closed": "PASS",
+      "database_backup_restore_with_original_external_key": "PASS",
+      "no_plaintext_credentials_or_bootstrap_key_in_dump": "PASS",
+      "owned_container_volume_and_temp_cleanup": "PASS"
+    }
+  },
+  "kubernetes": {
+    "runtime": "local kind / PostgreSQL 16",
+    "checks": {
+      "authenticated_ui_write_without_modifying_readonly_configmap": "PASS",
+      "postgres_configuration_and_credentials_survive_pod_recreation": "PASS",
+      "control_plane_still_cannot_read_kubernetes_secrets": "PASS",
+      "wrong_key_rejected_original_key_restores_startup": "PASS",
+      "owned_local_cluster_and_kubeconfig_cleanup": "PASS"
+    },
+    "configmap_sha256": "959da133af3eff970f6e274f31b839ed69ea948b5eae79d65f27e3dc74763d67"
+  },
+  "candidate": {
+    "source_revision": "efe42a30c310724cf5ebf1b894deb818fbc12722",
+    "files": 377,
+    "checks": {
+      "selected_committed_blobs_no_history_or_operational_files": "PASS",
+      "candidate_compose_build_start_login_and_packaged_ui": "PASS",
+      "owned_cleanup": "PASS"
+    }
+  },
+  "candidate_audit": {
+    "source_revision": "efe42a30c310724cf5ebf1b894deb818fbc12722",
+    "files": 377,
+    "manifest_hashes": "PASS",
+    "relative_markdown_links": "PASS",
+    "selected_secret_and_private_pilot_patterns": "NO_MATCH",
+    "limits": "Bounded scan only; not a certification. Owner content/rights review and private security channel remain release gates."
+  },
+  "quality": {
+    "pytest": {
+      "passed": 1068,
+      "skipped": 51,
+      "subtests_passed": 230,
+      "seconds": 783.67
+    },
+    "mypy_files": 161,
+    "frontend_tests_passed": 7,
+    "frontend_build": "PASS",
+    "new_files_ruff": "PASS",
+    "previous_app_tests_ruff_findings": 18
+  },
+  "archive": {
+    "path": "docs_local/frog-0.1.0-alpha.1-review.zip",
+    "sha256": "d0020caa2d5a1f21d4862fd17579131a4eec8947c47f71f463edae578bb5ea4e"
+  }
+}

@@ -6,6 +6,8 @@ El inventario incorpora Q01–Q10, consolidados en `ee41415`. Su [revalidación 
 
 ## Cómo leer los niveles
 
+Actualización H5, 26/10/2026: instalación Compose y copia limpia en Docker Desktop/Windows (contenedores Linux), configuración UI/SQLite, login y persistencia son **reales** para `85f1d3d`; tarea nativa/Git/Docker es **mixta**, con agente sintético y sin modelo/PR externos nuevos. PostgreSQL local y kind acreditan edición con ConfigMap read-only, recreación del Pod y recuperación de clave; no aislamiento NetworkPolicy ni otro golden AWS. [Informe H5 y límites](../validation/h5-local-2026-10-26.md). El onboarding externo y la publicación de la alpha siguen **pendientes**.
+
 - **Real histórico:** los componentes pertinentes (runtime, CLI, proveedor externo o stack local) que se citan fueron usados en la combinación y recorrido descritos. Solo cubre las versiones y alcance de la evidencia enlazada.
 - **Mixto:** al menos una pieza importante fue real y otra fue simulada; la fila identifica cuál. No se promociona a integración externa real.
 - **Sintético:** pruebas automatizadas ejercitan el recorrido con clientes, agentes o servicios externos simulados; puede incluir Git, procesos, Docker, Jobs o PostgreSQL reales.

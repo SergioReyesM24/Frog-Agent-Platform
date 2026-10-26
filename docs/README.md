@@ -20,6 +20,7 @@
 
 - [Instalación alpha con Compose sin .env](guides/alpha-quickstart.md).
 - [Administración, migración y backups de configuración](guides/product-configuration.md).
+- [Protocolo del onboarding externo pendiente](guides/alpha-onboarding.md).
 
 - [Crear tareas y ejecutar agentes mediante la API propia](guides/native-tasks-api.md).
 - [Reproducir H3 con una demo local controlada](guides/demo-environments.md).
@@ -36,6 +37,8 @@
 - [Linear](guides/linear.md).
 
 ## Validación
+
+- [H5: configuración persistente, Compose/PostgreSQL/kind y candidata limpia](validation/h5-local-2026-10-26.md).
 
 `validation/` conserva informes de ejecución y diagnósticos históricos. Los resultados de la reorganización se documentan en la guía de estructura; los resultados anteriores permanecen fechados para distinguirlos.
 
