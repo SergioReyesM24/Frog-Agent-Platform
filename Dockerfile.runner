@@ -1,13 +1,10 @@
 # Keep the Node toolchain isolated from the pinned Python application base.
-ARG NODE_BASE_IMAGE=node:20-bookworm-slim
+ARG NODE_BASE_IMAGE=node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
 FROM ${NODE_BASE_IMAGE} AS node
 
 FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1 AS runner
 
 ARG CODEX_CLI_VERSION=0.162.1
-# 2.1.198 raised Claude Code's Node requirement to >=22; 2.1.197 is the
-# latest published version verified to support Node 20.
-ARG CLAUDE_CODE_VERSION=2.1.197
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -33,18 +30,26 @@ COPY requirements-docker.lock /opt/runner-constraints.txt
 RUN python -m venv /opt/runner-venv \
     && /opt/runner-venv/bin/python -m pip --disable-pip-version-check \
         install --no-cache-dir -c /opt/runner-constraints.txt -r /opt/runner-requirements.txt \
-    && npm install --global --no-audit --no-fund \
-        "@openai/codex@${CODEX_CLI_VERSION}" \
-        "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-    && codex --version \
-    && claude --version
+    && npm install --global --no-audit --no-fund "@openai/codex@${CODEX_CLI_VERSION}" \
+    && codex --version
 
 WORKDIR /opt/frog-agent
 COPY app ./app
 COPY workflows ./workflows
 COPY prompts ./prompts
 COPY config.example.json ./config.example.json
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
+COPY licenses ./licenses
 
 USER runner:runner
 
 ENTRYPOINT ["python", "-m", "app.runner"]
+
+# Optional operator-built image. Claude Code retains its own commercial terms;
+# the public alpha publishes the runner target above, not this target.
+FROM runner AS runner-with-claude
+ARG CLAUDE_CODE_VERSION=2.1.197
+USER root
+RUN npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && claude --version
+USER runner:runner

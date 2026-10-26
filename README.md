@@ -2,6 +2,17 @@
 
 Orquestación de agentes CLI para tareas y revisiones de PR, con adaptadores de trackers y forjas y entornos de repositorio locales o Docker, con runtimes de tareas y reviews local, Docker o Kubernetes.
 
+Developer preview self-hosted para equipos técnicos: trabajo → agente → pruebas → resultado durable y PR cuando el workflow la requiere. Versión candidata `0.1.0-alpha.1`, todavía sin publicar. Core [MIT](LICENSE); dependencias y CLIs conservan sus [avisos](THIRD_PARTY_NOTICES.md).
+
+```mermaid
+flowchart LR
+  Entrada[API nativa o tracker] --> CP[Control plane y estado durable]
+  CP --> Runner[Runner de tarea]
+  Runner --> Git[Checkout y pruebas]
+  Git --> CP
+  CP --> Resultado[Resultado y publicación en forge]
+```
+
 ## Organización
 
 - `app/integrations/trackers/`: Jira y Linear.
@@ -28,9 +39,9 @@ La [evaluación HTTP de H4](docs/guides/demo-evaluation.md) compara revisiones d
 
 ## Ejecutar
 
-Instala `requirements.txt` en un entorno virtual. Para la primera configuración, ejecuta el asistente incluido; los ejemplos `.env.example` y `config.example.json` quedan como referencia manual.
+Para instalar la candidata con Docker Desktop y contenedores Linux, ejecuta `docker compose up --build -d` y abre `http://127.0.0.1:8000/setup`. El [quickstart](docs/guides/alpha-quickstart.md) explica cómo obtener el token administrativo, configurar conexiones desde UI y reiniciar para activar cambios. SQLite y las credenciales cifradas persisten en un volumen; no se necesita `.env` ni instalar Python/Node en el host. La imagen incluye Codex; otras combinaciones conservan sus requisitos y términos.
 
-Para crear la configuración inicial con el asistente local, ejecuta `python -m app setup` y abre la dirección que muestra la terminal (por defecto `http://127.0.0.1:8000`). El asistente comprueba el CLI y las conexiones seleccionadas, y guarda los secretos en el `.env` local. Las URLs son editables para servicios alojados por cada organización.
+Para desarrollo con Python, instala `requirements.txt` con las restricciones de `requirements-docker.lock`. Un arranque nuevo con `python -m app setup` también inicializa la BD. Las instalaciones anteriores con JSON mantienen el modo legacy hasta la [importación explícita](docs/guides/product-configuration.md); en ese modo el asistente conserva su escritura JSON/`.env` y acceso exclusivamente local.
 
 Toda la interfaz —monitor (`/runs`), repositorios (`/repositories`) y configuración (`/setup`)— usa una aplicación React con TypeScript. Los enlaces anteriores con `/?issue=...` siguen abriendo el detalle. El código de interfaz vive en `frontend/src/`, los estilos en `frontend/src/styles.css` y `app/web/ui/`, y `npm --prefix frontend run build` genera los archivos servidos en `app/web/static/`.
 

@@ -26,6 +26,7 @@ from app.runtime.async_bridge import run_coroutine_sync
 from app.runtime.process_runner import (
     ProcessCancelled,
     ProcessRequest,
+    ProcessResult,
     ProcessRunner,
     RunCancelled,
 )
@@ -311,3 +312,36 @@ def create_docker_agent_runner(
 def _container_name(execution: AgentExecutionSpec) -> str:
     identity = f"{execution.execution_id}:{execution.attempt}"
     return "frog-agent-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+
+
+def check_docker_agent_cli(settings: DockerRunnerSettings, cli: str, config_root: Path) -> tuple[int, str, str]:
+    """Inspect an installed runner CLI without network, credentials or agent work."""
+    if cli not in {"codex", "claude"}:
+        raise ValueError("Unsupported runner CLI probe")
+    name = "frog-cli-probe-" + secrets.token_hex(12)
+    runner = ProcessRunner()
+
+    def command(arguments: list[str]) -> ProcessResult:
+        return run_coroutine_sync(runner.run(ProcessRequest(
+            executable=settings.executable, args=arguments, cwd=config_root, timeout_seconds=15,
+        )))
+
+    try:
+        result = command([
+            "run", "--rm", "--name", name, "--network", "none", "--read-only",
+            "--cpus", "1", "--memory", "512m", "--pids-limit", "128",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--entrypoint", cli,
+            settings.image, "--version",
+        ])
+        return result.exit_code if result.exit_code is not None else 1, result.stdout[:120], result.stderr[:120]
+    except OSError:
+        return 1, "", "Docker executable unavailable"
+    finally:
+        # The Docker client timing out does not guarantee its container stopped.
+        try:
+            removed = command(["rm", "--force", name])
+            if removed.exit_code != 0 and "No such container" not in removed.stderr:
+                LOGGER.warning("Could not confirm cleanup of CLI probe %s", name)
+        except OSError:
+            LOGGER.warning("Docker unavailable while cleaning CLI probe %s", name)

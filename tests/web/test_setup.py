@@ -18,7 +18,7 @@ class SetupApiTest(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.config_path = Path(self.temporary_directory.name) / "config.json"
         self.client_context = TestClient(
-            create_app(setup_path=self.config_path, setup_mode=True)
+            create_app(setup_path=self.config_path, setup_mode=True), client=("127.0.0.1", 50000)
         )
         self.client = self.client_context.__enter__()
 

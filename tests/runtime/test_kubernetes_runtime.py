@@ -287,12 +287,12 @@ def test_task_recovery_before_runtime_id_persistence(jobs, tmp_path, execution_c
     store.close()
 
 
-@pytest.mark.parametrize("credential", ["DATABASE_URL", "JIRA_TOKEN", "LINEAR_API_KEY"])
+@pytest.mark.parametrize("credential", ["DATABASE_URL", "FROG_DATABASE_URL", "FROG_CONFIG_ENCRYPTION_KEY", "FROG_ADMIN_TOKEN", "JIRA_TOKEN", "LINEAR_API_KEY"])
 def test_task_rejects_control_plane_secret_references(jobs, tmp_path, execution_context, credential):
-    settings = KubernetesRunnerSettings(environment=[credential], kubernetes=KubernetesJobSettings(
-        secrets={credential: {"name": "secret", "key": "value"}}))
-    runner = KubernetesAgentRunner({}, tmp_path, settings=settings, jobs=jobs)
     with pytest.raises(ValueError, match="control-plane credentials"):
+        settings = KubernetesRunnerSettings(environment=[credential], kubernetes=KubernetesJobSettings(
+            secrets={credential: {"name": "secret", "key": "value"}}))
+        runner = KubernetesAgentRunner({}, tmp_path, settings=settings, jobs=jobs)
         runner.validate(execution_context[1], execution_context[2])
     assert jobs.batch.creates == 0
 

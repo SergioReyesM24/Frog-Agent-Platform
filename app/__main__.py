@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import logging
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +17,7 @@ from app.agents.configuration import (
     configured_execution_backend,
     create_resume_configuration,
 )
-from app.configuration import load_configuration
+from app.configuration import load_configuration, read_environment_file
 from app.integrations.forges.bitbucket.client import (
     BitbucketClient,
     BitbucketCredentials,
@@ -68,21 +67,9 @@ from app.storage.persistence import open_run_store
 def load_env(env_file: Path | None = None) -> None:
     if env_file is None:
         env_file = Path(__file__).resolve().parent.parent / ".env"
-    if env_file.is_file():
-        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line.startswith("export "):
-                line = line[7:].lstrip()
-            name, separator, value = line.partition("=")
-            name = name.strip()
-            if (
-                separator
-                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
-                and not os.environ.get(name)
-            ):
-                os.environ[name] = value.strip().strip("'\"")
+    for name, value in read_environment_file(env_file).items():
+        if not os.environ.get(name):
+            os.environ[name] = value
 
 
 def load_config(path: Path, name: str | None = None) -> tuple[GitWorkspace, list[str]]:
@@ -659,7 +646,7 @@ def run_setup(config_path: Path) -> None:
 
     uvicorn.run(
         create_app(setup_path=config_path.resolve(), setup_mode=True),
-        host="127.0.0.1",
+        host=_server_host(),
         port=_server_port(),
         workers=1,
     )
@@ -700,7 +687,7 @@ def _server_host() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("issue_key", help="Task identifier or 'run' for polling")
+    parser.add_argument("issue_key", nargs="?", default="run", help="Task identifier or 'run' for polling")
     parser.add_argument(
         "--source",
         choices=("jira", "linear"),
@@ -716,7 +703,23 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        load_env(args.config.resolve().parent / ".env")
+        from app.product_configuration import (
+            ProductConfiguration,
+            initialize_product_configuration,
+        )
+
+        managed = initialize_product_configuration(args.config)
+        if managed:
+            product = ProductConfiguration(args.config)
+            try:
+                needs_setup = not product.describe()["configured"]
+            finally:
+                product.close()
+            if needs_setup and args.issue_key == "run":
+                run_setup(args.config)
+                return 0
+        else:
+            load_env(args.config.resolve().parent / ".env")
         if args.issue_key == "setup":
             run_setup(args.config)
             return 0

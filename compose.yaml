@@ -1,5 +1,43 @@
 services:
+  app:
+    image: frog-control-plane:0.1.0-alpha.1
+    build:
+      context: .
+      dockerfile: Dockerfile.control-plane
+    init: true
+    environment:
+      FROG_CONFIGURATION_MODE: database
+      FROG_DATA_DIR: /var/lib/frog
+      ORCHESTRATOR_HOST: 0.0.0.0
+      ORCHESTRATOR_PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - frog-data:/var/lib/frog
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:-0}"
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      runner-image:
+        condition: service_completed_successfully
+  runner-image:
+    image: frog-agent-runner:0.1.0-alpha.1
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+      target: runner
+    entrypoint: ["python", "-c"]
+    command: ["print('Runner image ready')"]
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
   tests:
+    profiles: [test]
     build:
       context: .
       target: tests
@@ -11,3 +49,5 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+volumes:
+  frog-data:

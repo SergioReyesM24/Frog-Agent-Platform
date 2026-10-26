@@ -17,6 +17,7 @@ node_modules/
 *.log
 /.pytest-*-results.txt
 /docs_local
+/.playwright-mcp/
 
 # Terraform local state, plans, and downloaded providers/modules.
 **/.terraform/

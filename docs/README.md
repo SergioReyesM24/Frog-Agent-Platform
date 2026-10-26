@@ -4,6 +4,8 @@
 
 ## Arquitectura
 
+- [Configuración de producto, autoridad de BD y secretos](architecture/product-configuration.md).
+
 - [Estructura del proyecto y ubicación de nuevas capacidades](architecture/estructura-proyecto.md).
 - [H1-01: inventario de capacidades, Protocols y consumidores](architecture/capabilities-protocols-inventory-2026-10-25.md).
 - [Runtimes local, Docker y Kubernetes](architecture/agent-runner.md).
@@ -15,6 +17,9 @@
 - [Auditoría original](architecture/auditoria-arquitectura-2026-10-09.md).
 
 ## Guías
+
+- [Instalación alpha con Compose sin .env](guides/alpha-quickstart.md).
+- [Administración, migración y backups de configuración](guides/product-configuration.md).
 
 - [Crear tareas y ejecutar agentes mediante la API propia](guides/native-tasks-api.md).
 - [Reproducir H3 con una demo local controlada](guides/demo-environments.md).

@@ -8,10 +8,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.configuration import managed_configuration
 from app.domain import RunIdentity
 from app.native_tasks import (
     NativeTaskAccessError,
@@ -371,8 +372,11 @@ def create_app(
     if frontend_assets.is_dir():
         app.mount("/assets", StaticFiles(directory=frontend_assets), name="frontend-assets")
     if setup_path is not None:
+        from app.web.configuration_admin import configuration_admin_router
         from app.web.setup import create_setup_router
 
+        if managed_configuration(setup_path):
+            app.include_router(configuration_admin_router(setup_path))
         app.include_router(create_setup_router(setup_path, repository_actions))
     for router in routers:
         app.include_router(router)
@@ -424,12 +428,14 @@ def create_app(
         return apply_presenter(run)
 
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request) -> HTMLResponse:
+    def dashboard(request: Request) -> Response:
         if (
             setup_path is not None
-            and (setup_mode or not setup_path.exists())
+            and (setup_mode or (not setup_path.exists() and not managed_configuration(setup_path)))
             and "issue" not in request.query_params
         ):
+            if managed_configuration(setup_path):
+                return RedirectResponse("/setup", status_code=303)
             return frontend_page(setup_available=True, section="setup")
         return run_monitor()
 

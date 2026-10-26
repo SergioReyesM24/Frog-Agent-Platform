@@ -47,12 +47,24 @@ from app.agents.checkpoints import (
     DEFAULT_CHECKPOINT_RETENTION,
 )
 from app.agents.policy import CONVERSATION_AGENT_ROLE
+from app.configuration import ConfigurationConflict
 from app.domain import RunIdentity, WorkItem, WorkKind
 from app.evidence.models import EvidenceBundle
 from app.reviews.contracts import PullRequestIdentity
 from app.runtime.redaction import redact_output
 
 _metadata = MetaData()
+_product_configuration = Table(
+    "product_configuration", _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("revision", Integer, nullable=False),
+    Column("configuration", JSON, nullable=False),
+    Column("encrypted_secrets", LargeBinary, nullable=False),
+    Column("active_configuration", JSON),
+    Column("active_encrypted_secrets", LargeBinary),
+    Column("active_revision", Integer),
+    Column("import_digest", String),
+)
 _demo_evaluations = Table(
     "demo_evaluations", _metadata,
     Column("id", String, primary_key=True),
@@ -935,6 +947,53 @@ class NormalizedFixRequest:
 
 class RunStore:
     """Persist workflow executions; public snapshots omit captured agent text."""
+
+    def get_product_configuration(self) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_product_configuration).where(
+                _product_configuration.c.id == 1,
+            )).mappings().first()
+        return dict(row) if row is not None else None
+
+    def product_configuration_exists(self) -> bool:
+        with self._engine.connect() as connection:
+            if not sqlalchemy_inspect(connection).has_table(_product_configuration.name):
+                return False
+            return connection.execute(select(_product_configuration.c.id).limit(1)).first() is not None
+
+    def commit_product_configuration(
+        self, configuration: dict[str, Any], encrypted_secrets: bytes,
+        revision: int | None, import_digest: str | None,
+    ) -> None:
+        """Commit the configuration and secret envelope together, with revision fencing."""
+        try:
+            with self._engine.begin() as connection:
+                if revision is None:
+                    connection.execute(insert(_product_configuration).values(
+                        id=1, revision=1, configuration=configuration,
+                        encrypted_secrets=encrypted_secrets, import_digest=import_digest,
+                    ))
+                else:
+                    result = connection.execute(update(_product_configuration).where(
+                        _product_configuration.c.id == 1,
+                        _product_configuration.c.revision == revision,
+                    ).values(revision=revision + 1, configuration=configuration,
+                             encrypted_secrets=encrypted_secrets, import_digest=import_digest))
+                    if result.rowcount != 1:
+                        raise ConfigurationConflict("Configuration changed concurrently; reload and retry")
+        except IntegrityError:
+            raise ConfigurationConflict("Configuration changed concurrently; reload and retry") from None
+
+    def activate_product_configuration(self, revision: int) -> None:
+        with self._engine.begin() as connection:
+            result = connection.execute(update(_product_configuration).where(
+                _product_configuration.c.id == 1,
+                _product_configuration.c.revision == revision,
+            ).values(active_configuration=_product_configuration.c.configuration,
+                     active_encrypted_secrets=_product_configuration.c.encrypted_secrets,
+                     active_revision=revision))
+            if result.rowcount != 1:
+                raise ValueError("Configuration changed during startup; restart with a stable revision")
 
     def ensure_demo_evaluation(self, evaluation_id: str, request: dict[str, Any]) -> dict[str, Any]:
         try:

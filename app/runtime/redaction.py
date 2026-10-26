@@ -5,6 +5,8 @@ import re
 import threading
 from collections.abc import Callable, Mapping
 
+from app.configuration import BOOTSTRAP_SECRET_ENV_NAMES
+
 CONTROL_ENV_PREFIXES = (
     "JIRA_",
     "BITBUCKET_",
@@ -21,7 +23,7 @@ SECRET_ENV_SUFFIXES = (
     "_ACCESS_KEY",
     "_PRIVATE_KEY",
 )
-_EXPLICIT_SECRET_NAMES = {
+_EXPLICIT_SECRET_NAMES = BOOTSTRAP_SECRET_ENV_NAMES | {
     "GIT_USERNAME",
     "GIT_PASSWORD",
     "OPENAI_API_KEY",

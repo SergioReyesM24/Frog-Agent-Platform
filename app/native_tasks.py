@@ -17,6 +17,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.configuration import BOOTSTRAP_ENV_NAMES
 from app.domain import RunIdentity, WorkItem
 from app.integrations.forges.publication import publish_configured_pull_request
 from app.repositories.catalog import RepositoryCatalog
@@ -81,7 +82,10 @@ class NativeTasks:
         config_path: Path,
         store: RunStore,
         registry: RunRegistry,
+        *,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
+        environment = os.environ if environment is None else environment
         settings = configuration.get("native_api")
         if not isinstance(settings, dict):
             raise TypeError("native_api must be an object")
@@ -95,19 +99,19 @@ class NativeTasks:
             raise ValueError("native_api.scope must be a nonempty string")
         if not isinstance(token_env, str) or not token_env.isidentifier():
             raise ValueError("native_api.token_env must name an environment variable")
-        if token_env in {"FROG_RUNTIME_TOKEN", "FROG_CHECKPOINT_TOKEN"}:
+        if token_env in BOOTSTRAP_ENV_NAMES | {"FROG_RUNTIME_TOKEN", "FROG_CHECKPOINT_TOKEN"}:
             raise ValueError("Native client authentication must use its own credential")
         if not isinstance(repositories, list) or not repositories or any(
             not isinstance(name, str) or not name.strip() for name in repositories
         ):
             raise ValueError("native_api.repositories must contain explicit repository aliases")
-        token = os.environ.get(token_env)
+        token = environment.get(token_env)
         if not token or not token.strip() or any(character.isspace() for character in token):
             raise ValueError("Configured native API credential is unavailable")
         if configuration.get("agent_runner", {}).get("backend") != "docker":
             raise ValueError("Native tasks currently require agent_runner.backend=docker")
         redactions.register_authentication_environment(
-            os.environ, names=(token_env,), purpose="Native API client authentication"
+            environment, names=(token_env,), purpose="Native API client authentication"
         )
         self.scope = scope.strip()
         self.repositories = frozenset(repositories)
@@ -117,7 +121,7 @@ class NativeTasks:
         self.registry = registry
         self.configuration = configuration
         self.config_path = config_path.resolve()
-        self._catalog = RepositoryCatalog(configuration)
+        self._catalog = RepositoryCatalog(configuration, environment=environment)
         for name in self.repositories:
             self._catalog.repository(name)
         self._router = WorkflowRouter(self.config_path.parent, configuration.get("routing"))

@@ -4,6 +4,7 @@ import os
 import re
 from collections.abc import Mapping
 
+from app.configuration import BOOTSTRAP_ENV_NAMES
 from app.runtime.redaction import (
     CONTROL_ENV_PREFIXES,
     PACKAGE_ENV_PREFIXES,
@@ -50,7 +51,7 @@ def repository_setup_environment(
     environment = _environment_without(
         values,
         CONTROL_ENV_PREFIXES,
-        _GIT_CREDENTIALS | (_secret_names(values) - package_credentials),
+        _GIT_CREDENTIALS | (_secret_names(values) - package_credentials) | BOOTSTRAP_ENV_NAMES,
     )
     package_index = environment.pop("PIP_INDEX_URL", None)
     if (
@@ -74,7 +75,7 @@ def repository_command_environment(
     return _environment_without(
         values,
         CONTROL_ENV_PREFIXES + PACKAGE_ENV_PREFIXES,
-        _GIT_CREDENTIALS | _secret_names(values),
+        _GIT_CREDENTIALS | _secret_names(values) | BOOTSTRAP_ENV_NAMES,
     )
 
 
@@ -91,6 +92,7 @@ def agent_environment(
             or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
             or name.startswith(CONTROL_ENV_PREFIXES + PACKAGE_ENV_PREFIXES)
             or name in _GIT_CREDENTIALS
+            or name in BOOTSTRAP_ENV_NAMES
         ):
             raise ValueError("Agent authentication must not use orchestration or package credentials")
         if name in values:

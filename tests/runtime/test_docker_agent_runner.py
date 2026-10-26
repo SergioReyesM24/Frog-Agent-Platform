@@ -424,16 +424,16 @@ class DockerAgentRunnerTest(unittest.TestCase):
 
     def test_explicit_environment_cannot_bypass_control_plane_boundary(self):
         self.configuration["native_api"] = {"token_env": "NATIVE_CLIENT_TOKEN"}
-        for name in ("LINEAR_TEST_TOKEN", "JIRA_TOKEN", "DATABASE_URL", "NATIVE_CLIENT_TOKEN"):
+        for name in ("LINEAR_TEST_TOKEN", "JIRA_TOKEN", "DATABASE_URL", "NATIVE_CLIENT_TOKEN",
+                     "FROG_DATABASE_URL", "FROG_CONFIG_ENCRYPTION_KEY", "FROG_ADMIN_TOKEN"):
             for option in ("environment", "ticket_environment"):
-                with self.subTest(name=name, option=option):
+                with self.subTest(name=name, option=option), self.assertRaisesRegex(ValueError, "control-plane credentials"):
                     runner = DockerAgentRunner(
                         self.configuration, self.root,
                         settings=DockerRunnerSettings(**{option: [name]}),
                         environment={name: "secret"},
                     )
-                    with self.assertRaisesRegex(ValueError, "control-plane credentials"):
-                        runner.validate(self.execution, self.local)
+                    runner.validate(self.execution, self.local)
 
     def test_log_read_failure_preserves_exited_container_for_recovery(self):
         process_runner = _RecordingDockerRunner(result=ProcessResult(1, "", "logs unavailable", 0.01))

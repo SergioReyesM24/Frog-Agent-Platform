@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.codex_cli import CodexCliSettings
 from app.agents.policy import CONVERSATION_AGENT_ROLE
+from app.configuration import BOOTSTRAP_ENV_NAMES
 from app.runtime.agent_runner import (
     DEFAULT_AGENT_RUNNER_IMAGE,
     AgentExecutionSpec,
@@ -308,6 +309,8 @@ def _add_environment_name(target: set[str], value: Any, path: str) -> None:
 def _validate_environment_name(name: str) -> None:
     if not _ENVIRONMENT_NAME.fullmatch(name):
         raise ValueError("Docker environment entries must be variable names")
+    if name in BOOTSTRAP_ENV_NAMES:
+        raise ValueError(f"Docker runner cannot receive protected control-plane credentials: {name!r}")
     if name.startswith(PACKAGE_ENV_PREFIXES):
         raise ValueError(f"Docker runner cannot receive protected environment variable {name!r}")
     if name in {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "GIT_USERNAME", "GIT_PASSWORD"}:

@@ -27,7 +27,12 @@ class CodexCliSettings:
             raise ValueError(f"Unknown codex_cli settings: {sorted(unknown)}")
         provider = value.get("provider", "openai")
         if provider == "openai":
-            return cls()
+            model = value.get("model")
+            if model is None:
+                return cls()
+            if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", model.strip()):
+                raise ValueError("codex_cli.model must be a model identifier")
+            return cls(model=model.strip())
         if provider != "azure":
             raise ValueError("codex_cli.provider must be openai or azure")
 
@@ -55,10 +60,11 @@ class CodexCliSettings:
         values: tuple[tuple[str, str | bool], ...] = (
             ("shell_environment_policy.ignore_default_excludes", False),
         )
+        if self.model is not None:
+            values += (("model", self.model),)
         if self.provider == "azure":
             assert self.model is not None and self.base_url is not None
             values += (
-                ("model", self.model),
                 ("model_provider", "azure"),
                 ("model_providers.azure.name", "Azure OpenAI"),
                 ("model_providers.azure.base_url", self.base_url),

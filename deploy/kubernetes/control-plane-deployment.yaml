@@ -26,18 +26,32 @@ spec:
           type: RuntimeDefault
       containers:
         - name: server
-          image: frog-control-plane:dev
+          image: frog-control-plane:0.1.0-alpha.1
           imagePullPolicy: IfNotPresent
           env:
             - name: ORCHESTRATOR_HOST
               value: 0.0.0.0
             - name: ORCHESTRATOR_PORT
               value: "8000"
-            - name: DATABASE_URL
+            - name: FROG_CONFIGURATION_MODE
+              value: database
+            - name: FROG_DATA_DIR
+              value: /var/lib/frog
+            - name: FROG_DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: frog-control-plane
                   key: database-url
+            - name: FROG_CONFIG_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: frog-control-plane
+                  key: config-encryption-key
+            - name: FROG_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: frog-control-plane
+                  key: admin-token
             - name: LINEAR_API_KEY
               valueFrom:
                 secretKeyRef:

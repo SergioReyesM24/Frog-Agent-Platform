@@ -28,3 +28,7 @@
 
 !Dockerfile.control-plane
 !requirements-control-plane.txt
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!licenses/
+!licenses/**

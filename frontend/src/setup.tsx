@@ -30,6 +30,9 @@ type ForgeRepository = {
   private: string;
 };
 type Options = {
+  credential_storage?: "database" | "files";
+  runtime_backend?: string;
+  model_credentials?: Partial<Record<Backend, boolean>>;
   config_exists: boolean;
   config_path: string;
   workspace_root: string;
@@ -117,6 +120,7 @@ const steps = [
 ];
 
 const initialForm = {
+  apiKey: "",
   backend: "codex_cli" as Backend,
   codexProvider: "openai" as CodexProvider,
   codexBaseUrl: "",
@@ -188,10 +192,11 @@ async function request<T>(
   url: string,
   body?: unknown,
   method: "GET" | "POST" | "PUT" | "DELETE" = body ? "POST" : "GET",
+  extraHeaders?: Record<string, string>,
 ): Promise<T> {
   const response = await fetch(url, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...extraHeaders },
     body: body ? JSON.stringify(body) : undefined,
   });
   const payload = await response.json();
@@ -351,6 +356,72 @@ function ForgeRepositoryList({
   );
 }
 
+function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange: () => void }) {
+  const [credentials, setCredentials] = useState<string[]>([]);
+  const [name, setName] = useState("");
+  const [value, setValue] = useState("");
+  const [configuration, setConfiguration] = useState("");
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  async function reloadConfiguration() {
+    setBusy(true);
+    try {
+      const result = await request<{ credentials: string[]; configuration: object; restart_required: boolean; revision: number }>("/api/setup/configuration");
+      setCredentials(result.credentials);
+      setConfiguration(JSON.stringify(result.configuration, null, 2));
+      setPending(result.restart_required);
+      setRevision(result.revision);
+    } catch (reason) { setMessage((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { void reloadConfiguration(); }, []);
+
+  async function saveCredential(credential: string, replacement: string | null) {
+    setBusy(true);
+    try {
+      const result = await request<{ credentials: string[]; revision: number }>(`/api/setup/credentials/${encodeURIComponent(credential)}`, { value: replacement }, "PUT");
+      setCredentials(result.credentials);
+      setName(""); setValue(""); setPending(true);
+      setMessage("Credencial actualizada. Reinicia el servicio para aplicarla. Recarga los ajustes avanzados antes de editarlos.");
+      onCredentialChange();
+    } catch (reason) { setMessage((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function saveConfiguration() {
+    setBusy(true);
+    try {
+      await request("/api/setup/configuration", JSON.parse(configuration), "PUT", { "If-Match": String(revision) });
+      window.location.reload();
+    } catch (reason) { setMessage((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return <details className="provider-panel">
+    <summary>Credenciales y configuración avanzada</summary>
+    {pending && <Notice kind="success">Hay cambios guardados pendientes de reinicio.</Notice>}
+    <p>Los valores se cifran en la base de datos y no se muestran al consultarlos. Usa las referencias de entorno de tu configuración.</p>
+    <div className="field-grid">
+      <TextField label="Nombre de credencial" value={name} onChange={setName} placeholder="OPENAI_API_KEY" />
+      <TextField label="Valor nuevo" value={value} onChange={setValue} type="password" />
+    </div>
+    <button className="button" disabled={busy || !name || !value} onClick={() => saveCredential(name, value)}>Guardar credencial</button>
+    <ul>{credentials.map((credential) => <li key={credential}><code>{credential}</code>{" "}
+      <button className="button ghost" disabled={busy} onClick={() => saveCredential(credential, null)}>Eliminar</button></li>)}</ul>
+    <details><summary>Ajustes avanzados</summary>
+      <p>Repositorios, agentes, workflows, runtime y referencias externas. No incluyas valores secretos; guárdalos como credenciales. Guardar reemplaza los ajustes del producto y recarga el formulario; la activación requiere reinicio.</p>
+      <button className="button ghost" disabled={busy} onClick={reloadConfiguration}>Recargar ajustes (descarta la edición avanzada)</button>
+      <label>Configuración JSON<textarea aria-label="Configuración JSON" rows={14} value={configuration} onChange={(event) => setConfiguration(event.target.value)} style={{ width: "100%", fontFamily: "monospace" }} /></label>
+      <button className="button" disabled={busy} onClick={saveConfiguration}>Guardar configuración avanzada</button>
+    </details>
+    {message && <p role="status">{message}</p>}
+    <button className="button ghost" onClick={async () => { await request("/api/admin/logout", {}); window.location.href = "/admin/login"; }}>Cerrar sesión administrativa</button>
+  </details>;
+}
+
 export function Setup() {
   const [options, setOptions] = useState<Options | null>(null);
   const [repositories, setRepositories] = useState<RepositoryOption[]>([]);
@@ -379,10 +450,11 @@ export function Setup() {
 
   const update = <K extends keyof Form>(key: K, value: Form[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
-    if (["codexProvider", "codexBaseUrl", "codexModel", "azureOpenAiKey"].includes(String(key))) {
+    if (["codexProvider", "codexBaseUrl", "codexModel", "azureOpenAiKey", "apiKey", "backend"].includes(String(key))) {
       setForm((current) => ({ ...current, cliAuthenticated: false }));
       setCliMessage("");
     }
+    if (key === "backend" || key === "codexProvider") setForm((current) => ({ ...current, apiKey: "", codexModel: "" }));
     if (String(key).startsWith("jira"))
       setChecks((current) => ({ ...current, jira: "" }));
     if (String(key).startsWith("bitbucket"))
@@ -452,7 +524,7 @@ export function Setup() {
   }, []);
 
   const selectedCliAvailable = useMemo(
-    () => options?.cli[form.backend].installed ?? false,
+    () => options?.credential_storage === "database" && options.runtime_backend !== "local" || (options?.cli[form.backend].installed ?? false),
     [options, form.backend],
   );
 
@@ -473,6 +545,7 @@ export function Setup() {
         codex_base_url: form.codexBaseUrl,
         codex_model: form.codexModel,
         azure_openai_api_key: form.azureOpenAiKey,
+        api_key: form.apiKey,
       });
       setCliMessage(
         `${result.message}${result.version ? ` ${result.version}` : ""}`,
@@ -699,6 +772,7 @@ export function Setup() {
       codex_base_url: form.codexBaseUrl,
       codex_model: form.codexModel,
       azure_openai_api_key: form.azureOpenAiKey,
+      api_key: form.apiKey,
       cli_authenticated: form.cliAuthenticated,
       jira_enabled: form.jiraEnabled,
       jira_verified: Boolean(checks.jira),
@@ -746,11 +820,11 @@ export function Setup() {
     try {
       const result = await request<{
         message: string;
-        next_command: string;
+        next_command?: string | null;
         restart_required: boolean;
       }>("/api/setup/save", body);
       setSaved(
-        `${result.message} Reinicia la plataforma para aplicar las conexiones y asociaciones de Jira/Linear. Comando: ${result.next_command}`,
+        `${result.message}${result.next_command ? ` Reinicia la plataforma. Comando: ${result.next_command}` : ""}`,
       );
     } catch (reason) {
       setError((reason as Error).message);
@@ -816,8 +890,7 @@ export function Setup() {
           <div className="sidebar-note">
             <ShieldCheck size={16} />
             <span>
-              Los secretos se guardan localmente en <code>.env</code>, fuera del
-              control de versiones.
+              {options.credential_storage === "database" ? "Credenciales cifradas en la base de datos. Los cambios requieren reiniciar el servicio." : <>Los secretos se guardan localmente en <code>.env</code>, fuera del control de versiones.</>}
             </span>
           </div>
         </aside>
@@ -898,7 +971,7 @@ export function Setup() {
                     <span
                       className={`availability ${options.cli[id].installed ? "ready" : "missing"}`}
                     >
-                      {options.cli[id].installed ? "Instalado" : "No detectado"}
+                      {options.credential_storage === "database" && options.runtime_backend !== "local" ? "En runner remoto" : options.cli[id].installed ? "Instalado" : "No detectado"}
                     </span>
                   </button>
                 ))}
@@ -923,7 +996,7 @@ export function Setup() {
                         </span>
                         <span className="choice-copy">
                           <strong>{provider === "azure" ? "Azure OpenAI" : "OpenAI API"}</strong>
-                          <small>{provider === "azure" ? "Deployment y API key de Azure" : "Sesión del Codex CLI"}</small>
+                          <small>{provider === "azure" ? "Deployment y API key de Azure" : options.credential_storage === "database" ? "API key de OpenAI" : "Sesión del Codex CLI"}</small>
                         </span>
                       </button>
                     ))}
@@ -953,13 +1026,23 @@ export function Setup() {
                           type="password"
                           placeholder={options.codex_cli.azure_credentials_configured ? "Clave local disponible; opcional" : "Pega la API key de Azure"}
                           required={!options.codex_cli.azure_credentials_configured}
-                          hint="Se guarda en .env y solo se inyecta al proceso Codex del runner."
+                          hint={options.credential_storage === "database" ? "Se cifra en la base de datos; el runner recibe solo la clave necesaria." : "Se guarda en .env y solo se inyecta al proceso Codex del runner."}
                         />
                       </div>
                     </div>
                   )}
                 </>
               )}
+              {options.credential_storage === "database" && !(form.backend === "codex_cli" && form.codexProvider === "azure") && <TextField
+                label={form.backend === "codex_cli" ? "API key de OpenAI" : "API key de Anthropic (workspace)"}
+                value={form.apiKey} onChange={(value) => update("apiKey", value)} type="password"
+                placeholder={options.model_credentials?.[form.backend] ? "Credencial guardada; deja vacío para conservarla" : "Introduce la API key"}
+                hint="Se verifica consultando modelos disponibles y se guarda cifrada al terminar el asistente."
+              />}
+              {form.backend === "codex_cli" && form.codexProvider === "openai" && <TextField
+                label="Modelo de OpenAI (opcional)" value={form.codexModel} onChange={(value) => update("codexModel", value)}
+                placeholder="Identificador del modelo; vacío usa el predeterminado del CLI"
+              />}
               <div className="verify-row">
                 <div>
                   <strong>{form.codexProvider === "azure" && form.backend === "codex_cli" ? "Probar Azure OpenAI" : "Comprobar sesión"}</strong>
@@ -1405,10 +1488,10 @@ export function Setup() {
                       <TextField label="Rama base" value={repositoryDraft.base_branch} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, base_branch: value })); }} placeholder="main" required />
                       <TextField label="Carpeta local del repositorio" value={repositoryDraft.local_path} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, local_path: value })); }} placeholder="C:/AgentRepos/backend" required hint="Frog clonará o actualizará aquí el remoto." />
                       <TextField label="Usuario Git (opcional)" value={repositoryDraft.git_username} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, git_username: value })); }} placeholder={repositories.find((item) => item.name === editingRepository)?.credentials_configured ? "Credencial guardada; opcional" : "Solo para un repositorio privado"} />
-                      <TextField label="Token Git (opcional)" value={repositoryDraft.git_token} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, git_token: value })); }} type="password" placeholder="Se guarda localmente en .env" />
+                      <TextField label="Token Git (opcional)" value={repositoryDraft.git_token} onChange={(value) => { setRepositoryVerified(false); setRepositoryDraft((current) => ({ ...current, git_token: value })); }} type="password" placeholder={options.credential_storage === "database" ? "Se guarda cifrado" : "Se guarda localmente en .env"} />
                     </div>
                     <div className="provider-actions">
-                      <span className="help-text">Las credenciales se guardan por repositorio en el archivo local .env.</span>
+                      <span className="help-text">{options.credential_storage === "database" ? "Las credenciales se guardan cifradas por repositorio." : "Las credenciales se guardan por repositorio en el archivo local .env."}</span>
                       <div className="repository-manager-actions">
                         <button className="button secondary" onClick={checkRepositoryDraft} disabled={busy || !repositoryDraft.url}>Probar remoto Git</button>
                         <button className="button primary" onClick={saveRepository} disabled={busy || !repositoryDraft.name || !repositoryDraft.local_path || !repositoryDraft.url || !repositoryDraft.base_branch || !repositoryVerified}>Guardar repositorio</button>
@@ -1481,6 +1564,7 @@ export function Setup() {
             </section>
           )}
 
+          {options.credential_storage === "database" && <ManagedConfigurationPanel key={saved} onCredentialChange={() => update("cliAuthenticated", false)} />}
           <footer className="footer-nav">
             <button
               className="button ghost"
@@ -1493,7 +1577,7 @@ export function Setup() {
             <div className="footer-right">
               <span className="save-hint">
                 <ShieldCheck size={14} />
-                Guardado solo en este equipo
+                {options.credential_storage === "database" ? "Guardado en la base de datos del control plane" : "Guardado solo en este equipo"}
               </span>
               {step < 3 ? (
                 <button

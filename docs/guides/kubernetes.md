@@ -1,5 +1,7 @@
 # Kubernetes MVP
 
+La distribución inicial conserva estos manifiestos, sin añadir Helm. En modo administrado H5, el Secret `frog-control-plane` requiere `database-url` (inyectado como `FROG_DATABASE_URL`), `config-encryption-key` (Fernet original) y `admin-token` (aleatorio, mínimo 32 caracteres). No guardar estos valores en YAML versionado. El Deployment ya selecciona `FROG_CONFIGURATION_MODE=database`; la UI guarda en PostgreSQL, aunque el ConfigMap siga montado de solo lectura. Consultar [administración y migración](product-configuration.md) para importar expresamente el ConfigMap anterior, mantener referencias externas y restaurar datos/clave. Cambiar producto requiere `kubectl -n frog rollout restart deployment/frog`; una réplica y estrategia Recreate. Este cambio se prueba en kind local y no recrea EKS ni recursos AWS.
+
 Se utiliza el [cliente Python oficial](https://github.com/kubernetes-client/python) y [Jobs batch/v1](https://kubernetes.io/docs/concepts/workloads/controllers/job/). El runtime no ejecuta kubectl; administración/tests pueden usarlo para manifiestos y port-forward.
 
 ## Configuración y despliegue
@@ -36,7 +38,7 @@ Reviews heredan imagen, URL, timeout y bloque Kubernetes de tareas. Un bloque Ku
 
 El listener usa ORCHESTRATOR_HOST=0.0.0.0 y ORCHESTRATOR_PORT configurable (8000 por defecto). Si cambia, actualizar Service, probes y URL del runner. URL habitual: http://frog.frog.svc.cluster.local:8000. Timeout de Job predeterminado: 7200 segundos. Una vez creado el Job debe descargar el bootstrap antes de expirar el token (15 minutos). La espera por concurrencia ocurre antes de emitirlo.
 
-No hay Ingress. Acceder con `kubectl -n frog port-forward service/frog 8000:8000`. Administrar configuración por ConfigMap: está montada de solo lectura; el asistente de escritura del dashboard no es el mecanismo de configuración de este despliegue. PostgreSQL conserva estado durable; el emptyDir del servidor no guarda configuraciones/reportes permanentes. Recuperar pendientes con el backend/namespace original antes de cambiarlo.
+No hay Ingress. Acceder con `kubectl -n frog port-forward service/frog 8000:8000` e iniciar sesión con el token administrativo suministrado por Secret. Administrar producto en `/setup`; el ConfigMap de solo lectura es únicamente un origen de importación explícita. PostgreSQL conserva estado y configuración durables; la clave y los parámetros de arranque permanecen externos. Recuperar pendientes con el backend/namespace original antes de cambiarlo.
 
 Cada Job usa `emptyDir`, por lo que el filesystem desaparece al finalizar el Pod. La continuidad de una tarea vive en los commits ya publicados a su rama Git remota: antes de crear el Job, el control plane persiste el `start_commit_sha` exacto y el HEAD remoto esperado en `AgentExecutionSpec`. Las acciones de repositorio fijan el SHA analizado; si el Job de corrección desaparece después del push, el siguiente intento comprueba y adopta la rama determinista existente antes de ejecutar otro agente. No se publican PRs desde el worker. Para los invariantes comunes a Docker y Kubernetes, consulta la [arquitectura de AgentRunner](../architecture/agent-runner.md).
 

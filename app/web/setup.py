@@ -13,17 +13,25 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.agents.codex_cli import CodexCliSettings
-from app.configuration import load_configuration
+from app.configuration import (
+    BOOTSTRAP_FIELDS,
+    ConfigurationConflict,
+    load_configuration,
+    managed_configuration,
+    read_environment_file,
+)
 from app.integrations.forges.repository_discovery import (
     RemoteRepository,
     RepositoryDiscovery,
 )
+from app.product_configuration import ProductConfiguration
 from app.repositories.git.auth import GitCredentials, git_auth_environment
 from app.runtime.redaction import redact_output, redactions
+from app.web.configuration_admin import require_configuration_admin
 from app.web.presentation import frontend_page
 
 _CLI_COMMANDS = {
@@ -38,9 +46,20 @@ _DEFAULT_GITHUB_API_URL = "https://api.github.com"
 
 
 def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter:
-    router = APIRouter()
+    def require_admin(request: Request):
+        if request.url.path.startswith("/api/setup/"):
+            require_configuration_admin(config_path, request)
+
+    router = APIRouter(dependencies=[Depends(require_admin)])
     @router.get("/setup", response_class=HTMLResponse)
-    def setup_page() -> HTMLResponse:
+    def setup_page(request: Request):
+        if managed_configuration(config_path):
+            try:
+                require_configuration_admin(config_path, request)
+            except HTTPException as error:
+                if error.status_code == 401:
+                    return RedirectResponse("/admin/login", status_code=303)
+                raise
         return frontend_page(section="setup")
 
     @router.get("/api/setup/options")
@@ -72,7 +91,13 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
         if not isinstance(codex_settings, dict):
             codex_settings = {}
         return {
-            "config_exists": config_path.is_file(),
+            "config_exists": "agents" in configuration if managed_configuration(config_path) else config_path.is_file(),
+            "credential_storage": "database" if managed_configuration(config_path) else "files",
+            "runtime_backend": configuration.get("agent_runner", {}).get("backend", "local"),
+            "model_credentials": {
+                "codex_cli": bool(_existing_env(config_path, "OPENAI_API_KEY")),
+                "claude_code": bool(_existing_env(config_path, "ANTHROPIC_API_KEY")),
+            },
             "config_path": str(config_path),
             "workspace_root": configuration.get("workspace_root", "./workspaces"),
             "repository": {
@@ -232,18 +257,20 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             raise HTTPException(status_code=400, detail="CLI no reconocido")
         executable, auth_args = _CLI_COMMANDS[name]
         path = shutil.which(executable)
-        if path is None:
+        runtime_backend = _existing_configuration(config_path).get("agent_runner", {}).get("backend", "local")
+        remote = managed_configuration(config_path) and runtime_backend in {"docker", "kubernetes"}
+        if path is None and not remote:
             return {
                 "installed": False,
                 "authenticated": False,
                 "message": f"No se encuentra {executable} en PATH.",
             }
-        version = _run_cli((path, "--version"))
+        version = _cli_version(config_path, executable, path)
         if version[0] != 0:
             return {
-                "installed": True,
+                "installed": not remote,
                 "authenticated": False,
-                "message": "El CLI está instalado, pero no responde a --version.",
+                "message": "El runner no ha confirmado la instalación del CLI." if remote else "El CLI está instalado, pero no responde a --version.",
             }
         if name == "codex_cli" and body.get("codex_provider") == "azure":
             try:
@@ -296,8 +323,40 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "installed": True,
                 "authenticated": True,
                 "version": version[1][:120],
-                "message": "Codex CLI y conexión Azure OpenAI verificados.",
+                "installation_verified": runtime_backend != "kubernetes",
+                "message": "Conexión Azure OpenAI verificada; el CLI se comprobará al ejecutar el Job."
+                if remote and runtime_backend == "kubernetes" else "Codex CLI y conexión Azure OpenAI verificados.",
             }
+        if managed_configuration(config_path):
+            key_name = "OPENAI_API_KEY" if name == "codex_cli" else "ANTHROPIC_API_KEY"
+            api_key = _required_secret(body.get("api_key") or _existing_env(config_path, key_name), "api_key")
+            redactions.register_secret(api_key, purpose="model provider connection test")
+            if name == "codex_cli":
+                endpoint = "https://api.openai.com/v1/models"
+                headers = {"Authorization": f"Bearer {api_key}"}
+            else:
+                endpoint = "https://api.anthropic.com/v1/models"
+                headers = {"Authorization": f"Bearer {api_key}", "anthropic-version": "2026-10-21"}
+            try:
+                response = httpx.get(endpoint, headers=headers, timeout=15, follow_redirects=False)
+                response.raise_for_status()
+            except httpx.HTTPError:
+                return {"installed": not remote or runtime_backend == "docker", "authenticated": False,
+                        "message": "El proveedor no pudo verificar la credencial. No se ha guardado."}
+            if name == "codex_cli" and body.get("codex_model"):
+                try:
+                    models = response.json().get("data", [])
+                    available = any(isinstance(model, dict) and model.get("id") == body["codex_model"] for model in models)
+                except (ValueError, AttributeError, TypeError):
+                    available = False
+                if not available:
+                    return {"installed": True, "authenticated": False,
+                            "message": "El modelo elegido no figura entre los disponibles para esta credencial."}
+            return {"installed": not remote or runtime_backend == "docker", "authenticated": True,
+                    "installation_verified": runtime_backend != "kubernetes", "version": version[1][:120],
+                    "message": "Credencial API verificada. El CLI de Kubernetes se comprobará al ejecutar el Job."
+                    if runtime_backend == "kubernetes" else "CLI y credencial API verificados."}
+        assert path is not None
         auth = _run_cli((path, *auth_args))
         return {
             "installed": True,
@@ -598,11 +657,10 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 )
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
-        _write_configuration(config_path, updated)
-        if env_values:
-            _write_env(config_path.parent / ".env", env_values)
+        _save_setup_configuration(config_path, updated, env_values)
+        if env_values and not managed_configuration(config_path):
             os.environ.update(env_values)
-        if repository_actions is not None:
+        if repository_actions is not None and not managed_configuration(config_path):
             repository_actions.reload_configuration(
                 updated, environment={**os.environ, **env_values}
             )
@@ -614,7 +672,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             ),
             "message": (
                 "Repositorio guardado. Las acciones del catálogo ya están actualizadas."
-                if repository_actions is not None
+                if repository_actions is not None and not managed_configuration(config_path)
                 else "Repositorio guardado. Reinicia la plataforma para cargarlo."
             ),
         }
@@ -644,8 +702,8 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 )
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
-        _write_configuration(config_path, updated)
-        if repository_actions is not None:
+        _save_setup_configuration(config_path, updated, {})
+        if repository_actions is not None and not managed_configuration(config_path):
             repository_actions.reload_configuration(
                 updated, environment=os.environ.copy()
             )
@@ -654,7 +712,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
     @router.post("/api/setup/save")
     def save_setup(body: dict[str, Any]) -> dict[str, Any]:
         cli = body.get("backend")
-        if cli not in _CLI_COMMANDS or shutil.which(_CLI_COMMANDS[cli][0]) is None:
+        if cli not in _CLI_COMMANDS or (shutil.which(_CLI_COMMANDS[cli][0]) is None and not managed_configuration(config_path)):
             raise HTTPException(status_code=400, detail="Selecciona un CLI instalado.")
         if not body.get("cli_authenticated"):
             raise HTTPException(
@@ -674,6 +732,8 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "backend": cli,
             }
         configuration["agents"] = agents
+        if managed_configuration(config_path) and body.get("api_key") and not (cli == "codex_cli" and body.get("codex_provider") == "azure"):
+            env_values["OPENAI_API_KEY" if cli == "codex_cli" else "ANTHROPIC_API_KEY"] = _required_secret(body["api_key"], "api_key")
 
         if cli == "codex_cli":
             codex_provider = body.get("codex_provider", "openai")
@@ -700,7 +760,14 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 }
                 env_values["AZURE_OPENAI_API_KEY"] = api_key
             elif codex_provider == "openai":
-                configuration.pop("codex_cli", None)
+                try:
+                    settings = CodexCliSettings.from_configuration({"provider": "openai", "model": body.get("codex_model") or None})
+                except ValueError as error:
+                    raise HTTPException(400, str(error)) from error
+                if settings.model:
+                    configuration["codex_cli"] = {"provider": "openai", "model": settings.model}
+                else:
+                    configuration.pop("codex_cli", None)
             else:
                 raise HTTPException(
                     status_code=400,
@@ -1126,9 +1193,8 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 )
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
-        _write_configuration(config_path, configuration)
-        _write_env(config_path.parent / ".env", env_values)
-        if repository_actions is not None:
+        _save_setup_configuration(config_path, configuration, env_values)
+        if repository_actions is not None and not managed_configuration(config_path):
             os.environ.update(
                 {
                     name: env_values[name]
@@ -1145,9 +1211,10 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 configuration, environment={**os.environ, **env_values}
             )
         return {
-            "message": "Configuración guardada.",
+            "message": "Configuración cifrada guardada. Reinicia el servicio de Frog para activarla."
+            if managed_configuration(config_path) else "Configuración guardada.",
             "config_path": str(config_path),
-            "next_command": f'python -m app run --config "{config_path}"',
+            "next_command": None if managed_configuration(config_path) else f'python -m app run --config "{config_path}"',
             "restart_required": True,
         }
 
@@ -1155,25 +1222,47 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
 
 
 def _existing_configuration(path: Path) -> dict[str, Any]:
-    if not path.is_file():
+    if managed_configuration(path):
+        product = ProductConfiguration(path)
+        try:
+            return product.editable_configuration()
+        finally:
+            product.close()
+    if not path.is_file() and not managed_configuration(path):
         return {}
     return load_configuration(path)
 
 
 def _existing_env(config_path: Path, name: str) -> str | None:
+    if managed_configuration(config_path):
+        product = ProductConfiguration(config_path)
+        try:
+            return product.secret(name)
+        finally:
+            product.close()
     value = os.environ.get(name)
     if value:
         return value
     env_path = config_path.parent / ".env"
     if not env_path.is_file():
         return None
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("export "):
-            line = line[7:].lstrip()
-        key, separator, value = line.partition("=")
-        if separator and key.strip() == name:
-            return value.strip().strip("'\"")
-    return None
+    return read_environment_file(env_path).get(name)
+
+
+def _save_setup_configuration(path: Path, configuration: dict[str, Any], updates: dict[str, str]) -> None:
+    if managed_configuration(path):
+        product = ProductConfiguration(path)
+        try:
+            product.save({name: value for name, value in configuration.items() if name not in BOOTSTRAP_FIELDS}, updates)
+        except ConfigurationConflict:
+            raise HTTPException(409, "La configuración cambió; recarga antes de guardar") from None
+        except (TypeError, ValueError, OSError):
+            raise HTTPException(422, "Configuración inválida; no se ha guardado ningún cambio") from None
+        finally:
+            product.close()
+    else:
+        _write_configuration(path, configuration)
+        _write_env(path.parent / ".env", updates)
 
 
 def _repository_credentials_configured(config_path: Path, repository: Any) -> bool:
@@ -1201,6 +1290,21 @@ def _run_cli(command: tuple[str, ...]) -> tuple[int, str, str]:
     except (OSError, subprocess.TimeoutExpired) as error:
         return 1, "", type(error).__name__
     return result.returncode, result.stdout.strip(), result.stderr.strip()
+
+
+def _cli_version(config_path: Path, executable: str, path: str | None) -> tuple[int, str, str]:
+    configuration = _existing_configuration(config_path)
+    settings = configuration.get("agent_runner", {})
+    if managed_configuration(config_path) and settings.get("backend") == "docker":
+        from app.runtime.docker_runner import (
+            DockerRunnerSettings,
+            check_docker_agent_cli,
+        )
+
+        return check_docker_agent_cli(DockerRunnerSettings.model_validate(settings), executable, config_path.parent)
+    if managed_configuration(config_path) and settings.get("backend") == "kubernetes":
+        return 0, "", ""
+    return _run_cli((path or executable, "--version"))
 
 
 def _safe_cli_message(stdout: str, stderr: str, return_code: int) -> str:
