@@ -18,7 +18,9 @@ ROOT_FILES = {
     "config.example.json", "config.native-api.example.json",
 }
 DIRECTORIES = ("app/", "tests/", "typings/", "prompts/", "workflows/", "frontend/", "licenses/", "deploy/kubernetes/")
-GUIDES = {"docs/guides/alpha-quickstart.md", "docs/guides/product-configuration.md"}
+GUIDES = {"docs/guides/alpha-quickstart.md", "docs/guides/product-configuration.md", "docs/architecture/product-configuration.md"}
+PUBLIC_GUIDES = {"docs/public/native-tasks-api.md": "docs/guides/native-tasks-api.md",
+                 "docs/public/kubernetes.md": "docs/guides/kubernetes.md"}
 
 
 def main():
@@ -35,15 +37,16 @@ def main():
 
     revision = git("rev-parse", "HEAD").decode().strip()
     paths = git("ls-tree", "-r", "--name-only", "HEAD").decode().splitlines()
-    selected = [p for p in paths if p in ROOT_FILES or p in GUIDES or p.startswith(DIRECTORIES)]
+    selected = [p for p in paths if p in ROOT_FILES or p in GUIDES or p in PUBLIC_GUIDES or p.startswith(DIRECTORIES)]
     destination.mkdir(parents=True)
     manifest = {}
     for name in selected:
         content = git("show", f"HEAD:{name}")
-        target = destination / name
+        exported_name = PUBLIC_GUIDES.get(name, name)
+        target = destination / exported_name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
-        manifest[name] = hashlib.sha256(content).hexdigest()
+        manifest[exported_name] = hashlib.sha256(content).hexdigest()
     (destination / "README.md").write_text(
         "# Frog Agent Platform — review candidate\n\n"
         "Self-hosted developer preview, 0.1.0-alpha.1, MIT core. Unpublished.\n\n"
@@ -54,8 +57,8 @@ def main():
         "Controlled demo evaluation is informational. No autonomous planning or automatic merges, "
         "HA, enterprise SSO or universal stack support is promised.\n\n"
         "This export deliberately excludes private history, operational configuration, cloud infrastructure "
-        "and pilot evidence. Guides may still reference documentation outside this review subset. "
-        "External onboarding, documentation-link/content/rights review, private security reporting, "
+        "and pilot evidence. Public guides are curated separately from historical private reports. "
+        "External onboarding, final content/rights review, private security reporting, "
         "public repository/registry destination and publication approval remain release gates. "
         "Do not treat this directory as an approved public release.\n",
         encoding="utf-8",
