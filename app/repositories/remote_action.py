@@ -452,7 +452,7 @@ class RemoteRepositoryActionRunner:
             "agents": {role: dict(agents.get(role, {"backend": "codex_cli"}))},
         }
         result = {key: value for key, value in result.items() if value is not None}
-        for key in ("codex_cli", "cli_backends"):
+        for key in ("codex_cli", "claude_code", "cli_backends"):
             if key in source:
                 result[key] = source[key]
         if action == "corrections" and "repository_runtime" in source:

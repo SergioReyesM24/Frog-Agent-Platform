@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agents.backend import available_backends
+from app.agents.claude_code import ClaudeCodeSettings
 from app.agents.codex_cli import CodexCliSettings
 from app.agents.configuration import (
     command_backends,
@@ -166,7 +167,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     server_port = _server_port(config)
     store = open_run_store(config, config_path.resolve().parent)
     jira_client = JiraClient.from_environment() if "jira" in config else None
-    resume_backends, resume_environment = create_resume_configuration(os.environ.copy())
+    resume_backends, resume_environment = create_resume_configuration(os.environ.copy(), claude_code_settings=ClaudeCodeSettings.from_configuration(config.get("claude_code")))
     workspace_retention = WorkspaceRetention(
         store,
         WorkspaceRetentionPolicy.from_config(config),
@@ -351,6 +352,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             codex_cli_settings=CodexCliSettings.from_configuration(
                 config.get("codex_cli")
             ),
+            claude_code_settings=ClaudeCodeSettings.from_configuration(config.get("claude_code")),
         )
         github_pollers = []
         configured_catalog = config.get("repositories", {})
@@ -481,6 +483,7 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
             codex_cli_settings=CodexCliSettings.from_configuration(
                 config.get("codex_cli")
             ),
+            claude_code_settings=ClaudeCodeSettings.from_configuration(config.get("claude_code")),
         )
         bitbucket_processor = BitbucketReviewProcessor(
             client,

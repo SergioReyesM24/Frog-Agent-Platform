@@ -10,6 +10,12 @@ from app.repositories.catalog import (
 )
 
 
+def validate_jira_project_key(project: object) -> str:
+    if not isinstance(project, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", project):
+        raise ValueError("La clave del proyecto Jira debe empezar por una letra y contener letras, números o guion bajo")
+    return project
+
+
 class JiraRepositoryResolver:
     """Bind Jira projects/components to explicitly configured repositories.
 
@@ -30,10 +36,7 @@ class JiraRepositoryResolver:
         self.catalog = RepositoryCatalog(config)
         self._projects: dict[str, str | dict[str, str]] = {}
         for project, mapping in projects.items():
-            if not isinstance(project, str) or not re.fullmatch(
-                r"[A-Za-z][A-Za-z0-9_]*", project
-            ):
-                raise ValueError(f"Invalid Jira project: {project!r}")
+            validate_jira_project_key(project)
             if not isinstance(mapping, dict):
                 raise TypeError(
                     f"jira_projects.{project} must define a repository mapping"

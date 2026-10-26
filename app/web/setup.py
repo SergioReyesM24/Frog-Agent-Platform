@@ -16,6 +16,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from app.agents.claude_code import DEFAULT_ANTHROPIC_URL, ClaudeCodeSettings
 from app.agents.codex_cli import CodexCliSettings
 from app.configuration import (
     BOOTSTRAP_FIELDS,
@@ -98,6 +99,8 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "codex_cli": bool(_existing_env(config_path, "OPENAI_API_KEY")),
                 "claude_code": bool(_existing_env(config_path, "ANTHROPIC_API_KEY")),
             },
+            "claude_code": {"base_url": configuration.get("claude_code", {}).get("base_url", DEFAULT_ANTHROPIC_URL),
+                            "model": configuration.get("claude_code", {}).get("model", "")},
             "config_path": str(config_path),
             "workspace_root": configuration.get("workspace_root", "./workspaces"),
             "repository": {
@@ -144,6 +147,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 ),
                 "project_key": _first_jira_project(configuration),
                 "repository": _jira_repository(configuration),
+                "bindings": _jira_bindings(configuration),
                 "jql": jira.get("jql", "project = PROJECT")
                 if isinstance(jira, dict)
                 else "project = PROJECT",
@@ -327,7 +331,16 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "message": "Conexión Azure OpenAI verificada; el CLI se comprobará al ejecutar el Job."
                 if remote and runtime_backend == "kubernetes" else "Codex CLI y conexión Azure OpenAI verificados.",
             }
-        if managed_configuration(config_path):
+        claude_settings = None
+        if name == "claude_code":
+            try:
+                claude_settings = ClaudeCodeSettings.from_configuration({"base_url": body.get("claude_base_url") or DEFAULT_ANTHROPIC_URL,
+                                                                        "model": body.get("claude_model") or None})
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
+        if managed_configuration(config_path) or (claude_settings is not None and (
+            body.get("api_key") or claude_settings.base_url != DEFAULT_ANTHROPIC_URL
+        )):
             key_name = "OPENAI_API_KEY" if name == "codex_cli" else "ANTHROPIC_API_KEY"
             api_key = _required_secret(body.get("api_key") or _existing_env(config_path, key_name), "api_key")
             redactions.register_secret(api_key, purpose="model provider connection test")
@@ -335,10 +348,18 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 endpoint = "https://api.openai.com/v1/models"
                 headers = {"Authorization": f"Bearer {api_key}"}
             else:
-                endpoint = "https://api.anthropic.com/v1/models"
-                headers = {"Authorization": f"Bearer {api_key}", "anthropic-version": "2026-10-21"}
+                assert claude_settings is not None and claude_settings.base_url is not None
+                endpoint = claude_settings.base_url + "/v1/models"
+                headers = {"x-api-key": api_key, "anthropic-version": "2026-10-21"}
             try:
-                response = httpx.get(endpoint, headers=headers, timeout=15, follow_redirects=False)
+                if claude_settings is not None and claude_settings.model is not None:
+                    assert claude_settings.base_url is not None
+                    response = httpx.post(claude_settings.base_url + "/v1/messages", headers=headers,
+                                          json={"model": claude_settings.model, "max_tokens": 16,
+                                                "messages": [{"role": "user", "content": "Reply with OK."}]},
+                                          timeout=45, follow_redirects=False)
+                else:
+                    response = httpx.get(endpoint, headers=headers, timeout=15, follow_redirects=False)
                 response.raise_for_status()
             except httpx.HTTPError:
                 return {"installed": not remote or runtime_backend == "docker", "authenticated": False,
@@ -588,7 +609,11 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
 
     @router.put("/api/setup/repositories")
     def save_repository(body: dict[str, Any]) -> dict[str, Any]:
-        name = _required_identifier(body.get("name"), "name")
+        configuration = _existing_configuration(config_path)
+        name = _required_text(body.get("name"), "name")
+        existing_repository = configuration.get("repositories", {}).get(name, {})
+        if not isinstance(existing_repository, dict) or existing_repository.get("forge") != "bitbucket":
+            name = _required_identifier(name, "name")
         url = _validate_git_url(body.get("url"))
         local_path = _required_text(body.get("local_path"), "local_path")
         base_branch = _required_branch(body.get("base_branch", "main"))
@@ -597,7 +622,6 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 status_code=400, detail="Comprueba el acceso al remoto antes de guardar."
             )
 
-        configuration = _existing_configuration(config_path)
         repositories = configuration.get("repositories")
         if not isinstance(repositories, dict):
             repositories = {}
@@ -732,7 +756,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "backend": cli,
             }
         configuration["agents"] = agents
-        if managed_configuration(config_path) and body.get("api_key") and not (cli == "codex_cli" and body.get("codex_provider") == "azure"):
+        if body.get("api_key") and not (cli == "codex_cli" and body.get("codex_provider") == "azure"):
             env_values["OPENAI_API_KEY" if cli == "codex_cli" else "ANTHROPIC_API_KEY"] = _required_secret(body["api_key"], "api_key")
 
         if cli == "codex_cli":
@@ -775,6 +799,14 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 )
         else:
             configuration.pop("codex_cli", None)
+            try:
+                endpoint = body.get("claude_base_url") or configuration.get("claude_code", {}).get("base_url") or DEFAULT_ANTHROPIC_URL
+                selected_claude = ClaudeCodeSettings.from_configuration({"base_url": endpoint, "model": body.get("claude_model") or None})
+                configuration["claude_code"] = {"base_url": selected_claude.base_url}
+                if selected_claude.model:
+                    configuration["claude_code"]["model"] = selected_claude.model
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
 
         for enabled_key, verified_key, provider_name in (
             ("jira_enabled", "jira_verified", "Jira"),
@@ -816,7 +848,9 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 ):
                     if not body.get(enabled):
                         continue
-                    selected_name = _required_identifier(
+                    if enabled == "jira_enabled" and "jira_bindings" in body:
+                        continue
+                    selected_name = _required_text(
                         body.get(field) or body.get("repository_name"), field
                     )
                     if (
@@ -883,9 +917,13 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 body.get("jira_token") or _existing_env(config_path, "JIRA_TOKEN"),
                 "jira_token",
             )
-            project_key = _required_identifier(
-                body.get("jira_project_key"), "jira_project_key"
-            )
+            if "jira_bindings" in body:
+                configured_names = set(configuration.get("repositories", {})) | forge_repository_names
+                projects = _validated_jira_bindings(body["jira_bindings"], configured_names)
+            else:
+                key = _required_text(body.get("jira_project_key"), "jira_project_key")
+                projects = {key: {"repository": body.get("jira_repository_name") or repository_name}}
+                _validate_jira_keys(projects)
             jql = body.get("jira_jql")
             ready_label = body.get("jira_ready_label", "agent-ready")
             interval = body.get("jira_poll_interval_seconds", 30)
@@ -916,11 +954,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                             if isinstance(configuration.get("jira_projects"), dict)
                             else {}
                         ),
-                        project_key: {
-                            "repository": (
-                                body.get("jira_repository_name") or repository_name
-                            )
-                        },
+                        **projects,
                     },
                     "jira": {
                         **(
@@ -935,6 +969,8 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 }
             )
             env_values.update({"JIRA_URL": jira_url, "JIRA_TOKEN": jira_token})
+            if "jira_bindings" in body:
+                configuration["jira_projects"] = projects
         else:
             configuration.pop("jira", None)
 
@@ -1408,6 +1444,66 @@ def _required_branch(value: Any) -> str:
     return branch
 
 
+def _validate_jira_keys(projects: dict) -> None:
+    from app.integrations.trackers.jira.repository_routing import (
+        validate_jira_project_key,
+    )
+
+    try:
+        for project in projects:
+            validate_jira_project_key(project)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+def _jira_bindings(configuration: dict[str, Any]) -> list[dict[str, str]]:
+    bindings = []
+    projects = configuration.get("jira_projects", {})
+    if not isinstance(projects, dict):
+        return []
+    for project, settings in projects.items():
+        if not isinstance(settings, dict):
+            continue
+        if isinstance(settings.get("repository"), str):
+            bindings.append({"project_key": project, "component": "", "repository": settings["repository"]})
+        components = settings.get("component_repositories", {})
+        if isinstance(components, dict):
+            for component, repository in components.items():
+                bindings.append({"project_key": project, "component": component, "repository": repository})
+    return bindings
+
+
+def _validated_jira_bindings(value: Any, repositories: set[str]) -> dict[str, Any]:
+    if not isinstance(value, list) or not value or len(value) > 500:
+        raise HTTPException(400, "Añade al menos una asociación de proyecto Jira y repositorio (máximo 500).")
+    projects: dict[str, Any] = {}
+    for row in value:
+        if not isinstance(row, dict):
+            raise HTTPException(400, "La asociación Jira no es válida.")
+        project = _required_text(row.get("project_key"), "Proyecto Jira")
+        repository = _required_text(row.get("repository"), "Repositorio Jira")
+        if repository not in repositories:
+            raise HTTPException(400, "Selecciona un repositorio configurado para cada asociación Jira.")
+        component = row.get("component", "")
+        if not isinstance(component, str):
+            raise HTTPException(400, "El componente Jira debe ser texto.")
+        component = component.strip()
+        current = projects.setdefault(project, {})
+        if not component:
+            if current:
+                raise HTTPException(400, "Para varios repositorios en un proyecto Jira, indica un componente distinto en cada asociación.")
+            current["repository"] = repository
+        else:
+            if "repository" in current:
+                raise HTTPException(400, "No mezcles una asociación por proyecto con asociaciones por componente para el mismo proyecto Jira.")
+            components = current.setdefault("component_repositories", {})
+            if component in components:
+                raise HTTPException(400, "Hay una asociación duplicada para el mismo proyecto y componente Jira.")
+            components[component] = repository
+    _validate_jira_keys(projects)
+    return projects
+
+
 def _first_jira_project(configuration: dict[str, Any]) -> str:
     projects = configuration.get("jira_projects")
     return next(iter(projects), "PROJECT") if isinstance(projects, dict) else "PROJECT"
@@ -1549,7 +1645,7 @@ def _validated_forge_repositories(value: Any, provider: str) -> list[dict[str, s
             raise HTTPException(status_code=400, detail="Hay repositorios duplicados.")
         seen.add(repository_id)
         clone_url = _validate_git_url(item.get("clone_url"))
-        name = _required_identifier(item.get("name"), "repository.name")
+        name = (_required_text if provider == "bitbucket" else _required_identifier)(item.get("name"), "repository.name")
         default_branch = _required_branch(item.get("default_branch", "main"))
         normalized = {
             "id": repository_id,
@@ -1573,8 +1669,8 @@ def _validated_forge_repositories(value: Any, provider: str) -> list[dict[str, s
                 raise HTTPException(status_code=400, detail="La identidad de GitHub no coincide.")
             normalized.update({"owner": owner, "full_name": f"{owner}/{name}"})
         else:
-            project_key = _required_identifier(item.get("project_key"), "repository.project_key")
-            slug = _required_identifier(item.get("slug"), "repository.slug")
+            project_key = _required_text(item.get("project_key"), "repository.project_key")
+            slug = _required_text(item.get("slug"), "repository.slug")
             if repository_id.casefold() != f"{project_key}/{slug}".casefold():
                 raise HTTPException(status_code=400, detail="La identidad de Bitbucket no coincide.")
             normalized.update({"project_key": project_key, "slug": slug})

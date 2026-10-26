@@ -1,5 +1,13 @@
 # Configuración de CLI adicionales
 
+## Endpoint de Claude Code
+
+El asistente permite guardar `claude_code.base_url` y un `claude_code.model` opcional. La URL es la raíz de una API compatible con Anthropic, incluido el prefijo del gateway si existe; no debe contener credenciales, query, fragmento ni terminar en `/v1/messages`. El adaptador entrega `ANTHROPIC_BASE_URL` al proceso Claude y usa `--model` si se ha seleccionado un modelo. La misma configuración se conserva en inputs de tareas, reviews y acciones remotas, y en terminales de continuación locales. La clave se guarda por separado como credencial y solo se entrega al agente permitido.
+
+La comprobación usa la autenticación API key de Claude (`x-api-key`): sin modelo consulta `/v1/models`; con modelo hace una petición pequeña a `/v1/messages`, que puede consumir cuota. Esta segunda opción permite probar gateways que no ofrecen discovery de modelos. Un gateway que requiera otro mecanismo de autenticación necesita su configuración específica; esta opción no convierte formatos OpenAI/Bedrock/Vertex a Anthropic. Referencia: [gateways de Claude Code](https://code.claude.com/docs/en/llm-gateway).
+
+## Comandos adicionales
+
 La composición acepta un bloque `cli_backends` con comandos explícitos. El prompt se envía por stdin, el proceso se ejecuta en el worktree y el resultado se obtiene de stdout/stderr y el código de salida.
 
 Las invocaciones de agentes pasan por `ExecutionBackend`. `execution.backend` acepta `local` y usa el `ProcessRunner` existente; si se omite, se selecciona `local`. Otros valores se rechazan hasta que exista su implementación. Esta interfaz cubre el lanzamiento de un CLI.

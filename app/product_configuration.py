@@ -195,6 +195,7 @@ class ProductConfiguration:
             CodexCliBackend,
             configured_agents,
         )
+        from app.agents.claude_code import ClaudeCodeSettings
         from app.agents.codex_cli import CodexCliSettings
         from app.agents.configuration import (
             command_backends,
@@ -236,7 +237,7 @@ class ProductConfiguration:
         execution = configured_execution_backend(ProcessRunner(), configuration)
         adapters: dict[str, AgentBackend] = {
             "codex_cli": CodexCliBackend(execution, settings=CodexCliSettings.from_configuration(configuration.get("codex_cli"))),
-            "claude_code": ClaudeCodeBackend(execution),
+            "claude_code": ClaudeCodeBackend(execution, settings=ClaudeCodeSettings.from_configuration(configuration.get("claude_code"))),
         }
         custom = command_backends(execution, configuration.get("cli_backends", {}))
         if adapters.keys() & custom.keys():

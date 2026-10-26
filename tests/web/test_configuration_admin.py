@@ -129,3 +129,26 @@ def test_openai_model_and_api_key_verification_do_not_expose_credentials(admin):
         assert unavailable.json()["authenticated"] is False
     settings = CodexCliSettings.from_configuration({"provider": "openai", "model": "configured-model"})
     assert 'model="configured-model"' in settings.config_overrides()
+
+
+def test_claude_endpoint_and_credentials_are_managed_atomically(admin):
+    path, token, client = admin
+    body = {"backend": "claude_code", "claude_base_url": "https://gateway.example/claude", "claude_model": "my-model",
+            "api_key": "private-gateway-key", "cli_authenticated": True, "workspace_root": "workspaces",
+            "repository_name": "demo", "repository_url": "https://git.example/demo.git", "repository_local_path": "repositories/demo",
+            "base_branch": "main", "repository_verified": True, "jira_enabled": True, "jira_verified": True,
+            "jira_base_url": "https://jira.example", "jira_token": "private-jira-key", "jira_jql": "project = APP",
+            "jira_bindings": [{"project_key": "APP", "component": "", "repository": "demo"}]}
+    saved = client.post("/api/setup/save", headers={"Authorization": f"Bearer {token}"}, json=body)
+    assert saved.status_code == 200, saved.text
+    assert not path.exists() and not (path.parent / ".env").exists()
+    product = ProductConfiguration(path)
+    try:
+        snapshot = product.editable_snapshot()
+        assert snapshot["configuration"]["claude_code"] == {"base_url": "https://gateway.example/claude", "model": "my-model"}
+        assert product.secret("ANTHROPIC_API_KEY") == "private-gateway-key"
+        assert "private-gateway-key" not in str(product.store.get_product_configuration())
+        product.activate()
+        assert load_configuration(path)["claude_code"] == snapshot["configuration"]["claude_code"]
+    finally:
+        product.close()

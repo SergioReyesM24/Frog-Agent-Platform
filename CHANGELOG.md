@@ -2,6 +2,8 @@
 
 ## 0.1.0-alpha.1 — candidate, unpublished
 
+Onboarding corrections: configurable Claude Code gateway/model; Jira project/component associations in setup; searchable repository lists with bounded scrolling; explicit missing-step feedback and focused save errors; Bitbucket identifiers preserved without the GitHub-style character whitelist. Manual setup without Docker is documented; the native task API still requires Docker.
+
 - Native task admission, idempotency, execution inspection, cancellation and retries using the existing Docker runtime.
 - Tracker/forge integrations, workflow execution, repository tests and review capabilities; consult the support matrix for evidence and limits.
 - Controlled local demo environment observation and deterministic HTTP evaluation tied to immutable Git SHAs. Informational results, no automatic merge approval.

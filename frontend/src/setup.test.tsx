@@ -1,0 +1,95 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Setup } from "./setup";
+
+const repos = ["frontend", "backend"].map((name) => ({name, local_path: `/repos/${name}`, url: `https://git.example/${name}.git`, base_branch: "main", credentials_configured: true}));
+const options = {
+  config_exists: true, config_path: "config.json", credential_storage: "files", runtime_backend: "local",
+  workspace_root: "/workspaces", repository: repos[0], repositories: repos, selected_cli: "codex_cli",
+  codex_cli: {provider: "openai", base_url: "", model: "", azure_credentials_configured: false},
+  claude_code: {base_url: "https://api.anthropic.com"}, cli: {codex_cli: {installed: true}, claude_code: {installed: true}},
+  jira: {enabled: true, base_url: "https://jira.example", project_key: "APP", repository: "frontend", jql: "project in (APP, WEB)", ready_label: "agent-ready", poll_interval_seconds: 30, credentials_configured: true},
+  bitbucket: {enabled: false, base_url: "https://git.example", poll_interval_seconds: 60, credentials_configured: false, repositories: [], available_repositories: []},
+  github: {enabled: false, api_url: "https://api.github.com", owner: "", repository: "", poll_interval_seconds: 60, credentials_configured: false, repositories: [], available_repositories: []},
+  linear: {enabled: false, endpoint: "https://api.linear.app/graphql", team_id: "", project_id: "", repository: "", ready_label: "agent-ready", poll_interval_seconds: 30, credentials_configured: false}, capabilities: {},
+};
+let rejectSave = false;
+let posted: Record<string, unknown> | undefined;
+const scroll = vi.fn();
+beforeEach(() => {
+  rejectSave = false; posted = undefined; scroll.mockClear();
+  Element.prototype.scrollIntoView = scroll;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/setup/options") return {ok: true, json: async () => options};
+    if (url === "/api/setup/save") {
+      posted = JSON.parse(String(init?.body));
+      return {ok: !rejectSave, json: async () => rejectSave ? {detail: "La asociación Jira no es válida."} : {message: "Configuración guardada", restart_required: true}};
+    }
+    return {ok: true, json: async () => ({installed: true, authenticated: true, message: "Conexión verificada"})};
+  }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+async function prepare() {
+  render(<Setup />);
+  await screen.findByText("Elige tu CLI");
+  fireEvent.click(screen.getByRole("button", {name: "Probar CLI"}));
+  await screen.findByText("Conexión verificada");
+  fireEvent.click(screen.getByRole("button", {name: "Paso 3: Conexión"}));
+  fireEvent.click(screen.getByRole("button", {name: "Probar conexión"}));
+  await screen.findByText("Conexión verificada");
+  fireEvent.click(screen.getByRole("button", {name: "Paso 4: Alcance"}));
+}
+
+describe("Setup configuration feedback", () => {
+  it("saves several Jira associations after changing scope without rechecking credentials", async () => {
+    await prepare();
+    fireEvent.change(screen.getByLabelText(/Proyecto Jira 1/), {target: {value: "WEB"}});
+    fireEvent.click(screen.getByRole("button", {name: "Añadir asociación Jira"}));
+    fireEvent.change(screen.getByLabelText(/Proyecto Jira 2/), {target: {value: "APP"}});
+    fireEvent.change(screen.getByLabelText(/^Repositorio Jira 2/), {target: {value: "backend"}});
+    fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
+    await screen.findByText(/Configuración guardada/);
+    expect(posted?.jira_bindings).toEqual([
+      {project_key: "WEB", component: "", repository: "frontend"},
+      {project_key: "APP", component: "", repository: "backend"},
+    ]);
+    const calls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === "/api/setup/check-integration");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("shows a server 400 beside Save and focuses its feedback", async () => {
+    await prepare(); rejectSave = true;
+    fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toContain("La asociación Jira no es válida.");
+    await waitFor(() => expect(document.activeElement?.className).toBe("setup-feedback"));
+    expect(scroll).toHaveBeenCalled();
+  });
+
+  it("explains missing steps and filters the catalog without losing a binding", async () => {
+    render(<Setup />); await screen.findByText("Elige tu CLI");
+    fireEvent.click(screen.getByRole("button", {name: "Paso 4: Alcance"}));
+    expect(screen.getByText("Falta completar antes de guardar:")).toBeTruthy();
+    expect(screen.getByRole("button", {name: /Paso 1: Verificar el CLI/})).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Buscar en el catálogo de repositorios"), {target: {value: "backend"}});
+    const catalog = screen.getByLabelText("Catálogo de repositorios");
+    expect(within(catalog).queryByText("frontend")).toBeNull();
+    expect(within(catalog).getByText("backend")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Buscar Repositorio Jira 1"), {target: {value: "backend"}});
+    expect((screen.getByLabelText(/^Repositorio Jira 1/) as HTMLSelectElement).value).toBe("frontend");
+  });
+
+  it("offers a custom Claude endpoint and sends it to its connection probe", async () => {
+    render(<Setup />); await screen.findByText("Elige tu CLI");
+    fireEvent.click(screen.getByRole("button", {name: /Claude Code\s*Anthropic/}));
+    fireEvent.change(screen.getByLabelText(/Endpoint de Claude Code/), {target: {value: "https://models.example/claude"}});
+    fireEvent.change(screen.getByLabelText(/^Modelo de Claude Code/), {target: {value: "my-model"}});
+    fireEvent.click(screen.getByRole("button", {name: "Probar CLI"}));
+    await screen.findByText("Conexión verificada");
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/setup/check-cli");
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({claude_base_url: "https://models.example/claude", claude_model: "my-model"});
+  });
+});

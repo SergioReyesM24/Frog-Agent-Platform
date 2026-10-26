@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from app.agents.backend import available_backends, configured_agents
+from app.agents.claude_code import ClaudeCodeSettings
 from app.agents.codex_cli import CodexCliSettings
 from app.agents.configuration import command_backends, configured_execution_backend
 from app.repositories.git.auth import GitCredentials, git_auth_environment
@@ -96,6 +97,7 @@ def execute_review(
             codex_cli_settings=CodexCliSettings.from_configuration(
                 context.configuration.get("codex_cli")
             ),
+            claude_code_settings=ClaudeCodeSettings.from_configuration(context.configuration.get("claude_code")),
             codex_cli_externally_sandboxed=True,
         )
         configured = configured_agents(

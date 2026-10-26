@@ -178,6 +178,7 @@ def _worker_configuration(
     allowed = (
         "agents",
         "codex_cli",
+        "claude_code",
         "cli_backends",
         "test_command",
         "repository_profile",

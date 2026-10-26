@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from app.agents.claude_code import ClaudeCodeSettings
 from app.agents.configuration import (
     configured_agent_planner,
     create_configured_agents,
@@ -71,7 +72,7 @@ def _jira_workspace_retention(
     orchestrator_url: str = "http://127.0.0.1:8000",
 ) -> WorkspaceRetention:
     resume_backends, resume_environment_factory = create_resume_configuration(
-        os.environ.copy()
+        os.environ.copy(), claude_code_settings=ClaudeCodeSettings.from_configuration(configuration.get("claude_code"))
     )
     return WorkspaceRetention(
         store,

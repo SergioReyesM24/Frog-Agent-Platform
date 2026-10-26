@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from app.agents.claude_code import ClaudeCodeSettings
 from app.agents.configuration import (
     AgentPlanner,
     configured_agent_planner,
@@ -339,7 +340,7 @@ def _run_linear(
             f"The configured Linear credential environment variable {token_env!r} is empty"
         )
     environment = os.environ.copy()
-    resume_backends, resume_environment = create_resume_configuration(environment)
+    resume_backends, resume_environment = create_resume_configuration(environment, claude_code_settings=ClaudeCodeSettings.from_configuration(config.get("claude_code")))
     retention = WorkspaceRetention(
         control_store or store,
         WorkspaceRetentionPolicy.from_config(config),

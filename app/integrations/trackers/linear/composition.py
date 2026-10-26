@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from app.agents.claude_code import ClaudeCodeSettings
 from app.agents.configuration import (
     configured_agent_planner,
     create_configured_agents,
@@ -84,7 +85,7 @@ def run_linear_issue(
         )
     runtime_environment = os.environ.copy()
     resume_backends, resume_environment_factory = create_resume_configuration(
-        runtime_environment
+        runtime_environment, claude_code_settings=ClaudeCodeSettings.from_configuration(config.get("claude_code"))
     )
     connection_id = _required_text(linear_settings, "connection_id")
     endpoint = linear_settings.get("endpoint", "https://api.linear.app/graphql")

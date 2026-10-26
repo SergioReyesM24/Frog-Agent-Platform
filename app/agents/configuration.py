@@ -11,6 +11,7 @@ from app.agents.backend import (
     available_backends,
     configured_agents,
 )
+from app.agents.claude_code import ClaudeCodeSettings
 from app.agents.codex_cli import CodexCliSettings
 from app.agents.policy import SessionPersistence, SubmissionMode
 from app.agents.resume import ResumeBackendRegistry, ResumeCommand, ResumeError
@@ -51,6 +52,7 @@ class _CliResumeBackend:
 
 def create_resume_configuration(
     environment: Mapping[str, str],
+    *, claude_code_settings: ClaudeCodeSettings | None = None,
 ) -> tuple[ResumeBackendRegistry, Callable[[str], dict[str, str]]]:
     """Compose supported CLI resume commands and their explicit auth environments."""
     credential_names = {
@@ -72,6 +74,10 @@ def create_resume_configuration(
         ),
     }
     snapshot = dict(environment)
+    if claude_code_settings and claude_code_settings.base_url is not None:
+        snapshot["ANTHROPIC_BASE_URL"] = claude_code_settings.base_url
+    if claude_code_settings and claude_code_settings.model is not None:
+        snapshot["ANTHROPIC_MODEL"] = claude_code_settings.model
     return (
         ResumeBackendRegistry(backends),
         lambda backend: agent_environment(
@@ -172,6 +178,7 @@ def create_configured_agents(
             codex_cli_settings=CodexCliSettings.from_configuration(
                 configuration.get("codex_cli")
             ),
+            claude_code_settings=ClaudeCodeSettings.from_configuration(configuration.get("claude_code")),
             codex_cli_externally_sandboxed=externally_sandboxed,
         ),
     )

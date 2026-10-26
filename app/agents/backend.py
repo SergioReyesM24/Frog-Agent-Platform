@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.agents.claude_code import ClaudeCodeSettings
 from app.agents.codex_cli import CodexCliSettings
 from app.agents.mcp.session import submission_session_for
 from app.agents.policy import (
@@ -263,9 +264,11 @@ class ClaudeCodeBackend:
     name = "claude_code"
 
     def __init__(
-        self, execution_backend: ExecutionBackend, executable: str | None = None
+        self, execution_backend: ExecutionBackend, executable: str | None = None,
+        *, settings: "ClaudeCodeSettings | None" = None,
     ):
         self._execution_backend = execution_backend
+        self._settings = settings or ClaudeCodeSettings()
         self._executable = (
             executable if executable is not None else shutil.which("claude") or "claude"
         )
@@ -274,6 +277,8 @@ class ClaudeCodeBackend:
         if request.resume_session_id is not None:
             raise ValueError("Remote Claude session restoration is not implemented")
         environment = agent_environment(credential_names=("ANTHROPIC_API_KEY",))
+        if self._settings.base_url is not None:
+            environment["ANTHROPIC_BASE_URL"] = self._settings.base_url
         read_only = request.policy.access is AgentAccess.READ_ONLY
         args = [
             "--print",
@@ -282,6 +287,8 @@ class ClaudeCodeBackend:
             "--verbose",
             "--include-partial-messages",
         ]
+        if self._settings.model is not None:
+            args.extend(["--model", self._settings.model])
         if request.policy.session is SessionPersistence.TRANSIENT:
             args.append("--no-session-persistence")
         if read_only:
@@ -593,6 +600,7 @@ def available_backends(
     additional: Mapping[str, AgentBackend] | None = None,
     *,
     codex_cli_settings: CodexCliSettings | None = None,
+    claude_code_settings: "ClaudeCodeSettings | None" = None,
     codex_cli_externally_sandboxed: bool = False,
 ) -> dict[str, AgentBackend]:
     available: dict[str, AgentBackend] = {}
@@ -606,7 +614,7 @@ def available_backends(
         )
     claude = shutil.which("claude")
     if claude:
-        available["claude_code"] = ClaudeCodeBackend(runner, claude)
+        available["claude_code"] = ClaudeCodeBackend(runner, claude, settings=claude_code_settings)
     for name, backend in (additional or {}).items():
         if not name.strip() or name in available:
             raise ValueError(f"Duplicate or empty agent backend name: {name!r}")

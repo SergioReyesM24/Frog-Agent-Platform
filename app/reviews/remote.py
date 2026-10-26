@@ -276,7 +276,7 @@ class RemoteReviewRunner:
     def _worker_configuration(self) -> dict[str, Any]:
         result: dict[str, Any] = {
             key: self._configuration[key]
-            for key in ("agents", "codex_cli", "cli_backends")
+            for key in ("agents", "codex_cli", "claude_code", "cli_backends")
             if key in self._configuration
         }
         agents = result.get("agents")
