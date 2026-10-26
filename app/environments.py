@@ -111,26 +111,11 @@ class DemoEnvironmentObserver:
     @staticmethod
     def _probe(request: DemoEnvironmentRequest, timeout: float) -> tuple[str, str | None, str | None]:
         try:
-            deadline = time.monotonic() + timeout
-            # No proxy env, redirects, cookies across probes, or credentials.
-            with (
-                httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout) as client,
-                client.stream("GET", request.endpoint, headers={"Accept-Encoding": "identity"}) as response,
-            ):
-                if response.status_code in {502, 503, 504}:
-                    return "PREPARING", "HTTP_UNAVAILABLE", None
-                if response.status_code != 200:
-                    return "FAILED", "UNVERIFIABLE_REVISION", None
-                if response.headers.get("content-encoding", "identity") != "identity":
-                    return "FAILED", "UNVERIFIABLE_REVISION", None
-                body = bytearray()
-                for chunk in response.iter_raw(chunk_size=1):
-                    if time.monotonic() >= deadline:
-                        return "PREPARING", "HTTP_UNAVAILABLE", None
-                    body.extend(chunk)
-                    if len(body) > 4096:
-                        return "FAILED", "UNVERIFIABLE_REVISION", None
-                payload = json.loads(body)
+            payload = read_demo_json(request.endpoint, timeout)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in {502, 503, 504}:
+                return "PREPARING", "HTTP_UNAVAILABLE", None
+            return "FAILED", "UNVERIFIABLE_REVISION", None
         except httpx.HTTPError:
             return "PREPARING", "HTTP_UNAVAILABLE", None
         except (ValueError, UnicodeError):
@@ -145,6 +130,26 @@ class DemoEnvironmentObserver:
         if type(payload.get("ready")) is not bool:
             return "FAILED", "UNVERIFIABLE_READINESS", sha
         return ("READY", None, sha) if payload["ready"] else ("PREPARING", "NOT_READY", sha)
+
+
+def read_demo_json(endpoint: str, timeout: float) -> Any:
+    """Bounded reads for this demo only; callers validate its semantic response."""
+    deadline = time.monotonic() + timeout
+    with (
+        httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout) as client,
+        client.stream("GET", endpoint, headers={"Accept-Encoding": "identity"}) as response,
+    ):
+        response.raise_for_status()
+        if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+            raise ValueError("unverifiable demo response")
+        body = bytearray()
+        for chunk in response.iter_raw(chunk_size=1):
+            if time.monotonic() >= deadline:
+                raise httpx.ReadTimeout("demo response exceeded its deadline")
+            body.extend(chunk)
+            if len(body) > 4096:
+                raise ValueError("demo response exceeds evidence limit")
+        return json.loads(body)
 
 
 def main() -> int:

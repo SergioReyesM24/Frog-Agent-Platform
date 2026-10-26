@@ -6,6 +6,7 @@ import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 
 def main():
@@ -27,15 +28,29 @@ def main():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path != "/deployment":
+            route = urlsplit(self.path)
+            if route.path not in {"/deployment", "/sum"}:
                 self.send_error(404)
                 return
             # Reject workspace mutation as well as a changed checkout after startup.
             clean = not git("status", "--porcelain", "--untracked-files=all") and git("rev-parse", "HEAD") == sha
-            payload = json.dumps({
+            data = {
                 "commit_sha": sha if clean else None,
                 "ready": clean and time.monotonic() - started >= args.ready_after,
-            }).encode()
+            }
+            if route.path == "/sum":
+                try:
+                    query = parse_qs(route.query, strict_parsing=True)
+                    if set(query) != {"left", "right"} or any(len(v) != 1 for v in query.values()):
+                        raise ValueError("invalid operands")
+                    left, right = (int(query[key][0]) for key in ("left", "right"))
+                    if not all(-1000000 <= n <= 1000000 for n in (left, right)):
+                        raise ValueError("out of range")
+                    data["total"] = left + right
+                except ValueError:
+                    self.send_error(400)
+                    return
+            payload = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")

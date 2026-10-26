@@ -53,6 +53,13 @@ from app.reviews.contracts import PullRequestIdentity
 from app.runtime.redaction import redact_output
 
 _metadata = MetaData()
+_demo_evaluations = Table(
+    "demo_evaluations", _metadata,
+    Column("id", String, primary_key=True),
+    Column("request", JSON, nullable=False),
+    Column("result", JSON),
+    Column("created_at", String, nullable=False),
+)
 _environment_observations = Table(
     "environment_observations",
     _metadata,
@@ -928,6 +935,42 @@ class NormalizedFixRequest:
 
 class RunStore:
     """Persist workflow executions; public snapshots omit captured agent text."""
+
+    def ensure_demo_evaluation(self, evaluation_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            with self._engine.begin() as connection:
+                connection.execute(insert(_demo_evaluations).values(
+                    id=evaluation_id, request=request, created_at=_now(),
+                ))
+        except IntegrityError:
+            existing = self.get_demo_evaluation(evaluation_id)
+            if existing is None:
+                raise
+            if existing["request"] != request:
+                raise ValueError("evaluation id already bound to another request") from None
+        result = self.get_demo_evaluation(evaluation_id)
+        assert result is not None
+        return result
+
+    def get_demo_evaluation(self, evaluation_id: str) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_demo_evaluations).where(
+                _demo_evaluations.c.id == evaluation_id,
+            )).mappings().first()
+        return dict(row) if row is not None else None
+
+    def finish_demo_evaluation(self, evaluation_id: str, result: dict[str, Any]) -> None:
+        with self._engine.begin() as connection:
+            connection.execute(update(_demo_evaluations).where(
+                _demo_evaluations.c.id == evaluation_id,
+                _demo_evaluations.c.result.is_(None),
+            ).values(result=result))
+
+    def list_demo_evaluations(self) -> list[dict[str, Any]]:
+        with self._engine.connect() as connection:
+            return [dict(row) for row in connection.execute(
+                select(_demo_evaluations).order_by(_demo_evaluations.c.created_at.desc()).limit(100),
+            ).mappings()]
 
     def ensure_environment_observation(
         self, observation_id: str, request: dict[str, Any], snapshot: dict[str, Any],

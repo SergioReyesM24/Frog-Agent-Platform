@@ -344,6 +344,9 @@ def create_app(
         from app.web.runtime import runtime_router
 
         app.include_router(runtime_router(store))
+        from app.web.evaluations import evaluation_router
+
+        app.include_router(evaluation_router(store))
     if app_conversation_router is not None:
         app.include_router(app_conversation_router)
     if native_tasks is not None:
