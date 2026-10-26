@@ -22,6 +22,8 @@ La [API propia de tareas](docs/guides/native-tasks-api.md) permite crear tareas,
 
 El [roadmap del producto](ROADMAP.md) recoge hitos, tareas marcables, evidencias y decisiones pendientes.
 
+El recorrido [H3 de entorno demo local](docs/guides/demo-environments.md) identifica disponibilidad y SHA inmutable con estado durable y recuperación. Observa una demo controlada aportada por el operador; no despliega aplicaciones ni implementa las evaluaciones de H4.
+
 ## Ejecutar
 
 Instala `requirements.txt` en un entorno virtual. Para la primera configuración, ejecuta el asistente incluido; los ejemplos `.env.example` y `config.example.json` quedan como referencia manual.

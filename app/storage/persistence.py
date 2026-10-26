@@ -53,6 +53,14 @@ from app.reviews.contracts import PullRequestIdentity
 from app.runtime.redaction import redact_output
 
 _metadata = MetaData()
+_environment_observations = Table(
+    "environment_observations",
+    _metadata,
+    Column("id", String, primary_key=True),
+    Column("request", JSON, nullable=False),
+    Column("snapshot", JSON, nullable=False),
+    Column("version", Integer, nullable=False),
+)
 _work_items = Table(
     "work_items",
     _metadata,
@@ -920,6 +928,41 @@ class NormalizedFixRequest:
 
 class RunStore:
     """Persist workflow executions; public snapshots omit captured agent text."""
+
+    def ensure_environment_observation(
+        self, observation_id: str, request: dict[str, Any], snapshot: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Admit an observation once; a retry cannot change its pinned request."""
+        try:
+            with self._engine.begin() as connection:
+                connection.execute(insert(_environment_observations).values(
+                    id=observation_id, request=request, snapshot=snapshot, version=0,
+                ))
+        except IntegrityError:
+            existing = self.get_environment_observation(observation_id)
+            if existing is None:
+                raise
+            if existing["request"] != request:
+                raise ValueError("observation id already bound to another request") from None
+            return existing
+        return {"id": observation_id, "request": request, "snapshot": snapshot, "version": 0}
+
+    def get_environment_observation(self, observation_id: str) -> dict[str, Any] | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(select(_environment_observations).where(
+                _environment_observations.c.id == observation_id,
+            )).mappings().first()
+        return dict(row) if row is not None else None
+
+    def advance_environment_observation(
+        self, observation_id: str, version: int, snapshot: dict[str, Any],
+    ) -> None:
+        """Fence stale poll results, including polls started before expiry/failure."""
+        with self._engine.begin() as connection:
+            connection.execute(update(_environment_observations).where(
+                _environment_observations.c.id == observation_id,
+                _environment_observations.c.version == version,
+            ).values(snapshot=snapshot, version=version + 1))
 
     def ensure_agent_conversation(self, execution_id: str) -> str:
         """Create a durable conversation for a task before launching its runtime."""
