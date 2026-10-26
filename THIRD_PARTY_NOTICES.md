@@ -4,6 +4,8 @@ Frog's core is MIT licensed. That grant does not change the licenses of its depe
 
 ## Browser bundle
 
+Jira, Bitbucket, GitHub and Linear SVG marks are bundled locally from [Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0/icons), with display colors added. Its CC0-1.0 text is retained in `licenses/simple-icons-CC0-1.0.txt`. Brand names and trademarks remain with their respective owners; their use identifies the configured integrations and does not imply endorsement.
+
 The committed frontend bundles React, React DOM and Scheduler (MIT, Meta/Facebook and contributors), and Lucide (ISC, Lucide contributors; Feather portions MIT, Cole Bemis). Their complete distributed notices are retained in `licenses/`. Versions are fixed by `frontend/package-lock.json`; rebuild with `npm ci` and `npm run build` in `frontend/`. Development tooling has its own package metadata and is not bundled as an application runtime.
 
 ## Python distributions

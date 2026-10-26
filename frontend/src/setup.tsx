@@ -13,9 +13,18 @@ import {
   Search,
   Workflow,
 } from "lucide-react";
+import jiraLogo from "./assets/integrations/jira.svg";
+import bitbucketLogo from "./assets/integrations/bitbucket.svg";
+import githubLogo from "./assets/integrations/github.svg";
+import linearLogo from "./assets/integrations/linear.svg";
 
 type Backend = "codex_cli" | "claude_code";
 type Provider = "jira" | "bitbucket" | "linear" | "github";
+const integrationLogos: Record<Provider, string> = { jira: jiraLogo, bitbucket: bitbucketLogo, github: githubLogo, linear: linearLogo };
+
+function IntegrationLogo({ provider }: { provider: Provider }) {
+  return <img className={`integration-logo integration-logo--${provider}`} src={integrationLogos[provider]} width={21} height={21} alt="" aria-hidden="true" />;
+}
 type CodexProvider = "openai" | "azure";
 type JiraBinding = { project_key: string; component: string; repository: string };
 type ForgeRepository = {
@@ -1159,7 +1168,7 @@ export function Setup() {
               </div>
               <div className="integration-list">
                 <IntegrationRow
-                  icon={<Workflow size={18} />}
+                  icon={<IntegrationLogo provider="jira" />}
                   title="Jira"
                   category="Tablero"
                   description="Tareas listas mediante JQL y etiqueta de activación."
@@ -1168,7 +1177,7 @@ export function Setup() {
                   badge="Polling disponible"
                 />
                 <IntegrationRow
-                  icon={<GitPullRequest size={18} />}
+                  icon={<IntegrationLogo provider="bitbucket" />}
                   title="Bitbucket Data Center"
                   category="Pull requests"
                   description="Revisión asignada al usuario autenticado en Bitbucket."
@@ -1177,7 +1186,7 @@ export function Setup() {
                   badge="Polling disponible"
                 />
                 <IntegrationRow
-                  icon={<Workflow size={18} />}
+                  icon={<IntegrationLogo provider="linear" />}
                   title="Linear"
                   category="Tablero"
                   description="Issues con la etiqueta de activación en el team configurado."
@@ -1186,7 +1195,7 @@ export function Setup() {
                   badge="Polling disponible"
                 />
                 <IntegrationRow
-                  icon={<GitPullRequest size={18} />}
+                  icon={<IntegrationLogo provider="github" />}
                   title="GitHub"
                   category="Pull requests"
                   description="Revisa PRs abiertas con una solicitud para tu usuario."
@@ -1219,7 +1228,7 @@ export function Setup() {
               {form.jiraEnabled && (
                 <div className="provider-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon jira">J</div>
+                    <div className="provider-icon jira"><IntegrationLogo provider="jira" /></div>
                     <div>
                       <strong>Jira</strong>
                       <span>URL del sitio y token de API</span>
@@ -1275,7 +1284,7 @@ export function Setup() {
               {form.bitbucketEnabled && (
                 <div className="provider-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon bitbucket">B</div>
+                    <div className="provider-icon bitbucket"><IntegrationLogo provider="bitbucket" /></div>
                     <div>
                       <strong>Bitbucket Data Center</strong>
                       <span>Servidor, usuario y token de acceso</span>
@@ -1351,7 +1360,7 @@ export function Setup() {
               {form.linearEnabled && (
                 <div className="provider-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon linear">L</div>
+                    <div className="provider-icon linear"><IntegrationLogo provider="linear" /></div>
                     <div>
                       <strong>Linear</strong>
                       <span>Workspace y credencial de API</span>
@@ -1386,7 +1395,7 @@ export function Setup() {
               {form.githubEnabled && (
                 <div className="provider-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon github">G</div>
+                    <div className="provider-icon github"><IntegrationLogo provider="github" /></div>
                     <div>
                       <strong>GitHub</strong>
                       <span>API, repositorios accesibles y token</span>
@@ -1439,7 +1448,7 @@ export function Setup() {
               {form.jiraEnabled && (
                 <div className="provider-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon jira">J</div>
+                    <div className="provider-icon jira"><IntegrationLogo provider="jira" /></div>
                     <div>
                       <strong>Ámbito Jira</strong>
                       <span>
@@ -1488,7 +1497,7 @@ export function Setup() {
               {form.linearEnabled && (
                 <div className="provider-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon linear">L</div>
+                    <div className="provider-icon linear"><IntegrationLogo provider="linear" /></div>
                     <div>
                       <strong>Ámbito Linear</strong>
                       <span>Solo se ejecutan issues con la etiqueta elegida.</span>
@@ -1573,7 +1582,7 @@ export function Setup() {
               {form.bitbucketEnabled && (
                 <div className="provider-panel compact-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon bitbucket">B</div>
+                    <div className="provider-icon bitbucket"><IntegrationLogo provider="bitbucket" /></div>
                     <div>
                       <strong>Ámbito de revisiones</strong>
                       <span>
@@ -1594,7 +1603,7 @@ export function Setup() {
               {form.githubEnabled && (
                 <div className="provider-panel compact-panel">
                   <div className="provider-heading">
-                    <div className="provider-icon github">G</div>
+                    <div className="provider-icon github"><IntegrationLogo provider="github" /></div>
                     <div>
                       <strong>Ámbito de revisiones GitHub</strong>
                       <span>Se procesan PRs abiertas con review solicitada a tu usuario.</span>
