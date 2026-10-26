@@ -17,10 +17,13 @@ El inventario incorpora Q01–Q10, consolidados en `ee41415`. Su [revalidación 
 
 ## Combinaciones con evidencia
 
+Actualización H3 del 26/10/2026: observación de una demo local controlada por HTTP y SHA, con SQLite durable. No añade soporte de despliegue corporativo ni evaluaciones H4. Véase la [guía de reproducción](demo-environments.md) y el [informe de H3](../validation/h3-local-2026-10-26.md).
+
 Actualización polyglot del 25/10/2026: las filas Node/TypeScript y Go identifican sus propias versiones y revisión; no sustituyen la evidencia histórica anterior.
 
 | Proveedor y operación | Runtime | CLI / stack relevante | Nivel y alcance demostrado | Evidencia |
 |---|---|---|---|---|
+| H3: observar readiness y SHA de demo aportada, recovery y caducidad | Proceso de aplicación local; SQLite en control plane | Python estándar + HTTP loopback; sin CLI de agente | **Real histórico, 26/10.** Demo desde checkout limpio/detached, SHA coincidente, rechazo de discordancia/checkout modificado, timeout y limpieza del operador. Sin pipeline corporativa ni evaluación H4. | [Informe H3](../validation/h3-local-2026-10-26.md); [reproducción](demo-environments.md) |
 | API nativa: POST autenticado, admisión idempotente, workflow, tests, push y consulta durable | Docker | CLI sintético configurado; Python + tests de fixture | **Sintético con runtime real.** HTTP, SQLite, Docker y Git reales; sin Jira/Linear, modelo externo ni PR requerida. | [Validación local H8](../validation/native-api-local-2026-10-23.md); `tests/runtime/test_native_docker_integration.py` |
 | API nativa: agente/proveedor reales, tests, push, PR y restart | Docker | Codex CLI 0.162.1 / Azure gpt-6-luna; Python + pytest; GitHub | **Real histórico, 23/10.** 81 tests PASS y PR #5; recuperación del mismo runtime y replay sin otro intento/PR. | [Golden nativo real](../validation/native-api-real-codex-2026-10-23.md); [datos estructurados](../validation/native-api-real-codex-2026-10-23.json) |
 | API nativa: admisión y despacho | Local o Kubernetes | Cualquier CLI | **No soportado en este alcance.** La configuración nativa exige Docker. | [Contrato nativo](../architecture/native-tasks-api.md) |

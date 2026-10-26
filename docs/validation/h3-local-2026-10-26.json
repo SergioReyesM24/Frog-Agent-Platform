@@ -1,0 +1,64 @@
+{
+  "demo_sha": "3f655ed316c8fb6fe22dd096e1b6e9e0eb915561",
+  "checks": {
+    "readiness_sha": {
+      "id": "local-demo",
+      "request": {
+        "repository": "Frog-Agent-Platform/examples/h3-demo",
+        "expected_sha": "3f655ed316c8fb6fe22dd096e1b6e9e0eb915561",
+        "endpoint": "http://127.0.0.1:58396/deployment",
+        "cleanup_owner": "validate_h3_local.py:finally",
+        "timeout_seconds": 15,
+        "ttl_seconds": 60
+      },
+      "snapshot": {
+        "status": "READY",
+        "created_at": 1793002450.8434217,
+        "checked_at": 1793002452.4315543,
+        "deadline_at": 1793002465.8434217,
+        "expires_at": 1793002510.8434217,
+        "deployed_sha": "3f655ed316c8fb6fe22dd096e1b6e9e0eb915561",
+        "reason": null
+      },
+      "version": 2
+    },
+    "restart_same_attempt": "PASS",
+    "sha_mismatch": {
+      "status": "FAILED",
+      "created_at": 1793002452.4703484,
+      "checked_at": 1793002452.8751423,
+      "deadline_at": 1793002467.4703484,
+      "expires_at": 1793002512.4703484,
+      "deployed_sha": "3f655ed316c8fb6fe22dd096e1b6e9e0eb915561",
+      "reason": "SHA_MISMATCH"
+    },
+    "expiry": {
+      "status": "EXPIRED",
+      "created_at": 1793002452.8862038,
+      "checked_at": 1793002454.321163,
+      "deadline_at": 1793002467.8862038,
+      "expires_at": 1793002453.8862038,
+      "deployed_sha": null,
+      "reason": "TTL_EXPIRED"
+    },
+    "dirty_workspace": {
+      "status": "FAILED",
+      "created_at": 1793002454.3322825,
+      "checked_at": 1793002454.6894822,
+      "deadline_at": 1793002469.3322825,
+      "expires_at": 1793002514.3322825,
+      "deployed_sha": null,
+      "reason": "UNVERIFIABLE_REVISION"
+    },
+    "timeout": {
+      "status": "TIMED_OUT",
+      "created_at": 1793002454.6999178,
+      "checked_at": 1793002456.0149126,
+      "deadline_at": 1793002455.6999178,
+      "expires_at": 1793002514.6999178,
+      "deployed_sha": null,
+      "reason": "READINESS_TIMEOUT"
+    },
+    "operator_cleanup": "PASS: demo stopped, worktree and temporary DB removed"
+  }
+}

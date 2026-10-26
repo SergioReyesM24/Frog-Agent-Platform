@@ -9,12 +9,14 @@
 - [Runtimes local, Docker y Kubernetes](architecture/agent-runner.md).
 - [Piloto polyglot Node/TypeScript + Go](architecture/polyglot-pilot.md) y [comparación de entornos de ejecución](architecture/polyglot-execution-options.md).
 - [Contrato y diseño de tareas nativas por API](architecture/native-tasks-api.md).
+- [H3: observación durable de la demo y verificación de SHA](architecture/demo-environments.md).
 - [Estado del desacoplamiento y criterios de aceptación](architecture/estado-desacoplamiento.md).
 - [Auditoría original](architecture/auditoria-arquitectura-2026-10-09.md).
 
 ## Guías
 
 - [Crear tareas y ejecutar agentes mediante la API propia](guides/native-tasks-api.md).
+- [Reproducir H3 con una demo local controlada](guides/demo-environments.md).
 
 - [Matriz de soporte: recorridos reales, simulados y pendientes](guides/support-matrix.md).
 - [Añadir un adaptador: contratos, composición y reintentos](guides/adding-an-adapter.md).
@@ -31,3 +33,4 @@
 `validation/` conserva informes de ejecución y diagnósticos históricos. Los resultados de la reorganización se documentan en la guía de estructura; los resultados anteriores permanecen fechados para distinguirlos.
 
 - [H1-12: frontera de imports comprobada automáticamente](validation/h1-12-provider-boundaries-2026-10-25.md).
+- [H3: entorno local listo, SHA inmutable y recuperación](validation/h3-local-2026-10-26.md).

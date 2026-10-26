@@ -1,6 +1,6 @@
 # Roadmap de Frog Agent Platform
 
-Última revisión: **25 de octubre de 2026**. Documento de trabajo vivo.
+Última revisión: **26 de octubre de 2026**. Documento de trabajo vivo.
 
 Objetivo: convertir Frog en una plataforma que ejecuta cambios mediante agentes, los valida y reúne evidencia para revisarlos, aprovechando las herramientas y la infraestructura de cada organización.
 
@@ -148,17 +148,17 @@ La alpha no necesita esperar a evaluaciones, EKS o todos los lenguajes: deberá 
 
 ## H3 — Entornos del cliente y CI/CD
 
-**Situación confirmada:** todavía no sabemos si la pipeline corporativa puede proporcionar endpoint y SHA. Descubrirlo es la primera tarea; no asumir un proveedor o acceso disponible.
+**Situación confirmada, 26/10/2026:** sin acceso corporativo confirmado, se completa la alternativa autorizada de aplicación demo controlada local. Frog observa una URL aportada; el operador despliega y limpia. No se crea infraestructura AWS. [Arquitectura](docs/architecture/demo-environments.md), [guía](docs/guides/demo-environments.md) y [evidencia reproducible](docs/validation/h3-local-2026-10-26.md).
 
-- [ ] **H3-01** Hablar con los responsables del piloto y describir el flujo actual: disparador, SHA desplegado, estado, endpoint, autenticación, TTL, red y propietario de la limpieza. Confirmar si Frog dispara la pipeline o solo observa un despliegue existente.
-- [ ] **H3-02** Elegir el recorrido mínimo: consumir una URL aportada con SHA verificable, observar la pipeline existente o desencadenarla mediante su API. Documentar la alternativa si no hay acceso corporativo: aplicación de demostración controlada.
-- [ ] **H3-03** Definir datos y estados mínimos: identidad del entorno/intento, SHA inmutable esperado y desplegado verificable, preparación, disponibilidad, fallo, caducidad y endpoints permitidos. Aplicar la invariante de revisión: una rama no basta y un entorno que no corresponda al SHA no puede acreditar el cambio. Probar rama movida, SHA discordante y revisión no verificable.
-- [ ] **H3-04** Implementar la primera integración concreta. Elegir polling o callback según el sistema real; no exigir ambos desde el principio. Conservar secretos de despliegue en CI/CD y entregar al evaluador solo su acceso mínimo.
-- [ ] **H3-05** Validar identidad y autorización de callbacks si se usan; rechazar revisiones incorrectas, eventos repetidos/tardíos y destinos no permitidos. Definir acceso a endpoints privados sin exponerlos públicamente.
-- [ ] **H3-06** Probar readiness, timeout, caducidad y cleanup con propiedad explícita: Frog no destruye un entorno ajeno que solo está consumiendo. Reintentar tras éxito externo y fallo de persistencia sin crear despliegues duplicados.
-- [ ] **H3-07** Documentar el recorrido del piloto y la información que debe aportar otro cliente. Considerar una segunda integración real solo cuando haya demanda; entonces evaluar si justifica un Protocol compartido.
+- [x] **H3-01** Hablar con los responsables del piloto y describir el flujo actual: disparador, SHA desplegado, estado, endpoint, autenticación, TTL, red y propietario de la limpieza. Confirmar si Frog dispara la pipeline o solo observa un despliegue existente.
+- [x] **H3-02** Elegir el recorrido mínimo: consumir una URL aportada con SHA verificable, observar la pipeline existente o desencadenarla mediante su API. Documentar la alternativa si no hay acceso corporativo: aplicación de demostración controlada.
+- [x] **H3-03** Definir datos y estados mínimos: identidad del entorno/intento, SHA inmutable esperado y desplegado verificable, preparación, disponibilidad, fallo, caducidad y endpoints permitidos. Aplicar la invariante de revisión: una rama no basta y un entorno que no corresponda al SHA no puede acreditar el cambio. Probar rama movida, SHA discordante y revisión no verificable.
+- [x] **H3-04** Implementar la primera integración concreta. Elegir polling o callback según el sistema real; no exigir ambos desde el principio. Conservar secretos de despliegue en CI/CD y entregar al evaluador solo su acceso mínimo.
+- [x] **H3-05** Validar identidad y autorización de callbacks si se usan; rechazar revisiones incorrectas, eventos repetidos/tardíos y destinos no permitidos. Definir acceso a endpoints privados sin exponerlos públicamente.
+- [x] **H3-06** Probar readiness, timeout, caducidad y cleanup con propiedad explícita: Frog no destruye un entorno ajeno que solo está consumiendo. Reintentar tras éxito externo y fallo de persistencia sin crear despliegues duplicados.
+- [x] **H3-07** Documentar el recorrido del piloto y la información que debe aportar otro cliente. Considerar una segunda integración real solo cuando haya demanda; entonces evaluar si justifica un Protocol compartido.
 
-**Cierre:** Frog identifica un entorno accesible, listo y ligado al SHA correcto; recuperación y responsabilidad de limpieza verificadas.
+**Cierre, 26/10/2026:** Frog identifica la demo local accesible y lista con SHA esperado verificado; estados durables, rechazo de revisión discordante/no verificable, timeout, caducidad y recuperación sin duplicados comprobados. Limpieza del operador verificada por el harness. Evidencia de H3-01–07: [informe local](docs/validation/h3-local-2026-10-26.md), implementación `3f655ed`. H3-05 se acredita mediante allowlist y ausencia de callbacks, no mediante callbacks simulados. La caducidad se materializa al consultar; no hay supervisor periódico. Detenido antes de H4, sin ampliar H5 ni publicar alpha.
 
 ## H4 — Evaluaciones y evidencia
 
@@ -260,7 +260,7 @@ Cada grupo requiere demanda y alcance propios; no es requisito para la primera a
 |---|---|---|---|
 | D01 | Capacidad y presupuesto | Horas semanales, personas y tope de gasto por acordar; no inventar fechas. | Estimación |
 | D02 — RESUELTA | Primer stack fuera de la imagen común | Node/TypeScript + Go, confirmados por el usuario el 25/10/2026; Go sin añadirlo al runner común. [Piloto](docs/architecture/polyglot-pilot.md). | H1-05/06 cerrados; imagen derivada por proyecto aceptada |
-| D03 — DEMO ELEGIDA | Primer entorno evaluable | El usuario elige una aplicación demo controlada el 25/10. La integración corporativa sigue sin acceso confirmado; H3 concretará endpoint/SHA de la demo al retomarse, sin proveedor genérico anticipado. | H3 pendiente de reanudación |
+| D03 — RESUELTA PARA H3 | Primer entorno evaluable | Demo controlada local con endpoint loopback `/deployment`, SHA de checkout limpio/detached y polling concreto. Integración corporativa sin acceso confirmado. [Evidencia H3](docs/validation/h3-local-2026-10-26.md), 26/10/2026. | H3 cerrado; H4 pendiente |
 | D04 | Primera evaluación | API/HTTP, navegador o comportamiento conversacional. Recomendada: la prueba determinista más corta que detecte el problema real del piloto. | H4-01 |
 | D05 | Licencia y oferta | MIT/Apache-2.0 u otra elección revisada; alcance comercial y distribución por acordar. | Publicación H5 |
 | D06 | Próxima integración real | Aplazada por el usuario el 25/10/2026: no existe necesidad real ahora. GitLab no es requisito de alpha; se retoma al existir demanda. | H1-02/03 diferidos |
@@ -273,7 +273,7 @@ Cada grupo requiere demanda y alcance propios; no es requisito para la primera a
 
 **Actualización del 25/10:** seguir el orden del roadmap, retomado por instrucción del usuario en H1-01. H8 ya está completado y no cambia esta secuencia. La auditoría previa de H5 es preparatoria; no se hará público el repositorio ni se reescribirá su historial por continuar este plan.
 
-**Instrucción posterior del 25/10:** terminar H2, guardar sus resultados con commit/push y parar antes de H3. El usuario añadió destruir EKS y sus nodos al acabar, conservando RDS y el resto; la retirada está comprobada. La aplicación demo queda elegida para H3 cuando el usuario reanude.
+**Instrucción posterior del 25/10:** terminar H2, guardar sus resultados con commit/push y parar antes de H3. El usuario añadió destruir EKS y sus nodos al acabar, conservando RDS y el resto; la retirada está comprobada. La aplicación demo queda elegida para H3 cuando el usuario reanude. **Reanudación del 26/10:** H3 completado con demo local; commit/push y parada antes de H4. No se autoriza recrear EKS ni añadir recursos AWS facturables; cuenta FREE, H5 y publicación alpha fuera de alcance.
 
 1. **H1-01, cerrado:** inventario de capacidades, Protocols, consumidores y publicación de PR.
 2. **H1-02, diferido:** el usuario confirma el 25/10 que no existe necesidad real de otro proveedor.
