@@ -8,12 +8,15 @@ Se comparó recomponer tras drenar con aislar credenciales por ejecución y mant
 
 - Suite Python dirigida: **299 PASS, 1 SKIP, 9 subtests PASS**. Omisión: PostgreSQL requiere `STORAGE_TEST_DATABASE_URL`; no se habilitó una BD externa para esta prueba.
 - Revisión posterior de drenaje, activación, arranque y composición: **31 PASS**, incluido rechazo de activación con runtime pendiente de recuperación.
+- Copia limpia exportada del commit `5844acfd94153a0f0eccfb1b88d490b5f865e40a`: **43 PASS** de activación, drenaje, configuración SQL y arranque, ejecutados desde la candidata.
 - Frontend aislado desde `main` con únicamente este cambio: **24 PASS**; TypeScript y build Vite correctos. Se conservaron fuera de este cambio las modificaciones visuales concurrentes del directorio de trabajo.
 - Mypy: **165 fuentes sin errores**. Ruff: mismas 18 advertencias preexistentes, ninguna nueva; no se relajaron reglas.
 - Smoke con proceso real `python -m app run`: dos aplicaciones, mismo PID, un inicio del listener y ocho consultas de salud durante las transiciones, sin interrupción del listener. Configuración y credenciales sintéticas, sin llamadas a proveedores alojados.
 - Navegador: estado de espera visible, recarga de `/setup` recupera la observación, navegación automática tras aplicar y ningún error JavaScript.
 
-Los registros privados están en `docs_local/live-configuration-*.txt` y `docs_local/setup-apply-smoke-96107596`; no se distribuyen con la candidata.
+Los registros privados están en `docs_local/live-configuration-*.txt` y `docs_local/setup-apply-smoke-96107596`; no se distribuyen con la candidata. Repetición final del smoke tras la protección de recuperación: `docs_local/setup-apply-smoke-8ef7e558`, PID 25552, dos aplicaciones, un listener y ocho consultas de salud, PASS.
+
+La [candidata con configuración en caliente](https://github.com/SergioReyesM24/Prueba-codex/blob/codex/frog-onboarding-alpha-1/frog-0.1.0-alpha.1-live-configuration.zip) contiene 394 archivos seleccionados y manifiesto de fuente, 2.509.263 bytes. SHA-256: `77a36f79419e3ddab0e64f05b59b0b1f3d5cbc684c3756a3ec869634e630e2ba`. Se comprobó el hash del blob descargado desde GitHub. Solo se actualiza la rama `codex/frog-onboarding-alpha-1` y su guía de descarga; `main` del repositorio de pruebas permanece intacto. No es una release ni publicación de alpha.
 
 ## Casos cubiertos
 
