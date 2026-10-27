@@ -14,7 +14,6 @@ from app.integrations.forges.bitbucket.client import (
     PullRequestRef,
 )
 from app.integrations.forges.bitbucket.git_auth import git_auth_environment
-from app.repositories.git.auth import GitCredentials
 from app.repositories.git.execution import (
     GitCommandCancelled,
     GitCommandResult,
@@ -436,8 +435,7 @@ class BitbucketWorkspace:
         return result.stdout.strip()
 
     def _git_auth_environment(self):
-        credentials = GitCredentials(self.credentials.username, self.credentials.token)
-        return git_auth_environment(credentials)
+        return git_auth_environment(self.credentials)
 
     @staticmethod
     def _commit_hash(side: dict, label: str) -> str:

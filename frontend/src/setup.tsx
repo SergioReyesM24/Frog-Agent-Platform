@@ -65,6 +65,7 @@ type Options = {
   };
   cli: Record<Backend, { installed: boolean }>;
   jira: {
+    jql_mode?: "projects" | "custom";
     bindings?: JiraBinding[];
     enabled: boolean;
     base_url: string;
@@ -150,6 +151,7 @@ const initialForm = {
   jiraBaseUrl: "https://your-domain.atlassian.net",
   jiraToken: "",
   jiraJql: "project = PROJECT",
+  jiraJqlMode: "projects" as "projects" | "custom",
   jiraReadyLabel: "agent-ready",
   jiraInterval: 30,
   repositoryName: "my-repository",
@@ -232,6 +234,7 @@ function TextField({
   required,
   hint,
   disabled,
+  list,
 }: {
   label: string;
   value: string | number;
@@ -241,6 +244,7 @@ function TextField({
   required?: boolean;
   hint?: string;
   disabled?: boolean;
+  list?: string;
 }) {
   return (
     <label className="field">
@@ -248,7 +252,7 @@ function TextField({
         {label}
         {required && <b className="required"> *</b>}
       </span>
-      <input
+      <input list={list}
         type={type}
         value={value}
         placeholder={placeholder}
@@ -325,7 +329,7 @@ function RepositoryPicker({
 }) {
   const [query, setQuery] = useState("");
   const id = useId();
-  const matches = repositories.filter((repository) => `${repository.name} ${repository.display_name ?? ""} ${repository.url}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const matches = repositories.filter((repository) => `${repository.name} ${repository.display_name ?? ""} ${repository.url}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 50);
   const selected = repositories.find((repository) => repository.name === value);
   return (
     <div className="field">
@@ -348,6 +352,7 @@ function RepositoryPicker({
         ))}
       </select>
       {query && <small>{matches.length} coincidencias. La selección se conserva al filtrar.</small>}
+      {repositories.length > 50 && <small>Hasta 50 resultados. Busca para localizar otros repositorios.</small>}
     </div>
   );
 }
@@ -369,7 +374,7 @@ function ForgeRepositoryList({
     <div className="repository-search"><Search size={16} aria-hidden="true" /><input aria-label="Buscar repositorios accesibles" placeholder="Buscar por nombre o proyecto…" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
     <p className="help-text">{selected.length} seleccionados de {repositories.length}</p>
     <div className="forge-repository-list" aria-label="Repositorios accesibles">
-      {repositories.filter((repository) => `${repository.display_name ?? ""} ${repository.full_name ?? ""} ${repository.project_key ?? ""} ${repository.slug ?? ""} ${repository.name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((repository) => (
+      {repositories.filter((repository) => `${repository.display_name ?? ""} ${repository.full_name ?? ""} ${repository.project_key ?? ""} ${repository.slug ?? ""} ${repository.name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 50).map((repository) => (
         <label className="forge-repository-option" key={repository.id}>
           <input
             type="checkbox"
@@ -383,11 +388,12 @@ function ForgeRepositoryList({
         </label>
       ))}
     </div>
+    {repositories.length > 50 && <small>Se muestran hasta 50 resultados. Busca para ver otros; las selecciones se conservan.</small>}
     </div>
   );
 }
 
-function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange: () => void }) {
+function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange: (name: string) => void }) {
   const [credentials, setCredentials] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
@@ -396,6 +402,8 @@ function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange:
   const [pending, setPending] = useState(false);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
+
+  const [opened, setOpened] = useState(false);
 
   async function reloadConfiguration() {
     setBusy(true);
@@ -408,7 +416,7 @@ function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange:
     } catch (reason) { setMessage((reason as Error).message); }
     finally { setBusy(false); }
   }
-  useEffect(() => { void reloadConfiguration(); }, []);
+  useEffect(() => { if (opened) void reloadConfiguration(); }, [opened]);
 
   async function saveCredential(credential: string, replacement: string | null) {
     setBusy(true);
@@ -416,8 +424,8 @@ function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange:
       const result = await request<{ credentials: string[]; revision: number }>(`/api/setup/credentials/${encodeURIComponent(credential)}`, { value: replacement }, "PUT");
       setCredentials(result.credentials);
       setName(""); setValue(""); setPending(true);
-      setMessage("Credencial actualizada. Reinicia el servicio para aplicarla. Recarga los ajustes avanzados antes de editarlos.");
-      onCredentialChange();
+      setMessage("Credencial actualizada. Usa Aplicar cambios para activarla. Recarga los ajustes avanzados antes de editarlos.");
+      onCredentialChange(credential);
     } catch (reason) { setMessage((reason as Error).message); }
     finally { setBusy(false); }
   }
@@ -431,9 +439,9 @@ function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange:
     finally { setBusy(false); }
   }
 
-  return <details className="provider-panel">
+  return <details className="provider-panel" onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
     <summary>Credenciales y configuración avanzada</summary>
-    {pending && <Notice kind="success">Hay cambios guardados pendientes de reinicio.</Notice>}
+    {pending && <Notice kind="success">Hay cambios guardados pendientes de aplicar.</Notice>}
     <p>Los valores se cifran en la base de datos y no se muestran al consultarlos. Usa las referencias de entorno de tu configuración.</p>
     <div className="field-grid">
       <TextField label="Nombre de credencial" value={name} onChange={setName} placeholder="OPENAI_API_KEY" />
@@ -454,6 +462,8 @@ function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange:
 }
 
 export function Setup() {
+  const [trackerProjects, setTrackerProjects] = useState({jira: [] as {id: string; name: string}[], linear: [] as {id: string; name: string}[], teams: [] as {id: string; name: string}[]});
+  const [applying, setApplying] = useState<string | null>(null);
   const [options, setOptions] = useState<Options | null>(null);
   const [repositories, setRepositories] = useState<RepositoryOption[]>([]);
   const [forgeRepositories, setForgeRepositories] = useState({
@@ -499,11 +509,11 @@ export function Setup() {
     }
     if (key === "backend" || key === "codexProvider") setForm((current) => ({ ...current, apiKey: "", codexModel: "" }));
     if (["jiraBaseUrl", "jiraToken"].includes(String(key)))
-      setChecks((current) => ({ ...current, jira: "" }));
+      { setChecks((current) => ({ ...current, jira: "" })); setTrackerProjects((current) => ({...current, jira: []})); }
     if (["bitbucketBaseUrl", "bitbucketUsername", "bitbucketToken"].includes(String(key)))
       setChecks((current) => ({ ...current, bitbucket: "" }));
     if (["linearEndpoint", "linearToken"].includes(String(key)))
-      setChecks((current) => ({ ...current, linear: "" }));
+      { setChecks((current) => ({ ...current, linear: "" })); setTrackerProjects((current) => ({...current, linear: [], teams: []})); }
     if (["githubApiUrl", "githubToken"].includes(String(key)))
       setChecks((current) => ({ ...current, github: "" }));
   };
@@ -512,6 +522,10 @@ export function Setup() {
     request<Options>("/api/setup/options")
       .then((data) => {
         setOptions(data);
+        if (data.config_exists) {
+          setStep(3);
+          setChecks({jira: data.jira.enabled ? "Conexión guardada. Puedes volver a probarla si lo necesitas." : "", bitbucket: data.bitbucket.enabled ? "Conexión guardada. Puedes actualizar el catálogo si lo necesitas." : "", linear: data.linear.enabled ? "Conexión guardada. Puedes volver a probarla si lo necesitas." : "", github: data.github.enabled ? "Conexión guardada. Puedes actualizar el catálogo si lo necesitas." : ""});
+        }
         const githubAvailable = data.github.available_repositories.length
           ? data.github.available_repositories
           : data.github.repositories;
@@ -545,6 +559,8 @@ export function Setup() {
           githubEnabled: data.github.enabled,
           jiraBaseUrl: data.jira.base_url,
           jiraJql: data.jira.jql,
+          jiraJqlMode: data.jira.jql_mode ?? "custom",
+          cliAuthenticated: data.config_exists,
           jiraReadyLabel: data.jira.ready_label,
           jiraInterval: data.jira.poll_interval_seconds,
           jiraBindings: data.jira.bindings?.length ? data.jira.bindings : [{ project_key: data.jira.project_key, component: "", repository: data.jira.repository || data.repository.name }],
@@ -584,7 +600,7 @@ export function Setup() {
   if (form.jiraEnabled) {
     if (!form.jiraBindings.length || form.jiraBindings.some((row) => !row.project_key.trim() || !repositories.some((repo) => repo.name === row.repository)))
       missing.push({ step: 3, message: "Completar proyecto y repositorio de cada asociación Jira" });
-    if (!form.jiraJql.trim() || !form.jiraReadyLabel.trim() || form.jiraInterval < 5)
+    if ((form.jiraJqlMode === "custom" && !form.jiraJql.trim()) || !form.jiraReadyLabel.trim() || form.jiraInterval < 5)
       missing.push({ step: 3, message: "Completar JQL, etiqueta e intervalo Jira (mínimo 5 segundos)" });
   }
   if (form.linearEnabled && (!form.linearTeamId.trim() || !repositories.some((repo) => repo.name === form.linearRepositoryName))) missing.push({ step: 3, message: "Completar equipo y repositorio Linear" });
@@ -594,6 +610,43 @@ export function Setup() {
   function updateJiraBinding(index: number, key: keyof JiraBinding, value: string) {
     update("jiraBindings", form.jiraBindings.map((row, position) => position === index ? { ...row, [key]: value } : row));
   }
+
+  async function loadProjects(provider: "jira" | "linear") {
+    setBusy(true); setError("");
+    try {
+      const result = await request<{projects: {id: string; name: string}[]; teams?: {id: string; name: string}[]}>("/api/setup/discover-projects", provider === "jira"
+        ? {provider, base_url: form.jiraBaseUrl, token: form.jiraToken}
+        : {provider, endpoint: form.linearEndpoint, token: form.linearToken});
+      setTrackerProjects((current) => ({...current, [provider]: result.projects, ...(result.teams ? {teams: result.teams} : {})}));
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function applyConfiguration() {
+    setBusy(true); setError("");
+    try {
+      const result = await request<{instance: string}>("/api/setup/apply", {});
+      setApplying(result.instance);
+    } catch (reason) { setError((reason as Error).message); setBusy(false); }
+  }
+
+  useEffect(() => {
+    if (!applying) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const started = Date.now();
+    async function poll() {
+      try {
+        const result = await request<{instance: string}>("/api/setup/activation");
+        if (result.instance && result.instance !== applying && !stopped) { window.location.href = "/"; return; }
+      } catch { /* The listener is briefly unavailable during recomposition. */ }
+      if (stopped) return;
+      if (Date.now() - started > 60000) { setApplying(null); setBusy(false); setError("La aplicación sigue pendiente. Consulta el proceso de Frog y vuelve a intentarlo."); return; }
+      timer = setTimeout(poll, 1000);
+    }
+    timer = setTimeout(poll, 1000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [applying]);
 
   async function checkCli() {
     setBusy(true);
@@ -698,6 +751,7 @@ export function Setup() {
   }
 
   function toggleForgeRepository(provider: "github" | "bitbucket", repository: ForgeRepository) {
+    setSaved(""); setError("");
     setForm((current) => {
       const key = provider === "github" ? "githubRepositories" : "bitbucketRepositories";
       const selected = current[key];
@@ -851,6 +905,7 @@ export function Setup() {
       jira_base_url: form.jiraBaseUrl,
       jira_token: form.jiraToken,
       jira_jql: form.jiraJql,
+      jira_jql_mode: form.jiraJqlMode,
       jira_ready_label: form.jiraReadyLabel,
       jira_poll_interval_seconds: form.jiraInterval,
       repository_name: repositories[0]?.name ?? "",
@@ -894,7 +949,7 @@ export function Setup() {
         restart_required: boolean;
       }>("/api/setup/save", body);
       setSaved(
-        `${result.message}${result.next_command ? ` Reinicia la plataforma. Comando: ${result.next_command}` : ""}`,
+        result.message,
       );
       setSavedRevision((revision) => revision + 1);
     } catch (reason) {
@@ -925,8 +980,8 @@ export function Setup() {
       <div className="setup-heading">
         <div>
           <p className="eyebrow">WORKSPACE / CONFIGURACIÓN</p>
-          <h1>Prepara tu próximo salto<span className="heading-accent">.</span></h1>
-          <p>Conecta tus herramientas y deja que tus agentes se pongan a trabajar.</p>
+          <h1>{options.config_exists ? "Configuración de Frog" : "Conecta tu espacio de trabajo"}<span className="heading-accent">.</span></h1>
+          <p>{options.config_exists ? "Edita la sección que necesites. Las conexiones guardadas se conservan." : "Elige un agente, conecta tus herramientas y asigna los proyectos a sus repositorios."}</p>
         </div>
         <span className="config-file">
           <span className="status-dot" />
@@ -935,7 +990,7 @@ export function Setup() {
       </div>
       <div className="layout">
         <aside className="sidebar">
-          <p className="eyebrow">TU CONFIGURACIÓN, EN 4 PASOS</p>
+          <p className="eyebrow">{options.config_exists ? "SECCIONES DE CONFIGURACIÓN" : "TU CONFIGURACIÓN, EN 4 PASOS"}</p>
           <nav aria-label="Pasos de configuración">
             {steps.map((item, index) => {
               const Icon = item.icon;
@@ -962,7 +1017,7 @@ export function Setup() {
           <div className="sidebar-note">
             <ShieldCheck size={16} />
             <span>
-              {options.credential_storage === "database" ? "Credenciales cifradas en la base de datos. Los cambios requieren reiniciar el servicio." : <>Los secretos se guardan localmente en <code>.env</code>, fuera del control de versiones.</>}
+              {options.credential_storage === "database" ? "Credenciales cifradas. Guarda tus cambios y aplícalos desde esta pantalla." : <>Los secretos se guardan localmente en <code>.env</code>, fuera del control de versiones.</>}
             </span>
           </div>
         </aside>
@@ -1437,10 +1492,9 @@ export function Setup() {
             <section className="content-section">
               <div className="section-title">
                 <div>
-                  <h2>Ámbito de trabajo</h2>
+                  <h2>Proyectos y repositorios</h2>
                   <p>
-                    Configura el filtro del tablero, el repositorio y el ritmo
-                    de consulta.
+                    Indica qué proyectos atender y qué repositorio corresponde a cada uno.
                   </p>
                 </div>
                 <span className="section-tag">Local</span>
@@ -1456,6 +1510,10 @@ export function Setup() {
                       </span>
                     </div>
                   </div>
+                  <button className="button secondary" disabled={busy} onClick={() => loadProjects("jira")}>Cargar proyectos de Jira</button>
+                  <p className="help-text">Consulta los proyectos accesibles con tu conexión. Selecciona una sugerencia por nombre o introduce su clave.</p>
+                  <p className="help-text">{form.jiraJqlMode === "projects" ? "La búsqueda de tickets se genera automáticamente con los proyectos asociados." : "Estás usando un filtro JQL personalizado. Puedes cambiar a búsqueda automática en las opciones avanzadas."}</p>
+                  <datalist id="jira-projects">{trackerProjects.jira.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</datalist>
                   <div className="field-grid">
                     <TextField
                       label="Etiqueta lista para agente"
@@ -1464,32 +1522,40 @@ export function Setup() {
                       placeholder="agent-ready"
                       required
                     />
-                    <TextField
+                  </div>
+                  <details className="provider-panel">
+                    <summary>Filtro y frecuencia (avanzado)</summary>
+                    <label className="field"><span>Tickets que buscar</span><select className="field-select" value={form.jiraJqlMode} onChange={(event) => update("jiraJqlMode", event.target.value as Form["jiraJqlMode"])}>
+                      <option value="projects">Todos los proyectos asociados (automático)</option>
+                      <option value="custom">Filtro JQL personalizado</option>
+                    </select></label>
+                    {form.jiraJqlMode === "projects" ? <p>Frog genera el filtro con los proyectos asociados. Solo procesará tickets con la etiqueta de activación. <code>{`project in (${[...new Set(form.jiraBindings.map((row) => row.project_key.trim()).filter(Boolean))].join(", ")})`}</code></p> : <TextField
                       label="Filtro JQL"
                       value={form.jiraJql}
                       onChange={(value) => update("jiraJql", value)}
                       placeholder="project = APP AND status = 'To Do'"
-                      hint="El filtro debe incluir todos los proyectos que quieras atender; las asociaciones inferiores seleccionan su repositorio."
+                      hint="JQL es la búsqueda de Jira. Ejemplo: project = APP AND issuetype = Bug. Conservamos los filtros personalizados existentes."
                       required
-                    />
+                    />}
                     <NumberField
                       label="Frecuencia de consulta"
                       value={form.jiraInterval}
                       min={5}
                       onChange={(value) => update("jiraInterval", value)}
                     />
-                  </div>
+                  </details>
                   <h3>Asociaciones de Jira a repositorios</h3>
                   <p className="help-text">Añade varios proyectos. Para varios repositorios en un mismo proyecto, asigna un componente distinto a cada uno; la issue debe tener exactamente ese componente.</p>
                   <div className="jira-binding-list">
-                    {form.jiraBindings.map((binding, index) => <div className="repository-editor" key={index}>
+                    {form.jiraBindings.map((binding, index) => <details className="repository-editor" key={index} open={!options.config_exists || !binding.project_key || !binding.repository}>
+                      <summary><strong>{binding.project_key || "Nuevo proyecto"}{binding.component ? ` / ${binding.component}` : ""}</strong>{" → "}{repositories.find((repository) => repository.name === binding.repository)?.display_name ?? (binding.repository || "Selecciona un repositorio")}</summary>
                       <div className="field-grid">
-                        <TextField label={`Proyecto Jira ${index + 1}`} value={binding.project_key} onChange={(value) => updateJiraBinding(index, "project_key", value)} placeholder="APP" required />
+                        <TextField list="jira-projects" label={`Proyecto Jira ${index + 1}`} value={binding.project_key} onChange={(value) => updateJiraBinding(index, "project_key", value)} placeholder="Busca por nombre o clave" required />
                         <TextField label={`Componente Jira ${index + 1} (opcional)`} value={binding.component} onChange={(value) => updateJiraBinding(index, "component", value)} placeholder="backend" hint="Vacío: el proyecto completo usa ese repositorio." />
                         <RepositoryPicker label={`Repositorio Jira ${index + 1}`} value={binding.repository} repositories={repositories} onChange={(value) => updateJiraBinding(index, "repository", value)} />
                       </div>
                       <button className="button ghost" onClick={() => update("jiraBindings", form.jiraBindings.filter((_, position) => position !== index))}>Eliminar asociación {index + 1}</button>
-                    </div>)}
+                    </details>)}
                   </div>
                   <button className="button secondary" onClick={() => update("jiraBindings", [...form.jiraBindings, { project_key: "", component: "", repository: "" }])}>Añadir asociación Jira</button>
                 </div>
@@ -1503,6 +1569,9 @@ export function Setup() {
                       <span>Solo se ejecutan issues con la etiqueta elegida.</span>
                     </div>
                   </div>
+                  <button className="button secondary" disabled={busy} onClick={() => loadProjects("linear")}>Cargar equipos y proyectos de Linear</button>
+                  <datalist id="linear-teams">{trackerProjects.teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</datalist>
+                  <datalist id="linear-projects">{trackerProjects.linear.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</datalist>
                   <div className="field-grid">
                     <RepositoryPicker
                       label="Repositorio para este equipo/proyecto"
@@ -1510,14 +1579,15 @@ export function Setup() {
                       repositories={repositories}
                       onChange={(value) => update("linearRepositoryName", value)}
                     />
-                    <TextField label="ID del team" value={form.linearTeamId} onChange={(value) => update("linearTeamId", value)} placeholder="UUID del team" required hint="Copia el UUID desde Linear (menú de comandos, Copiar UUID)." />
-                    <TextField label="ID del proyecto (opcional)" value={form.linearProjectId} onChange={(value) => update("linearProjectId", value)} placeholder="UUID del proyecto" hint="Vacío = todo el team." />
+                    <TextField list="linear-teams" label="Equipo de Linear" value={form.linearTeamId} onChange={(value) => update("linearTeamId", value)} placeholder="Busca el equipo o introduce su ID" required />
+                    <TextField list="linear-projects" label="Proyecto de Linear (opcional)" value={form.linearProjectId} onChange={(value) => update("linearProjectId", value)} placeholder="Busca el proyecto o introduce su ID" hint="Vacío: todo el equipo. Los proyectos se consultan en tu espacio; el equipo elegido limita las issues." />
                     <TextField label="Etiqueta de activación" value={form.linearReadyLabel} onChange={(value) => update("linearReadyLabel", value)} placeholder="agent-ready" required />
                     <NumberField label="Frecuencia de consulta" value={form.linearInterval} min={5} onChange={(value) => update("linearInterval", value)} hint="Intervalo mínimo: 5 segundos." />
                   </div>
                 </div>
               )}
-              <div className="provider-panel repository-manager">
+              <details className="provider-panel repository-manager" open={!options.config_exists}>
+                <summary>Gestionar catálogo de repositorios ({repositories.length})</summary>
                 <div className="provider-heading">
                   <div className="provider-icon repo"><GitPullRequest size={17} /></div>
                   <div>
@@ -1539,7 +1609,7 @@ export function Setup() {
                 <div className="repository-search"><Search size={16} aria-hidden="true" /><input aria-label="Buscar en el catálogo de repositorios" placeholder="Buscar por nombre o URL…" value={repositorySearch} onChange={(event) => setRepositorySearch(event.target.value)} /></div>
                 <p className="help-text">{repositories.length} repositorios disponibles</p>
                 <div className="repository-manager-list" aria-label="Catálogo de repositorios">
-                  {repositories.filter((repository) => `${repository.name} ${repository.display_name ?? ""} ${repository.url}`.toLocaleLowerCase().includes(repositorySearch.toLocaleLowerCase())).map((repository) => (
+                  {repositories.filter((repository) => `${repository.name} ${repository.display_name ?? ""} ${repository.url}`.toLocaleLowerCase().includes(repositorySearch.toLocaleLowerCase())).slice(0, 50).map((repository) => (
                     <div className="repository-manager-row" key={repository.name}>
                       <div className="repository-manager-copy">
                         <strong>{repository.display_name ?? repository.name}</strong>
@@ -1554,6 +1624,7 @@ export function Setup() {
                   ))}
                   {repositories.length === 0 && <p className="repository-muted">Aún no hay repositorios configurados.</p>}
                 </div>
+                {repositories.length > 50 && <p className="help-text">Hasta 50 resultados visibles. Busca por nombre para localizar otros repositorios.</p>}
                 {repositoryEditorOpen && (
                   <div className="repository-editor">
                     <div className="section-title">
@@ -1578,7 +1649,7 @@ export function Setup() {
                   </div>
                 )}
                 {repositoryMessage && <p className="repository-manager-message" role="status">{repositoryMessage}</p>}
-              </div>
+              </details>
               {form.bitbucketEnabled && (
                 <div className="provider-panel compact-panel">
                   <div className="provider-heading">
@@ -1634,7 +1705,7 @@ export function Setup() {
               </div>
               {options.config_exists && (
                 <Notice kind="info">
-                  {options.credential_storage === "database" ? "Los cambios se guardarán juntos en la base de datos. Reinicia el servicio para activarlos." : <>Se actualizarán las secciones de CLI y tecnologías
+                  {options.credential_storage === "database" ? "Guarda los cambios y pulsa Aplicar cambios para activarlos." : <>Se actualizarán las secciones de CLI y tecnologías
                   seleccionadas del archivo actual. La configuración local puede
                   contener comentarios que se normalizarán al guardar.</>}
                 </Notice>
@@ -1642,10 +1713,16 @@ export function Setup() {
             </section>
           )}
 
-          {options.credential_storage === "database" && <ManagedConfigurationPanel key={savedRevision} onCredentialChange={() => update("cliAuthenticated", false)} />}
+          {options.credential_storage === "database" && <ManagedConfigurationPanel key={savedRevision} onCredentialChange={(name) => {
+            if (["OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "ANTHROPIC_API_KEY"].includes(name)) update("cliAuthenticated", false);
+            const provider = name.startsWith("JIRA_") ? "jira" : name.startsWith("LINEAR_") ? "linear" : name.startsWith("BITBUCKET_") ? "bitbucket" : name.startsWith("GITHUB_") ? "github" : null;
+            if (provider) setChecks((current) => ({...current, [provider]: ""}));
+          }} />}
           <div ref={feedback} tabIndex={-1} className="setup-feedback" aria-live="polite">
             {error && <div role="alert"><Notice kind="error">{error}</Notice></div>}
             {saved && <Notice kind="success">{saved}</Notice>}
+            {applying && <Notice kind="info">Aplicando configuración. Esperando a que Frog vuelva a estar disponible…</Notice>}
+            {(options.config_exists || saved) && <div className="provider-actions"><span className="help-text">Aplica lo guardado con un reinicio del servicio. Usa esta opción cuando no haya tareas en curso.</span><button className="button secondary" disabled={busy} onClick={applyConfiguration}>{options.config_exists ? "Aplicar cambios" : "Empezar"}</button></div>}
             {step === 3 && missing.length > 0 && <div className="notice info"><div>
               <strong>Falta completar antes de guardar:</strong>
               <ul>{missing.map((item) => <li key={item.message}><button className="button ghost" onClick={() => setStep(item.step)}>Paso {item.step + 1}: {item.message}</button></li>)}</ul>

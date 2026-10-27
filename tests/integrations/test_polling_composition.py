@@ -16,7 +16,7 @@ def test_repository_only_server_exposes_actions_without_tracker_credentials(tmp_
             "url": "https://github.com/acme/service.git", "base_branch": "main"}},
         "agents": {"reviewer": {"backend": "codex_cli"}},
     }), encoding="utf-8")
-    with patch("uvicorn.run") as serve:
+    with patch("app.__main__._serve_application", return_value=False) as serve:
         run_server(config_path, None)
     app = serve.call_args.args[0]
     with TestClient(app) as client:
@@ -89,7 +89,7 @@ def test_server_composes_linear_and_github_workers(tmp_path, monkeypatch):
         patch("app.__main__.GitHubReviewProcessor"),
         patch("app.__main__.GitHubPoller") as github_poller,
         patch("app.web.composition.create_composed_app") as create_app,
-        patch("uvicorn.run") as serve,
+        patch("app.__main__._serve_application", return_value=False) as serve,
     ):
         linear_client.return_value.connection_id = "linear-workspace"
         github_provider.return_value.connection_id = (
@@ -100,7 +100,7 @@ def test_server_composes_linear_and_github_workers(tmp_path, monkeypatch):
     arguments = create_app.call_args
     assert arguments.kwargs["linear_poller"] is linear_poller.return_value
     assert arguments.kwargs["github_poller"] is github_poller.return_value
-    assert serve.call_args.kwargs["workers"] == 1
+    assert serve.call_args.args[1] == 8000
     assert os.environ["LINEAR_API_KEY"] == "linear-token"
 
 
@@ -148,7 +148,7 @@ def test_server_builds_a_review_worker_for_each_selected_github_repository(tmp_p
         patch("app.__main__.GitHubReviewProcessor") as processor,
         patch("app.__main__.GitHubPoller", side_effect=pollers) as build_poller,
         patch("app.web.composition.create_composed_app") as create_app,
-        patch("uvicorn.run"),
+        patch("app.__main__._serve_application", return_value=False),
     ):
         run_server(config_path, None)
 
@@ -205,7 +205,7 @@ def test_native_only_server_composes_native_tasks_without_tracker_credentials(
         patch("app.native_tasks.NativeTasks", return_value=native_tasks) as build_native,
         patch("app.agents.conversations.AgentConversations"),
         patch("app.web.composition.create_composed_app") as create_app,
-        patch("uvicorn.run"),
+        patch("app.__main__._serve_application", return_value=False),
     ):
         run_server(config_path, None)
 

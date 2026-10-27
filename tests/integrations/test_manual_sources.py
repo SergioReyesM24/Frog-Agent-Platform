@@ -56,7 +56,7 @@ def test_linear_source_can_start_the_configured_polling_server():
     with (
         patch.object(sys, "argv", ["app", "run", "--source", "linear"]),
         patch("app.__main__.load_env"),
-        patch("app.__main__.run_server") as serve,
+        patch("app.__main__.run_application") as serve,
     ):
         assert main() == 0
         serve.assert_called_once()

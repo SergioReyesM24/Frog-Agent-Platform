@@ -289,6 +289,16 @@ def validate_poll_config(config: dict[str, Any]) -> tuple[float, str, str]:
         raise TypeError("jira must be an object in config.json")
     interval = jira.get("poll_interval_seconds", 30)
     jql = jira.get("jql")
+    mode = jira.get("jql_mode", "custom")
+    if mode not in {"custom", "projects"}:
+        raise ValueError("jira.jql_mode must be custom or projects")
+    if mode == "projects":
+        from app.integrations.trackers.jira.projects import project_jql
+
+        projects = config.get("jira_projects")
+        if not isinstance(projects, dict):
+            raise TypeError("jira_projects must be a mapping")
+        jql = project_jql(projects)
     ready_label = jira.get("ready_label", DEFAULT_READY_LABEL)
     if (
         isinstance(interval, bool)

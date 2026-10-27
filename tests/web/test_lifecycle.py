@@ -65,13 +65,12 @@ class BootstrapTest(unittest.TestCase):
             ),
             patch("app.__main__.shutil.which", return_value="codex.cmd"),
             patch("app.integrations.trackers.jira.poller.JiraPoller", wraps=JiraPoller) as build_poller,
-            patch("uvicorn.run") as serve,
+            patch("app.__main__._serve_application", return_value=False) as serve,
         ):
             run_server(self.config, None)
         app = serve.call_args.args[0]
         process = build_poller.call_args.args[2]
-        self.assertEqual(serve.call_args.kwargs["workers"], 1)
-        self.assertEqual(serve.call_args.kwargs["host"], "127.0.0.1")
+        self.assertEqual(serve.call_args.args[1], 8000)
 
         async def exercise():
             with patch("app.__main__.process_ready_issue") as work:
@@ -90,13 +89,13 @@ class BootstrapTest(unittest.TestCase):
 
     def test_server_rejects_missing_jira_or_codex_before_serving(self):
         with (
-            patch("uvicorn.run") as serve,
+            patch("app.__main__._serve_application", return_value=False) as serve,
             patch.dict(os.environ, {"JIRA_URL": "", "JIRA_TOKEN": ""}),
             self.assertRaisesRegex(ValueError, "JIRA_URL"),
         ):
             run_server(self.config, None)
         with (
-            patch("uvicorn.run") as serve,
+            patch("app.__main__._serve_application", return_value=False) as serve,
             patch.dict(
                 os.environ, {"JIRA_URL": "https://jira.invalid", "JIRA_TOKEN": "x"}
             ),
@@ -172,7 +171,7 @@ class BootstrapTest(unittest.TestCase):
             ),
             patch("app.__main__.shutil.which", return_value="codex.cmd"),
             patch("app.integrations.trackers.jira.poller.JiraPoller", wraps=JiraPoller) as build_poller,
-            patch("uvicorn.run") as serve,
+            patch("app.__main__._serve_application", return_value=False) as serve,
             self.assertRaisesRegex(TypeError, "jira_projects must be configured"),
         ):
             run_server(self.config, None)

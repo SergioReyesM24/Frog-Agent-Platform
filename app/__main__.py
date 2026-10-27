@@ -148,9 +148,7 @@ def _require_agent_cli_availability(
             )
 
 
-def run_server(config_path: Path, repository_name: str | None) -> None:
-    import uvicorn
-
+def run_server(config_path: Path, repository_name: str | None) -> bool:
     from app.integrations.trackers.jira.poller import JiraPoller
     from app.repositories.actions import RepositoryActions
     from app.web.composition import create_composed_app as create_app
@@ -617,42 +615,83 @@ def run_server(config_path: Path, repository_name: str | None) -> None:
     from app.agents.conversations import AgentConversations
 
     conversations = AgentConversations(store, registry, config, config_path.resolve())
-    uvicorn.run(
-        create_app(
-            jira_poller,
-            registry,
-            store=store,
-            bitbucket_poller=bitbucket_poller,
-            linear_poller=linear_poller,
-            github_poller=github_poller,
-            bug_followup_worker=bug_followup_worker,
-            workspace_retention=workspace_retention,
-            setup_path=config_path.resolve(),
-            repository_actions=repository_actions,
-            repository_catalog=repository_catalog,
-            runtime_recovery_worker=runtime_recovery_worker,
-            review_recovery_worker=review_recovery_worker,
-            conversations=conversations,
-            native_tasks=native_tasks,
-        ),
-        host=_server_host(),
-        port=server_port,
-        workers=1,
+    application = create_app(
+        jira_poller,
+        registry,
+        store=store,
+        bitbucket_poller=bitbucket_poller,
+        linear_poller=linear_poller,
+        github_poller=github_poller,
+        bug_followup_worker=bug_followup_worker,
+        workspace_retention=workspace_retention,
+        setup_path=config_path.resolve(),
+        repository_actions=repository_actions,
+        repository_catalog=repository_catalog,
+        runtime_recovery_worker=runtime_recovery_worker,
+        review_recovery_worker=review_recovery_worker,
+        conversations=conversations,
+        native_tasks=native_tasks,
     )
+    try:
+        return _serve_application(application, server_port)
+    finally:
+        store.close()
 
 
-def run_setup(config_path: Path) -> None:
-    """Start the local setup UI without requiring a completed configuration."""
-    import uvicorn
-
+def run_setup(config_path: Path) -> bool:
+    """Keep administration available before product workers are configured."""
     from app.web.server import create_app
 
-    uvicorn.run(
-        create_app(setup_path=config_path.resolve(), setup_mode=True),
-        host=_server_host(),
-        port=_server_port(),
-        workers=1,
+    return _serve_application(
+        create_app(setup_path=config_path.resolve(), setup_mode=True), _server_port()
     )
+
+
+def _serve_application(application, port: int) -> bool:
+    """Recompose only after the existing ASGI shutdown has completed."""
+    from uuid import uuid4
+
+    import uvicorn
+
+    server = uvicorn.Server(uvicorn.Config(application, host=_server_host(), port=port, workers=1))
+    application.state.configuration_apply_requested = False
+    application.state.configuration_instance = uuid4().hex
+
+    def request_configuration_apply():
+        application.state.configuration_apply_requested = True
+        server.should_exit = True
+
+    application.state.request_configuration_apply = request_configuration_apply
+    server.run()
+    return application.state.configuration_apply_requested
+
+
+def run_application(config_path: Path, repository_name: str | None = None, *, setup_only: bool = False) -> None:
+    from app.product_configuration import (
+        ProductConfiguration,
+        initialize_product_configuration,
+    )
+
+    file_environment: dict[str, str] = {}
+    while True:
+        managed = initialize_product_configuration(config_path)
+        configured = config_path.is_file()
+        if managed:
+            product = ProductConfiguration(config_path)
+            try:
+                configured = product.describe()["configured"]
+            finally:
+                product.close()
+        else:
+            for name, value in file_environment.items():
+                if os.environ.get(name) == value:
+                    os.environ.pop(name, None)
+            file_environment = {name: value for name, value in read_environment_file(config_path.resolve().parent / ".env").items() if not os.environ.get(name)}
+            load_env(config_path.resolve().parent / ".env")
+        apply_requested = run_setup(config_path) if setup_only or not configured else run_server(config_path, repository_name)
+        if not apply_requested:
+            return
+        setup_only = False
 
 
 def _server_port(config: dict[str, Any] | None = None) -> int:
@@ -706,29 +745,14 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        from app.product_configuration import (
-            ProductConfiguration,
-            initialize_product_configuration,
-        )
+        from app.product_configuration import initialize_product_configuration
 
+        if args.issue_key in {"run", "setup"}:
+            run_application(args.config, args.repository, setup_only=args.issue_key == "setup")
+            return 0
         managed = initialize_product_configuration(args.config)
-        if managed:
-            product = ProductConfiguration(args.config)
-            try:
-                needs_setup = not product.describe()["configured"]
-            finally:
-                product.close()
-            if needs_setup and args.issue_key == "run":
-                run_setup(args.config)
-                return 0
-        else:
+        if not managed:
             load_env(args.config.resolve().parent / ".env")
-        if args.issue_key == "setup":
-            run_setup(args.config)
-            return 0
-        if args.issue_key == "run":
-            run_server(args.config, args.repository)
-            return 0
         config = load_configuration(args.config)
         jira_resolver = (
             load_jira_repository_resolver(config) if args.source == "jira" else None

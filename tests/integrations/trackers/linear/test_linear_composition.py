@@ -139,8 +139,8 @@ class LinearGithubRepositoryFlowTest(unittest.TestCase):
 
             resume_configurations = []
 
-            def resume_configuration_factory(environment):
-                result = create_resume_configuration(environment)
+            def resume_configuration_factory(environment, *, claude_code_settings=None):
+                result = create_resume_configuration(environment, claude_code_settings=claude_code_settings)
                 resume_configurations.append(result)
                 return result
 
@@ -165,6 +165,7 @@ class LinearGithubRepositoryFlowTest(unittest.TestCase):
                 result = run_linear_issue(
                     "ENG-42",
                     {
+                        "claude_code": {"base_url": "https://models.example/claude", "model": "gateway-model"},
                         "linear": {
                             "token_env": "CUSTOM_LINEAR_AUTH",
                             "connection_id": "acme-prod",
@@ -194,6 +195,9 @@ class LinearGithubRepositoryFlowTest(unittest.TestCase):
 
             self.assertTrue(result)
             resume_factory.assert_called_once()
+            resume_environment = resume_configurations[0][1]("claude_code")
+            self.assertEqual(resume_environment["ANTHROPIC_BASE_URL"], "https://models.example/claude")
+            self.assertEqual(resume_environment["ANTHROPIC_MODEL"], "gateway-model")
             self.assertEqual(
                 resume_factory.call_args.args[0]["CUSTOM_LINEAR_AUTH"],
                 "test-linear-key",

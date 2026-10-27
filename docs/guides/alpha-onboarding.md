@@ -5,7 +5,7 @@ Pendiente de una persona ajena al desarrollo. No usar un subagente como sustitut
 Registrar versión/manifest, sistema operativo y Docker/Compose, fecha y rol de la persona (sin datos personales innecesarios). Medir por separado:
 
 1. Preparación total: Docker/red, descarga/build, permisos Git/forge, acceso al modelo y elección del repo demo. Registrar costes/esperas, instalación extra y ayuda recibida.
-2. Desde requisitos y credenciales disponibles: seguir el [quickstart](alpha-quickstart.md), entrar en `/setup`, comprobar conexiones, configurar repo/tests, guardar y reiniciar. No crear `.env` ni instalar Python/Node/BD/frontend en el host.
+2. Desde requisitos y credenciales disponibles: seguir el [quickstart](alpha-quickstart.md), entrar en `/setup`, comprobar conexiones, configurar repo/tests, guardar y pulsar Empezar/Aplicar cambios sin tareas en curso. No crear `.env` ni instalar Python/Node/BD/frontend en el host.
 3. Crear una tarea pequeña con criterio de aceptación claro y pruebas, usando la API nativa o un tracker ya autorizado. Guardar la clave idempotente. Medir hasta la primera PR revisable; conservar errores, intentos, intervenciones y tiempo de cada ayuda. Si falla o solo produce resultado sin PR, registrar ese resultado.
 4. Revisar el SHA final y pruebas independientemente antes de aceptar. Registrar URL de PR en evidencia privada, resultado, tiempo y fricciones; no atribuir merge automático. Cancelar pendientes y retirar ramas/contenedores/datos solo bajo la responsabilidad del operador. Conservar lo necesario para reproducir el fallo.
 

@@ -140,6 +140,17 @@ class ProductConfiguration:
         redactions.register_secret(value, purpose="product configuration")
         return value
 
+    def editable_environment(self) -> dict[str, str]:
+        """Resolve one editing snapshot for control-plane composition only."""
+        row = self.store.get_product_configuration()
+        values = self._secrets(row)
+        for name in row["configuration"].get("external_credentials", []) if row else ():
+            if name not in values and os.environ.get(name):
+                values[name] = os.environ[name]
+        for value in values.values():
+            redactions.register_secret(value, purpose="product configuration")
+        return values
+
     def describe(self) -> dict[str, Any]:
         row = self.store.get_product_configuration()
         return self._description(row)

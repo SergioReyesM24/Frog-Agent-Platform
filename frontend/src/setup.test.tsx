@@ -5,7 +5,7 @@ import { Setup } from "./setup";
 
 const repos = ["frontend", "backend"].map((name) => ({name, local_path: `/repos/${name}`, url: `https://git.example/${name}.git`, base_branch: "main", credentials_configured: true}));
 const options = {
-  config_exists: true, config_path: "config.json", credential_storage: "files", runtime_backend: "local",
+  config_exists: false, config_path: "config.json", credential_storage: "files", runtime_backend: "local",
   workspace_root: "/workspaces", repository: repos[0], repositories: repos, selected_cli: "codex_cli",
   codex_cli: {provider: "openai", base_url: "", model: "", azure_credentials_configured: false},
   claude_code: {base_url: "https://api.anthropic.com"}, cli: {codex_cli: {installed: true}, claude_code: {installed: true}},
@@ -14,15 +14,16 @@ const options = {
   github: {enabled: false, api_url: "https://api.github.com", owner: "", repository: "", poll_interval_seconds: 60, credentials_configured: false, repositories: [], available_repositories: []},
   linear: {enabled: false, endpoint: "https://api.linear.app/graphql", team_id: "", project_id: "", repository: "", ready_label: "agent-ready", poll_interval_seconds: 30, credentials_configured: false}, capabilities: {},
 };
+let setupOptions = options;
 let rejectSave = false;
 let posted: Record<string, unknown> | undefined;
 const scroll = vi.fn();
 beforeEach(() => {
-  rejectSave = false; posted = undefined; scroll.mockClear();
+  setupOptions = options; rejectSave = false; posted = undefined; scroll.mockClear();
   Element.prototype.scrollIntoView = scroll;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url === "/api/setup/options") return {ok: true, json: async () => options};
+    if (url === "/api/setup/options") return {ok: true, json: async () => setupOptions};
     if (url === "/api/setup/save") {
       posted = JSON.parse(String(init?.body));
       return {ok: !rejectSave, json: async () => rejectSave ? {detail: "La asociación Jira no es válida."} : {message: "Configuración guardada", restart_required: true}};
@@ -44,6 +45,48 @@ async function prepare() {
 }
 
 describe("Setup configuration feedback", () => {
+  it("opens existing project settings and saves without rechecking unchanged connections", async () => {
+    setupOptions = {...options, config_exists: true};
+    render(<Setup />);
+    await screen.findByText("Proyectos y repositorios");
+    fireEvent.change(screen.getByLabelText(/Proyecto Jira 1/), {target: {value: "WEB"}});
+    fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
+    await screen.findByText(/Configuración guardada/);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("check-"))).toBe(false);
+    expect(posted?.jira_bindings).toEqual([{project_key: "WEB", component: "", repository: "frontend"}]);
+  });
+
+  it("invalidates only the edited connection when reopening configured settings", async () => {
+    setupOptions = {...options, config_exists: true};
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    fireEvent.click(screen.getByRole("button", {name: "Paso 3: Conexión"}));
+    fireEvent.change(screen.getByLabelText(/URL del sitio Jira/), {target: {value: "https://other.example"}});
+    fireEvent.click(screen.getByRole("button", {name: "Paso 4: Alcance"}));
+    expect(screen.getByRole("button", {name: /Paso 3: Probar la conexión Jira/})).toBeTruthy();
+    expect(screen.queryByRole("button", {name: /Paso 1: Verificar el CLI/})).toBeNull();
+  });
+
+  it("generates Jira scope from bindings without asking for JQL", async () => {
+    setupOptions = {...options, config_exists: true, jira: {...options.jira, jql_mode: "projects"} as typeof options.jira};
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    expect(screen.queryByLabelText("Filtro JQL")).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Proyecto Jira 1/), {target: {value: "WEB"}});
+    fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
+    await screen.findByText(/Configuración guardada/);
+    expect(posted?.jira_jql_mode).toBe("projects");
+  });
+
+  it("bounds rendered catalog rows while allowing search of the full catalog", async () => {
+    const many = Array.from({length: 500}, (_, index) => ({...repos[0], name: `service-${index}`, url: `https://git.example/service-${index}.git`}));
+    setupOptions = {...options, config_exists: true, repositories: many};
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    const catalog = screen.getByLabelText("Catálogo de repositorios");
+    expect(catalog.querySelectorAll(".repository-manager-row")).toHaveLength(50);
+    fireEvent.change(screen.getByLabelText("Buscar en el catálogo de repositorios"), {target: {value: "service-499"}});
+    expect(within(catalog).getByText("service-499")).toBeTruthy();
+    expect(catalog.querySelectorAll(".repository-manager-row")).toHaveLength(1);
+  });
+
   it("saves several Jira associations after changing scope without rechecking credentials", async () => {
     await prepare();
     fireEvent.change(screen.getByLabelText(/Proyecto Jira 1/), {target: {value: "WEB"}});

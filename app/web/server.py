@@ -377,7 +377,7 @@ def create_app(
 
         if managed_configuration(setup_path):
             app.include_router(configuration_admin_router(setup_path))
-        app.include_router(create_setup_router(setup_path, repository_actions))
+        app.include_router(create_setup_router(setup_path, repository_actions, registry))
     for router in routers:
         app.include_router(router)
 

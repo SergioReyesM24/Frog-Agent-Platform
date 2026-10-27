@@ -25,6 +25,19 @@ def git(*arguments: str, cwd: Path) -> str:
 
 
 class BitbucketWorkspaceTest(unittest.TestCase):
+    def test_provider_credentials_are_converted_once_for_real_git_authentication(self):
+        # Do not mock the provider adapter: a double conversion used to access
+        # .token on neutral GitCredentials and fail before running any Git command.
+        with self.workspace._git_auth_environment() as environment:
+            self.assertEqual(environment["GIT_USERNAME"], "reviewer")
+            self.assertEqual(environment["GIT_PASSWORD"], "token")
+            result = subprocess.run(
+                ["git", "credential", "fill"], input="protocol=https\nhost=git.example\n\n",
+                capture_output=True, text=True, env=environment, check=True,
+            )
+            self.assertIn("username=reviewer", result.stdout)
+            self.assertIn("password=token", result.stdout)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

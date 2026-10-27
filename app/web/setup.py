@@ -46,12 +46,35 @@ _DEFAULT_LINEAR_URL = "https://api.linear.app/graphql"
 _DEFAULT_GITHUB_API_URL = "https://api.github.com"
 
 
-def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter:
+def create_setup_router(config_path: Path, repository_actions=None, registry=None) -> APIRouter:
     def require_admin(request: Request):
         if request.url.path.startswith("/api/setup/"):
             require_configuration_admin(config_path, request)
 
     router = APIRouter(dependencies=[Depends(require_admin)])
+
+    @router.get("/api/setup/activation")
+    def activation_status(request: Request):
+        return {"instance": getattr(request.app.state, "configuration_instance", None)}
+
+    @router.post("/api/setup/apply")
+    async def apply_configuration(request: Request):
+        request_apply = getattr(request.app.state, "request_configuration_apply", None)
+        if request_apply is None:
+            raise HTTPException(409, "Inicia Frog con python -m app run para aplicar desde la interfaz.")
+        if registry is not None and registry.list_runs()["current"]:
+            raise HTTPException(409, "Hay tareas en curso. Aplica los cambios cuando hayan terminado.")
+        if managed_configuration(config_path):
+            product = ProductConfiguration(config_path)
+            try:
+                if not product.describe()["configured"]:
+                    raise HTTPException(409, "Completa y guarda la configuración antes de empezar.")
+            finally:
+                product.close()
+        request_apply()
+        return {"message": "Aplicando configuración mediante un reinicio coordinado del servicio.",
+                "instance": request.app.state.configuration_instance}
+
     @router.get("/setup", response_class=HTMLResponse)
     def setup_page(request: Request):
         if managed_configuration(config_path):
@@ -66,12 +89,23 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
     @router.get("/api/setup/options")
     def setup_options() -> dict[str, Any]:
         configuration = _existing_configuration(config_path)
+        # One credential resolution per request, independent of catalog size.
+        # Opening ProductConfiguration per reference also repeats Windows ACL work.
+        if managed_configuration(config_path):
+            product = ProductConfiguration(config_path)
+            try:
+                environment = product.editable_environment()
+            finally:
+                product.close()
+        else:
+            environment = {**read_environment_file(config_path.parent / ".env"),
+                           **{name: value for name, value in os.environ.items() if value}}
         jira = configuration.get("jira", {})
         bitbucket = configuration.get("bitbucket", {})
         linear = configuration.get("linear", {})
         github = configuration.get("github", {})
         repositories = configuration.get("repositories", {})
-        repository_items = _repository_items(config_path, configuration)
+        repository_items = _repository_items(config_path, configuration, environment)
         repository_name = (
             next(iter(repositories), "my-repository")
             if isinstance(repositories, dict)
@@ -96,8 +130,8 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             "credential_storage": "database" if managed_configuration(config_path) else "files",
             "runtime_backend": configuration.get("agent_runner", {}).get("backend", "local"),
             "model_credentials": {
-                "codex_cli": bool(_existing_env(config_path, "OPENAI_API_KEY")),
-                "claude_code": bool(_existing_env(config_path, "ANTHROPIC_API_KEY")),
+                "codex_cli": bool(environment.get("OPENAI_API_KEY")),
+                "claude_code": bool(environment.get("ANTHROPIC_API_KEY")),
             },
             "claude_code": {"base_url": configuration.get("claude_code", {}).get("base_url", DEFAULT_ANTHROPIC_URL),
                             "model": configuration.get("claude_code", {}).get("model", "")},
@@ -122,7 +156,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 if isinstance(repository, dict)
                 else "main",
                 "credentials_configured": _repository_credentials_configured(
-                    config_path, repository
+                    config_path, repository, environment
                 ),
             },
             "repositories": repository_items,
@@ -136,13 +170,14 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "base_url": codex_settings.get("base_url", ""),
                 "model": codex_settings.get("model", ""),
                 "azure_credentials_configured": bool(
-                    _existing_env(config_path, "AZURE_OPENAI_API_KEY")
+                    environment.get("AZURE_OPENAI_API_KEY")
                 ),
             },
             "jira": {
+                "jql_mode": jira.get("jql_mode", "custom") if isinstance(jira, dict) and "jira" in configuration else "projects",
                 "enabled": isinstance(jira, dict) and "jira" in configuration,
                 "base_url": _clean_url(
-                    _existing_env(config_path, "JIRA_URL") or _DEFAULT_JIRA_URL,
+                    environment.get("JIRA_URL") or _DEFAULT_JIRA_URL,
                     _DEFAULT_JIRA_URL,
                 ),
                 "project_key": _first_jira_project(configuration),
@@ -158,7 +193,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 if isinstance(jira, dict)
                 else 30,
                 "credentials_configured": bool(
-                    _existing_env(config_path, "JIRA_TOKEN")
+                    environment.get("JIRA_TOKEN")
                 ),
             },
             "bitbucket": {
@@ -175,12 +210,12 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 if isinstance(bitbucket, dict)
                 else 60,
                 "credentials_configured": bool(
-                    _existing_env(config_path, "BITBUCKET_API_TOKEN")
-                    or _existing_env(config_path, "BITBUCKET_TOKEN")
+                    environment.get("BITBUCKET_API_TOKEN")
+                    or environment.get("BITBUCKET_TOKEN")
                 ),
                 "username_configured": bool(
-                    _existing_env(config_path, "BITBUCKET_USERNAME")
-                    or _existing_env(config_path, "BITBUCKET_EMAIL")
+                    environment.get("BITBUCKET_USERNAME")
+                    or environment.get("BITBUCKET_EMAIL")
                 ),
                 "repositories": _configured_remote_repositories(
                     bitbucket.get("repositories", [])
@@ -216,7 +251,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 if isinstance(linear, dict)
                 else 30,
                 "credentials_configured": bool(
-                    _existing_env(config_path, "LINEAR_API_KEY")
+                    environment.get("LINEAR_API_KEY")
                 ),
             },
             "github": {
@@ -243,7 +278,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 if isinstance(github, dict)
                 else 60,
                 "credentials_configured": bool(
-                    _existing_env(config_path, "GITHUB_TOKEN")
+                    environment.get("GITHUB_TOKEN")
                 ),
             },
             "capabilities": {
@@ -531,6 +566,31 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 detail=f"No se pudo conectar con el servicio: {type(error).__name__}.",
             ) from error
         return {"message": "Conexión y autenticación correctas."}
+
+    @router.post("/api/setup/discover-projects")
+    def discover_tracker_projects(body: dict[str, Any]):
+        try:
+            if body.get("provider") == "jira":
+                from app.integrations.trackers.jira.projects import discover_projects
+
+                return {"projects": discover_projects(
+                    _validate_base_url(body.get("base_url")),
+                    _required_secret(body.get("token") or _existing_env(config_path, "JIRA_TOKEN"), "token"),
+                )}
+            if body.get("provider") == "linear":
+                from app.integrations.trackers.linear.projects import (
+                    discover_projects as linear_projects,
+                )
+
+                settings = _existing_configuration(config_path).get("linear", {})
+                return linear_projects(
+                    _validate_http_endpoint(body.get("endpoint"), _DEFAULT_LINEAR_URL),
+                    _required_secret(body.get("token") or _existing_env(config_path, "LINEAR_API_KEY"), "token"),
+                    settings.get("auth_scheme", "api_key"),
+                )
+            raise HTTPException(400, "Selecciona Jira o Linear.")
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise HTTPException(400, "No se pudieron consultar los proyectos. Comprueba la conexión y los permisos; puedes introducir el identificador manualmente.") from None
 
     @router.post("/api/setup/check-repository")
     def check_repository(body: dict[str, Any]) -> dict[str, str]:
@@ -924,7 +984,9 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 key = _required_text(body.get("jira_project_key"), "jira_project_key")
                 projects = {key: {"repository": body.get("jira_repository_name") or repository_name}}
                 _validate_jira_keys(projects)
-            jql = body.get("jira_jql")
+            from app.integrations.trackers.jira.projects import project_jql
+
+            jql = project_jql(projects) if body.get("jira_jql_mode") == "projects" else body.get("jira_jql")
             ready_label = body.get("jira_ready_label", "agent-ready")
             interval = body.get("jira_poll_interval_seconds", 30)
             if (
@@ -963,6 +1025,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                             else {}
                         ),
                         "jql": jql.strip(),
+                        "jql_mode": "projects" if body.get("jira_jql_mode") == "projects" else "custom",
                         "ready_label": ready_label.strip(),
                         "poll_interval_seconds": interval,
                     },
@@ -1247,7 +1310,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 configuration, environment={**os.environ, **env_values}
             )
         return {
-            "message": "Configuración cifrada guardada. Reinicia el servicio de Frog para activarla."
+            "message": "Configuración cifrada guardada. Pulsa Aplicar cambios para activarla."
             if managed_configuration(config_path) else "Configuración guardada.",
             "config_path": str(config_path),
             "next_command": None if managed_configuration(config_path) else f'python -m app run --config "{config_path}"',
@@ -1301,7 +1364,7 @@ def _save_setup_configuration(path: Path, configuration: dict[str, Any], updates
         _write_env(path.parent / ".env", updates)
 
 
-def _repository_credentials_configured(config_path: Path, repository: Any) -> bool:
+def _repository_credentials_configured(config_path: Path, repository: Any, environment: dict[str, str] | None = None) -> bool:
     settings = repository.get("credentials") if isinstance(repository, dict) else None
     if not isinstance(settings, dict):
         settings = {
@@ -1312,10 +1375,9 @@ def _repository_credentials_configured(config_path: Path, repository: Any) -> bo
     password_name = settings.get("password_env")
     if not isinstance(username_name, str) or not isinstance(password_name, str):
         return False
-    return bool(
-        _existing_env(config_path, username_name)
-        and _existing_env(config_path, password_name)
-    )
+    if environment is not None:
+        return bool(environment.get(username_name) and environment.get(password_name))
+    return bool(_existing_env(config_path, username_name) and _existing_env(config_path, password_name))
 
 
 def _run_cli(command: tuple[str, ...]) -> tuple[int, str, str]:
@@ -1509,7 +1571,7 @@ def _first_jira_project(configuration: dict[str, Any]) -> str:
     return next(iter(projects), "PROJECT") if isinstance(projects, dict) else "PROJECT"
 
 
-def _repository_items(config_path: Path, configuration: dict[str, Any]) -> list[dict[str, Any]]:
+def _repository_items(config_path: Path, configuration: dict[str, Any], environment: dict[str, str] | None = None) -> list[dict[str, Any]]:
     repositories = configuration.get("repositories")
     if not isinstance(repositories, dict):
         return []
@@ -1521,7 +1583,7 @@ def _repository_items(config_path: Path, configuration: dict[str, Any]) -> list[
             "url": settings.get("url", settings.get("remote_url", "")),
             "base_branch": settings.get("base_branch", "main"),
             "credentials_configured": _repository_credentials_configured(
-                config_path, settings
+                config_path, settings, environment
             ),
         }
         for name, settings in repositories.items()
