@@ -408,10 +408,10 @@ function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange:
   async function reloadConfiguration() {
     setBusy(true);
     try {
-      const result = await request<{ credentials: string[]; configuration: object; restart_required: boolean; revision: number }>("/api/setup/configuration");
+      const result = await request<{ credentials: string[]; configuration: object; restart_required: boolean; activation_required?: boolean; revision: number }>("/api/setup/configuration");
       setCredentials(result.credentials);
       setConfiguration(JSON.stringify(result.configuration, null, 2));
-      setPending(result.restart_required);
+      setPending(result.activation_required ?? result.restart_required);
       setRevision(result.revision);
     } catch (reason) { setMessage((reason as Error).message); }
     finally { setBusy(false); }
@@ -464,6 +464,7 @@ function ManagedConfigurationPanel({ onCredentialChange }: { onCredentialChange:
 export function Setup() {
   const [trackerProjects, setTrackerProjects] = useState({jira: [] as {id: string; name: string}[], linear: [] as {id: string; name: string}[], teams: [] as {id: string; name: string}[]});
   const [applying, setApplying] = useState<string | null>(null);
+  const [activationMessage, setActivationMessage] = useState("");
   const [options, setOptions] = useState<Options | null>(null);
   const [repositories, setRepositories] = useState<RepositoryOption[]>([]);
   const [forgeRepositories, setForgeRepositories] = useState({
@@ -522,6 +523,13 @@ export function Setup() {
     request<Options>("/api/setup/options")
       .then((data) => {
         setOptions(data);
+        if (data.credential_storage === "database") {
+          void request<{instance: string; state: string; message: string}>("/api/setup/activation").then((activation) => {
+            if (activation.state === "waiting" || activation.state === "applying") {
+              setApplying(activation.instance); setActivationMessage(activation.message); setBusy(true);
+            } else if (activation.state === "failed") setError(activation.message);
+          }).catch(() => { /* Older servers can still display saved configuration. */ });
+        }
         if (data.config_exists) {
           setStep(3);
           setChecks({jira: data.jira.enabled ? "Conexión guardada. Puedes volver a probarla si lo necesitas." : "", bitbucket: data.bitbucket.enabled ? "Conexión guardada. Puedes actualizar el catálogo si lo necesitas." : "", linear: data.linear.enabled ? "Conexión guardada. Puedes volver a probarla si lo necesitas." : "", github: data.github.enabled ? "Conexión guardada. Puedes actualizar el catálogo si lo necesitas." : ""});
@@ -625,7 +633,8 @@ export function Setup() {
   async function applyConfiguration() {
     setBusy(true); setError("");
     try {
-      const result = await request<{instance: string}>("/api/setup/apply", {});
+      const result = await request<{instance: string; message: string}>("/api/setup/apply", {});
+      setActivationMessage(result.message);
       setApplying(result.instance);
     } catch (reason) { setError((reason as Error).message); setBusy(false); }
   }
@@ -634,14 +643,15 @@ export function Setup() {
     if (!applying) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
-    const started = Date.now();
     async function poll() {
       try {
-        const result = await request<{instance: string}>("/api/setup/activation");
+        const result = await request<{instance: string; state: string; message: string}>("/api/setup/activation");
+        if (stopped) return;
+        setActivationMessage(result.message);
+        if (result.state === "failed") { setApplying(null); setBusy(false); setError(result.message); return; }
         if (result.instance && result.instance !== applying && !stopped) { window.location.href = "/"; return; }
-      } catch { /* The listener is briefly unavailable during recomposition. */ }
+      } catch { if (!stopped) setActivationMessage("No se pudo consultar el estado. Reintentando; la solicitud de activación se conserva."); }
       if (stopped) return;
-      if (Date.now() - started > 60000) { setApplying(null); setBusy(false); setError("La aplicación sigue pendiente. Consulta el proceso de Frog y vuelve a intentarlo."); return; }
       timer = setTimeout(poll, 1000);
     }
     timer = setTimeout(poll, 1000);
@@ -1721,8 +1731,8 @@ export function Setup() {
           <div ref={feedback} tabIndex={-1} className="setup-feedback" aria-live="polite">
             {error && <div role="alert"><Notice kind="error">{error}</Notice></div>}
             {saved && <Notice kind="success">{saved}</Notice>}
-            {applying && <Notice kind="info">Aplicando configuración. Esperando a que Frog vuelva a estar disponible…</Notice>}
-            {(options.config_exists || saved) && <div className="provider-actions"><span className="help-text">Aplica lo guardado con un reinicio del servicio. Usa esta opción cuando no haya tareas en curso.</span><button className="button secondary" disabled={busy} onClick={applyConfiguration}>{options.config_exists ? "Aplicar cambios" : "Empezar"}</button></div>}
+            {applying && <Notice kind="info">{activationMessage}</Notice>}
+            {(options.config_exists || saved) && <div className="provider-actions"><span className="help-text">Aplica lo guardado sin reiniciar la aplicación. Si hay tareas en curso, se esperará a que terminen.</span><button className="button secondary" disabled={busy} onClick={applyConfiguration}>{options.config_exists ? "Aplicar cambios" : "Empezar"}</button></div>}
             {step === 3 && missing.length > 0 && <div className="notice info"><div>
               <strong>Falta completar antes de guardar:</strong>
               <ul>{missing.map((item) => <li key={item.message}><button className="button ghost" onClick={() => setStep(item.step)}>Paso {item.step + 1}: {item.message}</button></li>)}</ul>

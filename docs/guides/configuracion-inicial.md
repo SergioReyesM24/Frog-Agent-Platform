@@ -17,6 +17,8 @@ Abre `http://127.0.0.1:8000` si el navegador no se abre automáticamente. El asi
 3. Probar las credenciales contra la URL elegida. Las URLs pueden apuntar a instalaciones privadas, incluidos context paths de Bitbucket Data Center.
 4. Cargar proyectos de Jira o equipos/proyectos de Linear y asociarlos a sus repositorios. El JQL de Jira se genera automáticamente al elegir ese modo; los filtros personalizados se conservan en opciones avanzadas. La etiqueta de activación indica qué tickets ejecutar.
 
+Al leer repositorios de GitHub o Bitbucket, los nuevos aparecen sin marcar y se conservan las selecciones existentes entre los repositorios descubiertos. Busca por nombre o proyecto y usa **Seleccionar resultados** o **Quitar selección de resultados** para actuar sobre todas las coincidencias, aunque solo se muestren las primeras 50. **Quitar toda la selección** también desmarca los repositorios ocultos por el filtro. Estas selecciones determinan qué repositorios reciben revisiones de PR; los repositorios accesibles siguen disponibles en el catálogo para análisis manuales.
+
 Cada proyecto Jira que procese tareas debe tener una entrada en `jira_projects` que apunte a una clave de `repositories`. Puede enlazar todo el proyecto a un repo o mapear componentes:
 
 ```json
@@ -47,4 +49,4 @@ Linear consulta el team (y proyecto opcional) configurado y procesa una sola vez
 
 El token de GitHub necesita leer el repositorio y publicar comentarios de revisión; la prueba de conexión solo verifica identidad y acceso de lectura, sin escribir en la PR. El repo de Git configurado debe corresponder con `owner/repository` y permitir clonar el commit de la PR.
 
-Para cambiar de CLI o servicios, abre `/setup` en el servicio que ya está funcionando. Entra directamente en la sección que necesites; las conexiones guardadas no necesitan comprobarse de nuevo si sus datos no cambian. Guarda y pulsa **Aplicar cambios** cuando no haya tareas en curso. `python -m app setup --config config.json` se conserva como acceso explícito de administración, pero no es necesario un segundo comando para empezar.
+Para cambiar de CLI o servicios, abre `/setup` en el servicio que ya está funcionando. Entra directamente en la sección que necesites; las conexiones guardadas no necesitan comprobarse de nuevo si sus datos no cambian. Guarda y pulsa **Aplicar cambios** sin reiniciar la aplicación; si hay tareas en curso se esperará a que terminen. `python -m app setup --config config.json` se conserva como acceso explícito de administración, pero no es necesario un segundo comando para empezar.

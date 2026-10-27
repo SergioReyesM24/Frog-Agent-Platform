@@ -321,6 +321,27 @@ def create_app(
         for operations in workspace_actions.values():
             await operations.cleanup_expired()
         tasks = [asyncio.create_task(worker.run()) for worker in workers]
+
+        async def drain():
+            for worker in workers:
+                worker.drain()
+            # Cancelling an activation request must not cancel the workers.
+            await asyncio.shield(asyncio.gather(*tasks))
+            # Interactive retained sessions are separate OS processes, not workers.
+            # Keep their reporting endpoints/credentials until those sessions end.
+            while True:
+                snapshots = await asyncio.gather(*(
+                    asyncio.to_thread(operations.list_snapshots)
+                    for operations in workspace_actions.values()
+                ))
+                if not any(row.get("active") for rows in snapshots for row in rows):
+                    break
+                await asyncio.sleep(0.5)
+            validate = getattr(_app.state, "validate_drained_configuration", None)
+            if validate is not None:
+                await asyncio.to_thread(validate)
+
+        _app.state.drain_configuration = drain
         cleanup_task = (
             asyncio.create_task(cleanup_workspaces()) if workspace_actions else None
         )
@@ -333,6 +354,9 @@ def create_app(
             if cleanup_task is not None:
                 cleanup_task.cancel()
                 await asyncio.gather(cleanup_task, return_exceptions=True)
+            close_resources = getattr(_app.state, "close_configuration_resources", None)
+            if close_resources is not None:
+                close_resources()
 
     async def cleanup_workspaces() -> None:
         while True:
@@ -341,6 +365,8 @@ def create_app(
                 await operations.cleanup_expired()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    if setup_path is not None:
+        app.state.configuration_path = setup_path.resolve()
     if store is not None:
         from app.web.runtime import runtime_router
 
@@ -377,7 +403,7 @@ def create_app(
 
         if managed_configuration(setup_path):
             app.include_router(configuration_admin_router(setup_path))
-        app.include_router(create_setup_router(setup_path, repository_actions, registry))
+        app.include_router(create_setup_router(setup_path, repository_actions))
     for router in routers:
         app.include_router(router)
 

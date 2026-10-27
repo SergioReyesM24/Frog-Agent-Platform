@@ -353,6 +353,8 @@ class RepositoryActions:
         if action == "corrections":
             raise ValueError("Las correcciones requieren un informe previo")
         with self._lock:
+            if self._stop.is_set():
+                raise ValueError("La admisión de acciones está pausada")
             active = self.action_store.active_action(repository, action)
             if active is not None:
                 return active
@@ -361,6 +363,8 @@ class RepositoryActions:
 
     def enqueue_corrections(self, report_id):
         with self._lock:
+            if self._stop.is_set():
+                raise ValueError("La admisión de acciones está pausada")
             report = self.job(report_id)
             if (
                 report["action"] == "corrections"
@@ -422,6 +426,9 @@ class RepositoryActions:
             base_branch=job["base_branch"],
             current_agent=job["agent"],
         )
+
+    def drain(self) -> None:
+        self._stop.set()
 
     def stop(self):
         self._stop.set()

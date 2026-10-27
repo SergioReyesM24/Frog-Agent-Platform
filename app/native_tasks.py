@@ -126,6 +126,7 @@ class NativeTasks:
             self._catalog.repository(name)
         self._router = WorkflowRouter(self.config_path.parent, configuration.get("routing"))
         self._stop = Event()
+        self._draining = Event()
         self.running = False
 
     def authenticate_token(self, token: str) -> bool:
@@ -159,7 +160,7 @@ class NativeTasks:
         )
 
     def submit(self, request: NativeTaskRequest, idempotency_key: str) -> dict[str, Any]:
-        if self._stop.is_set():
+        if self._stop.is_set() or self._draining.is_set():
             raise NativeTaskUnavailable("Native task admission is stopping")
         if not idempotency_key or len(idempotency_key) > 128 or not idempotency_key.isascii():
             raise NativeTaskRequestError("Idempotency-Key must contain 1 to 128 ASCII characters")
@@ -231,7 +232,7 @@ class NativeTasks:
                 "reports": self.store.get_native_task_reports(self.scope, admission.execution_id)}
 
     def retry(self, task_id: str, idempotency_key: str) -> dict[str, Any]:
-        if self._stop.is_set():
+        if self._stop.is_set() or self._draining.is_set():
             raise NativeTaskUnavailable("Native task admission is stopping")
         task = self.get_task(task_id)
         fingerprint = hashlib.sha256(
@@ -331,7 +332,7 @@ class NativeTasks:
     async def run(self) -> None:
         self.running = True
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not self._draining.is_set():
                 try:
                     pending = self.store.list_native_pending(self.scope)
                 except SQLAlchemyError as error:
@@ -339,7 +340,7 @@ class NativeTasks:
                     await asyncio.sleep(0.5)
                     continue
                 for row in pending:
-                    if self._stop.is_set():
+                    if self._stop.is_set() or self._draining.is_set():
                         break
                     try:
                         await asyncio.to_thread(self._dispatch, row)
@@ -353,6 +354,9 @@ class NativeTasks:
                 await asyncio.sleep(0.5)
         finally:
             self.running = False
+
+    def drain(self) -> None:
+        self._draining.set()
 
     def stop(self) -> None:
         self._stop.set()

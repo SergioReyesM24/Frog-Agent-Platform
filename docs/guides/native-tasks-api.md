@@ -4,7 +4,7 @@ La API nativa permite crear una tarea y admitir su primera ejecución usando los
 
 ## Preparar el servidor
 
-Para instalaciones nuevas, usar primero el [quickstart Compose](alpha-quickstart.md): configurar agentes/repositorio en `/setup`, guardar `FROG_NATIVE_API_TOKEN` en el panel de credenciales y añadir los campos `native_api`/routing desde el JSON avanzado. Omitir los campos de arranque `database_path` y `server` del ejemplo y seleccionar la imagen versionada `frog-agent-runner:0.1.0-alpha.1`. Reiniciar para activar. No se necesita `.env`. El procedimiento siguiente conserva la instalación manual/legacy y sus ejemplos; no superponer sus archivos sobre una instalación administrada.
+Para instalaciones nuevas, usar primero el [quickstart Compose](alpha-quickstart.md): configurar agentes/repositorio en `/setup`, guardar `FROG_NATIVE_API_TOKEN` en el panel de credenciales y añadir los campos `native_api`/routing desde el JSON avanzado. Omitir los campos de arranque `database_path` y `server` del ejemplo y seleccionar la imagen versionada `frog-agent-runner:0.1.0-alpha.1`. Pulsar Aplicar en la UI para activar sin reiniciar, esperando al trabajo actual. No se necesita `.env`. El procedimiento siguiente conserva la instalación manual/legacy y sus ejemplos; no superponer sus archivos sobre una instalación administrada.
 
 Instala las dependencias siguiendo el [README](../../README.md) y construye la imagen desde este checkout:
 

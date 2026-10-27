@@ -121,6 +121,18 @@ def main():
                 saved = client.put("/api/setup/configuration", headers={**headers, "If-Match": str(snapshot["revision"])}, json=configuration)
                 assert saved.status_code == 200, saved.text
                 assert saved.json()["restart_required"]
+                applied = client.post("/api/setup/apply", headers=headers)
+                assert applied.status_code == 200, applied.text
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    assert client.get("/health").status_code == 200
+                    status = client.get("/api/setup/activation", headers=headers).json()
+                    assert status["state"] != "failed", status
+                    if status["state"] == "active":
+                        break
+                    time.sleep(.2)
+                else:
+                    raise AssertionError("UI activation did not complete")
             persisted = run(kubectl + ["-n", "frog", "get", "configmap", "frog-config", "-o", "json"])
             assert json.loads(persisted)["data"]["config.json"] == seed
             result["checks"]["authenticated_ui_write_without_modifying_readonly_configmap"] = "PASS"

@@ -13,6 +13,10 @@ class LifecycleWorker(Protocol):
 
     async def run(self) -> None: ...
 
+    def drain(self) -> None:
+        """Stop admitting work and let run() finish without cancelling active work."""
+        ...
+
     def stop(self) -> None: ...
 
 

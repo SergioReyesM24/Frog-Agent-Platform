@@ -119,6 +119,8 @@ class BitbucketPoller:
             self.current_pull_request = ref.external_id
             try:
                 context = await self.client.pull_request_activity_async(ref)
+                if self._stop.is_set():
+                    return
                 if context.details.get("state") != "OPEN":
                     for request in self.fix_requests.pending_pr_fixes(ref.external_id):
                         self.fix_requests.update_pr_fix(
@@ -145,6 +147,8 @@ class BitbucketPoller:
             pending = self.fix_requests.pending_pr_fixes(ref.external_id)
             processed = False
             for candidate in pending:
+                if self._stop.is_set():
+                    return
                 request = self.fix_requests.claim_pr_fix(
                     ref.external_id, candidate["comment_id"]
                 )
@@ -232,6 +236,9 @@ class BitbucketPoller:
             isinstance(value, str) and value.casefold() == username
             for value in (slug, author.get("emailAddress"))
         )
+
+    def drain(self) -> None:
+        self._stop.set()
 
     def stop(self) -> None:
         self._stop.set()

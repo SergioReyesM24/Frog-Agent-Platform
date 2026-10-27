@@ -42,6 +42,7 @@ class GitHubPoller:
         self.tracked_pull_requests: list[str] = []
         self.current_pull_request: str | None = None
         self._stop = asyncio.Event()
+        self._draining = False
 
     async def run(self) -> None:
         self.running = True
@@ -59,7 +60,8 @@ class GitHubPoller:
                         pass
         finally:
             self.running = False
-            self.provider.close()
+            if not self._draining:
+                self.provider.close()
 
     async def _poll_once(self) -> None:
         reviewable = await asyncio.to_thread(
@@ -137,6 +139,8 @@ class GitHubPoller:
                 new_comment_ids=tuple(comment.id for comment in comments),
             )
             try:
+                if self._stop.is_set():
+                    return
                 await self.process(snapshot)
             except Exception:
                 self._save_cursor(identity, snapshot, previous["comment_id"])
@@ -171,7 +175,14 @@ class GitHubPoller:
             connection_id=self.connection_id,
         )
 
+    def drain(self) -> None:
+        self._draining = True
+        self._stop.set()
+
     def stop(self) -> None:
+        if self._draining and not self.running:
+            self.provider.close()
+        self._draining = False
         self._stop.set()
         if self.on_stop is not None:
             self.on_stop()
@@ -215,6 +226,10 @@ class GitHubPollerGroup:
 
     async def run(self) -> None:
         await asyncio.gather(*(poller.run() for poller in self.pollers))
+
+    def drain(self) -> None:
+        for poller in self.pollers:
+            poller.drain()
 
     def stop(self) -> None:
         for poller in self.pollers:

@@ -20,13 +20,14 @@ class ReviewRuntimeRecoveryWorker:
         self._runner = runner
         self._stop = shutdown_event
         self._pending = store.recoverable_review_runtimes()
+        self._draining = Event()
         self.running = False
 
     async def run(self) -> None:
         self.running = True
         try:
             await asyncio.gather(*(self._recover(row) for row in self._pending))
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not self._draining.is_set():
                 await asyncio.sleep(0.5)
         finally:
             self.running = False
@@ -44,6 +45,9 @@ class ReviewRuntimeRecoveryWorker:
                     if self._stop.is_set():
                         return
                     await asyncio.sleep(0.5)
+
+    def drain(self) -> None:
+        self._draining.set()
 
     def stop(self) -> None:
         self._stop.set()

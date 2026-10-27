@@ -56,6 +56,24 @@ def main() -> None:
             time.sleep(0.15)
         raise AssertionError("Control plane did not reach expected state")
 
+    health_probes = 0
+
+    def wait_for_activation(client, previous):
+        nonlocal health_probes
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            # Unlike initial startup, activation must never lose the listener.
+            assert client.get("/health").status_code == 200
+            health_probes += 1
+            response = client.get("/api/setup/activation")
+            assert response.status_code == 200
+            status = response.json()
+            assert status["state"] != "failed", status
+            if status["state"] == "active" and status["instance"] != previous:
+                return
+            time.sleep(0.05)
+        raise AssertionError("Configuration did not activate")
+
     with (root / "server.log").open("w") as output:
         process = subprocess.Popen(
             [sys.executable, "-m", "app", "run", "--config", str(config)],
@@ -85,13 +103,7 @@ def main() -> None:
                     previous = client.get("/api/setup/activation").json()["instance"]
                     response = client.post("/api/setup/apply")
                     assert response.status_code == 200, response.text
-                    wait_for(
-                        client,
-                        lambda c, old=previous: (
-                            c.get("/api/setup/activation").json().get("instance")
-                            not in (None, old)
-                        ),
-                    )
+                    wait_for_activation(client, previous)
                     assert (
                         client.get("/api/setup/managed").json()["restart_required"]
                         is False
@@ -104,11 +116,16 @@ def main() -> None:
                         client.get("/api/setup/options").json()["workspace_root"]
                         == configuration["workspace_root"]
                     )
+                server_log = (root / "server.log").read_text(encoding="utf-8")
+                assert server_log.count("Started server process") == 1
+                assert "Shutting down" not in server_log
                 result = {
                     "status": "PASS",
                     "process_id": process.pid,
                     "applies": 2,
                     "same_process": process.poll() is None,
+                    "listener_starts": 1,
+                    "health_probes_during_activation": health_probes,
                     "first_setup": True,
                     "subsequent_edit": True,
                     "hosted_calls": 0,

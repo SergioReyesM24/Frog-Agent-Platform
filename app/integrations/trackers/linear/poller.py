@@ -54,6 +54,8 @@ class LinearPoller:
         self.last_ready_issues: list[str] = []
         self.current_issue: str | None = None
         self._stop = asyncio.Event()
+        self._draining = False
+        self._cancelled = asyncio.Event()
 
     async def run(self) -> None:
         self.running = True
@@ -71,7 +73,8 @@ class LinearPoller:
                         pass
         finally:
             self.running = False
-            self.client.close()
+            if not self._draining:
+                self.client.close()
 
     async def _poll_once(self) -> None:
         issues = await asyncio.to_thread(
@@ -98,7 +101,7 @@ class LinearPoller:
                 execution = await self.lifecycle.run(
                     RunIdentity("linear", self.connection_id, issue_id),
                     process_issue,
-                    is_cancelled=self._stop.is_set,
+                    is_cancelled=self._cancelled.is_set,
                 )
             except Exception:
                 LOGGER.exception("Could not claim Linear issue %s", issue_id)
@@ -118,7 +121,15 @@ class LinearPoller:
             finally:
                 self.current_issue = None
 
+    def drain(self) -> None:
+        self._draining = True
+        self._stop.set()
+
     def stop(self) -> None:
+        if self._draining and not self.running:
+            self.client.close()
+        self._draining = False
+        self._cancelled.set()
         self._stop.set()
         if self.on_stop is not None:
             self.on_stop()

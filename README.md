@@ -39,7 +39,7 @@ La [evaluación HTTP de H4](docs/guides/demo-evaluation.md) compara revisiones d
 
 ## Ejecutar
 
-Para instalar la candidata con Docker Desktop y contenedores Linux, ejecuta `docker compose up --build -d` y abre `http://127.0.0.1:8000/setup`. El [quickstart](docs/guides/alpha-quickstart.md) explica cómo obtener el token administrativo, configurar conexiones desde UI y reiniciar para activar cambios. SQLite y las credenciales cifradas persisten en un volumen; no se necesita `.env` ni instalar Python/Node en el host. La imagen incluye Codex; otras combinaciones conservan sus requisitos y términos.
+Para instalar la candidata con Docker Desktop y contenedores Linux, ejecuta `docker compose up --build -d` y abre `http://127.0.0.1:8000/setup`. El [quickstart](docs/guides/alpha-quickstart.md) explica cómo obtener el token administrativo, configurar conexiones desde UI y aplicar cambios sin reiniciar, esperando a que termine el trabajo actual. SQLite y las credenciales cifradas persisten en un volumen; no se necesita `.env` ni instalar Python/Node en el host. La imagen incluye Codex; otras combinaciones conservan sus requisitos y términos.
 
 Para desarrollo con Python, instala `requirements.txt` con las restricciones de `requirements-docker.lock`. Un arranque nuevo con `python -m app setup` también inicializa la BD. Las instalaciones anteriores con JSON mantienen el modo legacy hasta la [importación explícita](docs/guides/product-configuration.md); en ese modo el asistente conserva su escritura JSON/`.env` y acceso exclusivamente local.
 

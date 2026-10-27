@@ -40,6 +40,7 @@ class AgentConversations:
         self.config_path = config_path
         self._stop = Event()
         self._tasks: set[asyncio.Task] = set()
+        self._draining = Event()
         self.running = False
 
     def list_sessions(self, limit: int = 50) -> list[dict]:
@@ -213,7 +214,7 @@ class AgentConversations:
         return None
 
     async def submit(self, session_id: str, message: str) -> dict:
-        if self._stop.is_set():
+        if self._stop.is_set() or self._draining.is_set():
             raise ConversationUnavailable("Server is shutting down", 503)
         if not message.strip():
             raise ConversationUnavailable("Message must not be empty", 422)
@@ -348,12 +349,15 @@ class AgentConversations:
     async def run(self):
         self.running = True
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not self._draining.is_set():
                 await asyncio.sleep(0.5)
             if self._tasks:
                 await asyncio.gather(*self._tasks)
         finally:
             self.running = False
+
+    def drain(self) -> None:
+        self._draining.set()
 
     def stop(self):
         self._stop.set()

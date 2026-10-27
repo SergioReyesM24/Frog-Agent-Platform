@@ -148,12 +148,11 @@ def _require_agent_cli_availability(
             )
 
 
-def run_server(config_path: Path, repository_name: str | None) -> bool:
+def _compose_server(config_path: Path, repository_name: str | None, config: dict, store):
     from app.integrations.trackers.jira.poller import JiraPoller
     from app.repositories.actions import RepositoryActions
     from app.web.composition import create_composed_app as create_app
 
-    config = load_configuration(config_path)
     jira_resolver = None
     if "jira" in config:
         if repository_name is not None:
@@ -163,7 +162,6 @@ def run_server(config_path: Path, repository_name: str | None) -> bool:
             )
         jira_resolver = load_jira_repository_resolver(config)
     server_port = _server_port(config)
-    store = open_run_store(config, config_path.resolve().parent)
     jira_client = JiraClient.from_environment() if "jira" in config else None
     resume_backends, resume_environment = create_resume_configuration(os.environ.copy(), claude_code_settings=ClaudeCodeSettings.from_configuration(config.get("claude_code")))
     workspace_retention = WorkspaceRetention(
@@ -632,38 +630,75 @@ def run_server(config_path: Path, repository_name: str | None) -> bool:
         conversations=conversations,
         native_tasks=native_tasks,
     )
+
+    def validate_drained_configuration():
+        # An observer can stop after a recoverable external failure. Retain its
+        # original backend/credentials instead of orphaning that durable runtime.
+        pending = store.recoverable_task_runtimes() or store.recoverable_review_runtimes()
+        if native_tasks is not None:
+            pending = pending or any(
+                row["status"] == "RUNNING" or row.get("runtime_metadata")
+                for row in store.list_native_pending(native_tasks.scope)
+            )
+        if repository_actions is not None:
+            pending = pending or any(
+                row["status"] == "RUNNING"
+                for row in repository_actions.action_store.list_actions(limit=10000)
+            )
+        if pending:
+            raise RuntimeError("Recover existing runtimes before changing configuration")
+
+    application.state.validate_drained_configuration = validate_drained_configuration
+    return application
+
+
+def _build_server_application(config_path: Path, repository_name: str | None):
+    config = load_configuration(config_path)
+    store = open_run_store(config, config_path.resolve().parent)
     try:
-        return _serve_application(application, server_port)
-    finally:
+        application = _compose_server(config_path, repository_name, config, store)
+    except BaseException:
         store.close()
+        raise
+    application.state.close_configuration_resources = store.close
+    _configure_activation(application, config_path, repository_name)
+    return application
+
+
+def _configure_activation(application, config_path: Path, repository_name: str | None):
+    application.state.configuration_path = config_path.resolve()
+    application.state.build_configuration = lambda: _build_server_application(config_path, repository_name)
+
+
+def run_server(config_path: Path, repository_name: str | None) -> bool:
+    application = _build_server_application(config_path, repository_name)
+    try:
+        return _serve_application(application, _server_port(load_configuration(config_path)))
+    finally:
+        application.state.close_configuration_resources()
 
 
 def run_setup(config_path: Path) -> bool:
     """Keep administration available before product workers are configured."""
     from app.web.server import create_app
 
-    return _serve_application(
-        create_app(setup_path=config_path.resolve(), setup_mode=True), _server_port()
-    )
+    application = create_app(setup_path=config_path.resolve(), setup_mode=True)
+    _configure_activation(application, config_path, None)
+    return _serve_application(application, _server_port())
 
 
 def _serve_application(application, port: int) -> bool:
-    """Recompose only after the existing ASGI shutdown has completed."""
-    from uuid import uuid4
-
     import uvicorn
 
-    server = uvicorn.Server(uvicorn.Config(application, host=_server_host(), port=port, workers=1))
-    application.state.configuration_apply_requested = False
-    application.state.configuration_instance = uuid4().hex
+    from app.web.activation import ConfigurationApplication
 
-    def request_configuration_apply():
-        application.state.configuration_apply_requested = True
-        server.should_exit = True
-
-    application.state.request_configuration_apply = request_configuration_apply
-    server.run()
-    return application.state.configuration_apply_requested
+    host = ConfigurationApplication(application)
+    server = uvicorn.Server(uvicorn.Config(host.application, host=_server_host(), port=port, workers=1))
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    return False
 
 
 def run_application(config_path: Path, repository_name: str | None = None, *, setup_only: bool = False) -> None:
@@ -672,26 +707,20 @@ def run_application(config_path: Path, repository_name: str | None = None, *, se
         initialize_product_configuration,
     )
 
-    file_environment: dict[str, str] = {}
-    while True:
-        managed = initialize_product_configuration(config_path)
-        configured = config_path.is_file()
-        if managed:
-            product = ProductConfiguration(config_path)
-            try:
-                configured = product.describe()["configured"]
-            finally:
-                product.close()
-        else:
-            for name, value in file_environment.items():
-                if os.environ.get(name) == value:
-                    os.environ.pop(name, None)
-            file_environment = {name: value for name, value in read_environment_file(config_path.resolve().parent / ".env").items() if not os.environ.get(name)}
-            load_env(config_path.resolve().parent / ".env")
-        apply_requested = run_setup(config_path) if setup_only or not configured else run_server(config_path, repository_name)
-        if not apply_requested:
-            return
-        setup_only = False
+    managed = initialize_product_configuration(config_path)
+    configured = config_path.is_file()
+    if managed:
+        product = ProductConfiguration(config_path)
+        try:
+            configured = product.describe()["active_configured"]
+        finally:
+            product.close()
+    else:
+        load_env(config_path.resolve().parent / ".env")
+    if setup_only or not configured:
+        run_setup(config_path)
+    else:
+        run_server(config_path, repository_name)
 
 
 def _server_port(config: dict[str, Any] | None = None) -> int:
@@ -736,12 +765,12 @@ def main() -> int:
         default="jira",
         help="Work source for a manual task (default: jira)",
     )
-    parser.add_argument("--repository", help="Repository name from config.json")
+    parser.add_argument("--repository", help="Configured repository name")
     parser.add_argument(
         "--config",
         type=Path,
         default=Path("config.json"),
-        help="JSON configuration file",
+        help="Installation identity for data/; configuration file in legacy mode",
     )
     args = parser.parse_args()
     try:

@@ -46,7 +46,7 @@ _DEFAULT_LINEAR_URL = "https://api.linear.app/graphql"
 _DEFAULT_GITHUB_API_URL = "https://api.github.com"
 
 
-def create_setup_router(config_path: Path, repository_actions=None, registry=None) -> APIRouter:
+def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter:
     def require_admin(request: Request):
         if request.url.path.startswith("/api/setup/"):
             require_configuration_admin(config_path, request)
@@ -55,25 +55,27 @@ def create_setup_router(config_path: Path, repository_actions=None, registry=Non
 
     @router.get("/api/setup/activation")
     def activation_status(request: Request):
-        return {"instance": getattr(request.app.state, "configuration_instance", None)}
+        status = getattr(request.app.state, "activation_status", None)
+        return status() if status is not None else {"instance": None, "state": "unavailable"}
 
     @router.post("/api/setup/apply")
     async def apply_configuration(request: Request):
         request_apply = getattr(request.app.state, "request_configuration_apply", None)
         if request_apply is None:
             raise HTTPException(409, "Inicia Frog con python -m app run para aplicar desde la interfaz.")
-        if registry is not None and registry.list_runs()["current"]:
-            raise HTTPException(409, "Hay tareas en curso. Aplica los cambios cuando hayan terminado.")
         if managed_configuration(config_path):
             product = ProductConfiguration(config_path)
             try:
-                if not product.describe()["configured"]:
+                description = product.describe()
+                if not description["configured"]:
                     raise HTTPException(409, "Completa y guarda la configuración antes de empezar.")
             finally:
                 product.close()
-        request_apply()
-        return {"message": "Aplicando configuración mediante un reinicio coordinado del servicio.",
-                "instance": request.app.state.configuration_instance}
+        else:
+            raise HTTPException(409, "La activación sin reinicio requiere configuración administrada en BD. Importa primero la configuración legacy.")
+        request_apply(description["revision"])
+        return {"message": "Aplicación solicitada. Se esperará a las tareas actuales sin reiniciar el servicio.",
+                **activation_status(request)}
 
     @router.get("/setup", response_class=HTMLResponse)
     def setup_page(request: Request):

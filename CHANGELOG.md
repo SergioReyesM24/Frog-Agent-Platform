@@ -2,6 +2,8 @@
 
 ## 0.1.0-alpha.1 — candidate, unpublished
 
+Managed SQL configuration now activates without restarting the process or HTTP listener. Apply pauses new admissions and waits for current work and retained sessions, preserves their credentials, then replaces the composition. Failed builds/startups restore the prior active revision and retain the draft; uncertain SQL recovery leaves administration without starting workers. Normal startup restores the last active revision instead of promoting a saved draft. Product API keys remain encrypted; external bootstrap parameters still require a process restart. Legacy installations require explicit import for live activation.
+
 Onboarding corrections: configurable Claude Code gateway/model; Jira project/component associations in setup; searchable repository lists with bounded scrolling; explicit missing-step feedback and focused save errors; Bitbucket identifiers preserved without the GitHub-style character whitelist. Manual setup without Docker is documented; the native task API still requires Docker.
 
 Setup usability: one startup command with UI-driven coordinated activation, saved connections retained on editing, compact project/repository associations, API project discovery for Jira Data Center and Linear, automatic Jira project scope with existing custom JQL preserved, constant credential-store opens for large catalogs, bounded rendered search results and lazy advanced settings. Bitbucket workspace authentication converts provider credentials exactly once through its existing adapter.

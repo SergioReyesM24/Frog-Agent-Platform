@@ -106,6 +106,19 @@ def main():
                 queried = client.get("/api/setup/configuration", headers=headers)
                 assert queried.json()["configuration"] == configuration
                 assert opaque not in queried.text and native_token not in queried.text
+                applied = client.post("/api/setup/apply", headers=headers)
+                assert applied.status_code == 200, applied.text
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    assert client.get("/health").status_code == 200
+                    status = client.get("/api/setup/activation", headers=headers).json()
+                    assert status["state"] != "failed", status
+                    if status["state"] == "active":
+                        break
+                    time.sleep(.2)
+                else:
+                    raise AssertionError("UI activation did not complete")
+                result["checks"]["ui_activation_without_listener_restart"] = "PASS"
                 command(compose + ["restart", "app"])
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:

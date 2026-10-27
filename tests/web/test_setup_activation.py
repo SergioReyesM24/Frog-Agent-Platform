@@ -13,7 +13,7 @@ from app.run_registry import RunRegistry
 from app.web.server import create_app
 
 
-def test_legacy_apply_reloads_file_credentials_without_overriding_deployment_environment(
+def test_legacy_boot_loads_file_credentials_without_overriding_deployment_environment(
     tmp_path,
 ):
     path = tmp_path / "config.json"
@@ -31,7 +31,7 @@ def test_legacy_apply_reloads_file_credentials_without_overriding_deployment_env
         environment_file.write_text(
             "SETUP_TEST_VALUE=second\nSETUP_TEST_EXTERNAL=changed-file-value\n"
         )
-        return len(observed) == 1
+        return False
 
     with (
         patch.dict(os.environ, {"SETUP_TEST_EXTERNAL": "deployment-value"}),
@@ -43,10 +43,10 @@ def test_legacy_apply_reloads_file_credentials_without_overriding_deployment_env
     ):
         os.environ.pop("SETUP_TEST_VALUE", None)
         run_application(path)
-    assert observed == [("first", "deployment-value"), ("second", "deployment-value")]
+    assert observed == [("first", "deployment-value")]
 
 
-def test_unified_startup_transitions_from_setup_to_workers_after_apply(tmp_path):
+def test_unified_startup_keeps_saved_draft_in_setup_until_explicit_apply(tmp_path):
     path = tmp_path / "config.json"
     initialize_product_configuration(path)
 
@@ -69,7 +69,7 @@ def test_unified_startup_transitions_from_setup_to_workers_after_apply(tmp_path)
             )
         finally:
             product.close()
-        return True
+        return False
 
     with (
         patch("app.__main__.run_setup", side_effect=configure) as setup,
@@ -77,40 +77,52 @@ def test_unified_startup_transitions_from_setup_to_workers_after_apply(tmp_path)
     ):
         run_application(path)
     setup.assert_called_once_with(path)
-    serve.assert_called_once_with(path, None)
+    serve.assert_not_called()
     product = ProductConfiguration(path)
     try:
-        assert product.configuration()["repositories"]["demo"]["base_branch"] == "main"
-        assert product.describe()["restart_required"] is False
+        assert (
+            product.editable_configuration()["repositories"]["demo"]["base_branch"]
+            == "main"
+        )
+        assert product.describe()["activation_required"] is True
+        assert product.describe()["active_configured"] is False
     finally:
         product.close()
 
 
-def test_serve_application_applies_only_after_asgi_shutdown_and_keeps_single_worker(
+def test_serve_application_keeps_listener_and_explicitly_requires_managed_sql_for_live_activation(
     tmp_path,
 ):
     path = tmp_path / "config.json"
     path.write_text("{}")
     application = create_app(setup_path=path, setup_mode=True)
+    application.state.build_configuration = lambda: create_app(
+        setup_path=path, setup_mode=True
+    )
 
     def run():
-        with TestClient(application, client=("127.0.0.1", 12345)) as client:
+        with TestClient(
+            server.call_args.args[0].app, client=("127.0.0.1", 12345)
+        ) as client:
             instance = client.get("/api/setup/activation").json()["instance"]
             response = client.post("/api/setup/apply")
-            assert response.status_code == 200
-            assert response.json()["instance"] == instance
-            assert server.return_value.should_exit is True
+            assert response.status_code == 409
+            assert client.get("/api/setup/activation").json()["instance"] == instance
+            assert server.return_value.should_exit is False
 
     with patch("uvicorn.Server") as server:
+        server.return_value.should_exit = False
         server.return_value.run.side_effect = run
-        assert _serve_application(application, 8123) is True
+        assert _serve_application(application, 8123) is False
         configuration = server.call_args.args[0]
         assert configuration.workers == 1
         assert configuration.host == "127.0.0.1"
         assert configuration.port == 8123
 
 
-def test_apply_requires_admin_same_origin_configured_state_and_idle_registry(tmp_path):
+def test_apply_requires_admin_same_origin_configured_state_and_accepts_waiting_work(
+    tmp_path,
+):
     path = tmp_path / "config.json"
     initialize_product_configuration(path)
     token = (tmp_path / "data/admin-token").read_text()
@@ -135,12 +147,31 @@ def test_apply_requires_admin_same_origin_configured_state_and_idle_registry(tmp
             == 409
         )
         registry.start("DEMO-1")
+        product = ProductConfiguration(path)
+        try:
+            product.save(
+                {
+                    "workspace_root": str(tmp_path / "workspaces"),
+                    "agents": {"implementer": {"backend": "codex_cli"}},
+                    "repositories": {
+                        "demo": {
+                            "url": "https://git.example/demo.git",
+                            "local_path": str(tmp_path / "demo"),
+                            "base_branch": "main",
+                        }
+                    },
+                },
+                {},
+            )
+            revision = product.describe()["revision"]
+        finally:
+            product.close()
         response = client.post(
             "/api/setup/apply", headers={"origin": "http://testserver"}
         )
-        assert response.status_code == 409
-        assert "tareas" in response.text
-    request_apply.assert_not_called()
+        assert response.status_code == 200
+        assert registry.list_runs()["current"][0]["issue_key"] == "DEMO-1"
+    request_apply.assert_called_once_with(revision)
 
 
 def test_setup_options_opens_constant_number_of_stores_for_large_catalog(tmp_path):

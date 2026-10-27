@@ -32,7 +32,7 @@ def managed_configuration(config_path: Path) -> bool:
 
 
 def load_configuration(path: Path | str) -> dict[str, Any]:
-    """Read a JSON configuration file, ignoring comment-only lines."""
+    """Read the active SQL revision, or the explicit legacy JSON source."""
     if managed_configuration(Path(path)):
         from app.product_configuration import ProductConfiguration
 

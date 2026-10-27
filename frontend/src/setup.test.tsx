@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Setup } from "./setup";
 
@@ -31,7 +31,7 @@ beforeEach(() => {
     return {ok: true, json: async () => ({installed: true, authenticated: true, message: "Conexión verificada"})};
   }));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 async function prepare() {
   render(<Setup />);
@@ -45,6 +45,52 @@ async function prepare() {
 }
 
 describe("Setup configuration feedback", () => {
+  it("resumes observing an existing activation when the settings page is reopened", async () => {
+    setupOptions = {...options, config_exists: true, credential_storage: "database"};
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === "/api/setup/activation")
+        return {ok: true, json: async () => ({instance: "old", state: "waiting", message: "Esperando tareas actuales"})} as Response;
+      return original(input, init);
+    });
+    render(<Setup />);
+    await screen.findByText("Esperando tareas actuales");
+    expect((screen.getByRole("button", {name: "Aplicar cambios"}) as HTMLButtonElement).disabled).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url) === "/api/setup/apply")).toBe(false);
+  });
+  it("keeps observing a draining activation beyond sixty seconds", async () => {
+    setupOptions = {...options, config_exists: true};
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (["/api/setup/apply", "/api/setup/activation"].includes(String(input)))
+        return {ok: true, json: async () => ({instance: "old", state: "waiting", message: "Esperando tareas actuales"})} as Response;
+      return original(input, init);
+    });
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(screen.getByRole("button", {name: "Aplicar cambios"})); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(65000); });
+    expect(screen.getByText("Esperando tareas actuales")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByRole("button", {name: "Aplicar cambios"}) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows activation failure and enables retry without discarding the saved form", async () => {
+    setupOptions = {...options, config_exists: true};
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === "/api/setup/apply") return {ok: true, json: async () => ({instance: "old", message: "Aplicando"})} as Response;
+      if (String(input) === "/api/setup/activation") return {ok: true, json: async () => ({instance: "old", state: "failed", message: "No se pudo activar; borrador conservado"})} as Response;
+      return original(input, init);
+    });
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    fireEvent.click(screen.getByRole("button", {name: "Aplicar cambios"}));
+    const error = await screen.findByRole("alert", {}, {timeout: 3000});
+    expect(error.textContent).toContain("borrador conservado");
+    expect((screen.getByRole("button", {name: "Aplicar cambios"}) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByLabelText(/Proyecto Jira 1/) as HTMLInputElement).value).toBe("APP");
+  });
+
   it("opens existing project settings and saves without rechecking unchanged connections", async () => {
     setupOptions = {...options, config_exists: true};
     render(<Setup />);

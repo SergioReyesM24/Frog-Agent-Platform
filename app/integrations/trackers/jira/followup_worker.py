@@ -124,5 +124,8 @@ class BugFollowUpWorker:
                 pass
         return False
 
+    def drain(self) -> None:
+        self._stop.set()
+
     def stop(self) -> None:
         self._stop.set()

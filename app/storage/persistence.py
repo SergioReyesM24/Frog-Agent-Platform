@@ -993,7 +993,19 @@ class RunStore:
                      active_encrypted_secrets=_product_configuration.c.encrypted_secrets,
                      active_revision=revision))
             if result.rowcount != 1:
-                raise ValueError("Configuration changed during startup; restart with a stable revision")
+                raise ValueError("Configuration changed during activation; reload and retry")
+
+    def restore_active_product_configuration(self, previous: dict[str, Any], activated_revision: int) -> None:
+        """Rollback only our activation, preserving the saved draft and secrets."""
+        with self._engine.begin() as connection:
+            result = connection.execute(update(_product_configuration).where(
+                _product_configuration.c.id == 1,
+                _product_configuration.c.active_revision == activated_revision,
+            ).values(active_configuration=previous["active_configuration"],
+                     active_encrypted_secrets=previous["active_encrypted_secrets"],
+                     active_revision=previous["active_revision"]))
+            if result.rowcount != 1:
+                raise ValueError("Active configuration changed during rollback")
 
     def ensure_demo_evaluation(self, evaluation_id: str, request: dict[str, Any]) -> dict[str, Any]:
         try:

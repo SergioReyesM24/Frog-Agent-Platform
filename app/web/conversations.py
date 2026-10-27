@@ -107,7 +107,11 @@ def conversation_router(
 
         async def stream():
             previous = None
-            while not await request.is_disconnected():
+            # EventSource reconnects to the replacement composition. An idle SSE
+            # stream must not keep retired clients/stores alive indefinitely.
+            while not getattr(request.app.state, "configuration_retiring", False):
+                if await request.is_disconnected():
+                    break
                 revision = await asyncio.to_thread(
                     conversations.store.conversation_revision, session_id
                 )

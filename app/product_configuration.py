@@ -8,6 +8,7 @@ import re
 import secrets
 import subprocess
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 from typing import Any, ClassVar
@@ -33,6 +34,12 @@ def _editable_credential_name(name: object) -> bool:
     return (isinstance(name, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name) is not None
             and name not in BOOTSTRAP_ENV_NAMES
             and (not name.startswith("FROG_") or name.startswith("FROG_NATIVE_API_")))
+
+
+def _configured(configuration: Mapping[str, Any]) -> bool:
+    return bool(configuration.get("agents") and (
+        configuration.get("repositories") or any(source in configuration for source in ("jira", "linear", "github", "bitbucket"))
+    ))
 
 
 def _protected_file(path: Path, content: bytes) -> bytes:
@@ -163,12 +170,14 @@ class ProductConfiguration:
 
     def _description(self, row: dict[str, Any] | None) -> dict[str, Any]:
         configuration = row["configuration"] if row else {}
+        active = row["active_configuration"] if row and row["active_configuration"] else {}
+        pending = bool(row and row["active_revision"] != row["revision"])
         return {"storage": "database", "revision": row["revision"] if row else 0,
-                "configured": bool(configuration.get("agents") and (
-                    configuration.get("repositories") or any(source in configuration for source in ("jira", "linear", "github", "bitbucket"))
-                )),
+                "active_configured": _configured(active),
+                "configured": _configured(configuration),
                 "credentials": sorted(self._secrets(row)),
-                "restart_required": bool(row and row["active_revision"] != row["revision"])}
+                "activation_required": pending,
+                "restart_required": pending}
 
     def save(self, configuration: dict[str, Any], updates: Mapping[str, str | None], *,
              import_digest: str | None = None, expected_revision: int | None = None) -> None:
@@ -277,17 +286,29 @@ class ProductConfiguration:
             NativeTasks(configuration, self.config_path, self.store, RunRegistry(), environment=environment)
 
     def activate(self) -> None:
-        """Called only at control-plane startup; never hot-reload admitted workers."""
+        """Activate only after work using the preceding revision has drained."""
         row = self.store.get_product_configuration()
         if row is None:
             return
         values = self._secrets(row)
         previous = self._secrets({"encrypted_secrets": row["active_encrypted_secrets"]}) if row["active_encrypted_secrets"] else {}
+        self.store.activate_product_configuration(row["revision"])
+        self._install_environment(row["configuration"], values, previous)
+
+    def restore_active_environment(self) -> None:
+        """Boot the last active revision; a saved draft is not an apply request."""
+        row = self.store.get_product_configuration()
+        if row is None:
+            return
+        values = self._secrets({"encrypted_secrets": row["active_encrypted_secrets"]}) if row["active_encrypted_secrets"] else {}
+        self._install_environment(row["active_configuration"] or {}, values, self._secrets(row))
+
+    @staticmethod
+    def _install_environment(configuration: dict, values: dict[str, str], previous: dict[str, str]) -> None:
         from app.runtime.task_input import _credential_references
 
-        references = _credential_references(row["configuration"])
-        external = set(row["configuration"].get("external_credentials", []))
-        self.store.activate_product_configuration(row["revision"])
+        references = _credential_references(configuration)
+        external = set(configuration.get("external_credentials", []))
         owned_names = set(previous) | references | {
             name for name in os.environ if name.startswith(CONTROL_ENV_PREFIXES + PACKAGE_ENV_PREFIXES) or name.endswith("_API_KEY")
         }
@@ -296,6 +317,30 @@ class ProductConfiguration:
         for name, value in values.items():
             redactions.register_secret(value, purpose="product configuration")
             os.environ[name] = value
+
+    @contextmanager
+    def activation(self, expected_revision: int):
+        """Keep the previous active revision recoverable until composition succeeds."""
+        previous = self.store.get_product_configuration()
+        if previous is None or previous["revision"] != expected_revision:
+            raise ConfigurationConflict("Saved configuration changed before activation")
+        environment = os.environ.copy()
+        try:
+            self.activate()
+            yield
+        except BaseException:
+            try:
+                current = self.store.get_product_configuration()
+                if current is not None and current["active_revision"] == expected_revision:
+                    self.store.restore_active_product_configuration(previous, expected_revision)
+            finally:
+                for name in os.environ.keys() | environment.keys():
+                    if os.environ.get(name) != environment.get(name):
+                        if name in environment:
+                            os.environ[name] = environment[name]
+                        else:
+                            os.environ.pop(name, None)
+            raise
 
     def import_legacy(self, configuration_path: Path, environment_path: Path, *, external_credentials: tuple[str, ...] = ()) -> None:
         configuration = read_configuration_file(configuration_path)
@@ -343,7 +388,7 @@ def initialize_product_configuration(config_path: Path) -> bool:
     product = ProductConfiguration(config_path)
     try:
         product.admin_token()
-        product.activate()
+        product.restore_active_environment()
         if os.environ.get("FROG_CONFIGURATION_MODE") != "database":
             product.data_dir.mkdir(parents=True, exist_ok=True)
             (product.data_dir / "configuration.enabled").touch(exist_ok=True)

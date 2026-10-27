@@ -25,6 +25,7 @@ def test_first_boot_without_env_preserves_key_and_ciphertext_across_restart(tmp_
     key = (tmp_path / "data/configuration.key").read_bytes()
     try:
         product.save({"workspace_root": "workspaces"}, {"OPENAI_API_KEY": "a-private-api-key"})
+        product.activate()
         record = product.store.get_product_configuration()
         assert b"a-private-api-key" not in record["encrypted_secrets"]
         assert "a-private-api-key" not in json.dumps(record["configuration"])
@@ -184,6 +185,7 @@ def test_restore_detects_managed_database_without_marker_and_does_not_use_legacy
     initialize_product_configuration(path)
     product = ProductConfiguration(path)
     product.save({"workspace_root": "managed"}, {})
+    product.activate()
     product.close()
     (tmp_path / "data/configuration.enabled").unlink()
     path.write_text('{"workspace_root":"old-file"}')

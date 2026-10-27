@@ -62,6 +62,9 @@ class JiraPoller:
         finally:
             self.running = False
 
+    def drain(self) -> None:
+        self._stop.set()
+
     def stop(self) -> None:
         self._stop.set()
         if self.on_stop is not None:
