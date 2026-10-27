@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Activity, BookOpenCheck, FolderGit2, Moon, Settings2, Sun } from "lucide-react";
+import { Activity, FolderGit2, Moon, Settings2, Sun } from "lucide-react";
 import { Setup } from "./setup";
 import { RunsPage } from "./RunsPage";
 import { RepositoriesPage } from "./RepositoriesPage";
-import { PointerGlow } from "./PointerGlow";
+import { SignalBand } from "./SignalBand";
 
 type Section = "runs" | "repositories" | "setup";
 
@@ -47,7 +47,7 @@ function PlatformApp() {
         ? <ConversationPage sessionId={new URLSearchParams(window.location.search).get("session_id")!} /> : <RunsPage />;
 
   return <>
-    <PointerGlow />
+    <SignalBand />
     <a className="platform-skip" href="#platform-content">Saltar al contenido</a>
     <header className="platform-header">
       <a className="platform-brand" href="/runs" aria-label="Frog Agent Platform · Inicio">
@@ -70,11 +70,6 @@ function PlatformApp() {
         <a href="/runs" aria-current={section === "runs" ? "page" : undefined}><Activity aria-hidden="true" />Ejecuciones<span className="platform-nav-arrow">↗</span></a>
         {setupAvailable && <a href="/setup" aria-current={section === "setup" ? "page" : undefined}><Settings2 aria-hidden="true" />Configuración<span className="platform-nav-arrow">↗</span></a>}
       </nav>
-      <div className="platform-sidebar-bottom">
-        <div className="platform-orbit" aria-hidden="true"><span><BookOpenCheck size={30} strokeWidth={1.2} /></span></div>
-        <strong>Del issue al código.</strong><p>Agentes, workflows y resultados.<br />Todo bajo tu control.</p>
-        <span className="platform-version">FROG / LOCAL PLATFORM</span>
-      </div>
     </aside>
     <div id="platform-content" className="platform-content" tabIndex={-1}>{page}</div>
   </>;

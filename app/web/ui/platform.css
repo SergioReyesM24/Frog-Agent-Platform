@@ -2,8 +2,7 @@
 :root {
   color-scheme: light;
   font-family: "Segoe UI", Inter, system-ui, sans-serif;
-  --platform-glow-left: 232px;
-  --platform-glow-top: 72px;
+  --platform-background-left: 232px;
   --canvas: #f7f7f7;
   --surface: #ffffff;
   --surface-raised: #f0f0f0;
@@ -56,8 +55,11 @@
 }
 * { box-sizing: border-box; }
 body.platform-page { margin: 0; min-width: 320px; min-height: 100vh; border: 0; color: var(--ink); background: var(--canvas); font-size: 14px; line-height: 1.5; }
-body.platform-page::before { content: ""; position: fixed; inset: var(--platform-glow-top) 0 0 var(--platform-glow-left); z-index: -1; pointer-events: none; background: radial-gradient(circle at 12px 12px, var(--texture) 1.25px, transparent 1.5px); background-size: 24px 24px; }
-.platform-pointer-glow { position: fixed; inset: var(--platform-glow-top) 0 0 var(--platform-glow-left); width: calc(100vw - var(--platform-glow-left)); height: calc(100vh - var(--platform-glow-top)); z-index: -1; pointer-events: none; }
+.platform-signal-band { position: fixed; left: var(--platform-background-left); right: 0; top: clamp(300px, 58vh, 640px); height: var(--signal-height); z-index: -1; overflow: hidden; pointer-events: none; color: var(--accent); mask-image: linear-gradient(to right, transparent, #000 6%, #000 94%, transparent); contain: layout paint; }
+.platform-signal-pattern { display: block; position: absolute; left: 0; width: calc(100% + var(--signal-tile-width)); animation: signal-drift 100s linear infinite; }
+.platform-signal-motif { opacity: .26; }
+.platform-signal-fill { fill: currentColor; opacity: .75; transform-box: fill-box; transform-origin: left; }
+@keyframes signal-drift { to { transform: translateX(calc(-1 * var(--signal-tile-width))); } }
 a { color: inherit; }
 button, input { font: inherit; }
 button, a, input, summary { -webkit-tap-highlight-color: transparent; }
@@ -72,7 +74,7 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
 .platform-brand-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .platform-brand-name { color: var(--ink); font-size: 21px; font-weight: 750; letter-spacing: -.8px; }
 .platform-brand-secondary { color: var(--muted); font-size: 15px; font-weight: 400; letter-spacing: -.3px; }
-.platform-header-label, .platform-nav-label, .platform-version { font: 10px/1.5 ui-monospace, Consolas, monospace; letter-spacing: .14em; color: var(--muted); }
+.platform-header-label, .platform-nav-label { font: 10px/1.5 ui-monospace, Consolas, monospace; letter-spacing: .14em; color: var(--muted); }
 .platform-local { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; font-size: 11px; color: var(--muted); }
 .platform-local > span { width: 6px; height: 6px; border: 1px solid var(--muted); border-radius: 50%; }
 .platform-sidebar { position: fixed; z-index: 10; inset: 72px auto 0 0; width: 232px; display: flex; flex-direction: column; padding: 28px 16px 20px; background: var(--surface); border-right: 1px solid var(--line); }
@@ -84,24 +86,15 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
 .platform-nav a[aria-disabled] { opacity: .45; cursor: not-allowed; }
 .platform-nav svg { width: 17px; height: 17px; flex: none; }
 .platform-nav-arrow { margin-left: auto; opacity: .6; }
-.platform-sidebar-bottom { margin-top: auto; padding: 28px 12px 0; }
-.platform-sidebar-bottom strong { display: block; margin-top: 18px; font-size: 13px; font-weight: 500; }
-.platform-sidebar-bottom p { color: var(--muted); font-size: 11px; line-height: 1.8; margin: 7px 0 28px; }
-.platform-version { font-size: 8px; }
-.platform-orbit { width: 100px; height: 100px; border: 1px solid var(--line); border-radius: 50%; position: relative; display: grid; place-items: center; background: var(--surface-inset); }
-.platform-orbit::before { content: ""; position: absolute; inset: 13px; border: 1px dashed var(--line-strong); border-radius: 50%; animation: orbit 40s linear infinite; }
-.platform-orbit::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; background: radial-gradient(circle at 50% 4px, var(--accent) 3px, transparent 3.5px); animation: orbit 12s linear infinite; }
-.platform-orbit span { color: var(--ink); font-size: 36px; }
 .platform-content { margin: 72px 0 0 232px; min-height: calc(100vh - 72px); padding: 38px 44px 55px; max-width: 1680px; }
 .platform-content > .shell, .platform-content #root > .shell { max-width: none; min-height: auto; padding: 0; margin: 0; }
 .platform-content h1 { color: var(--ink); font-size: clamp(26px, 3vw, 38px); line-height: 1.18; letter-spacing: -.045em; font-weight: 600; }
 .platform-content h2 { color: var(--ink); }
 .platform-content .eyebrow { color: var(--muted); font: 10px/1.5 ui-monospace, Consolas, monospace; letter-spacing: .13em; text-transform: uppercase; }
 .platform-content .muted, .platform-content .meta { color: var(--muted); }
-@keyframes orbit { to { transform: rotate(360deg); } }
 @keyframes enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes signal { 50% { box-shadow: 0 0 0 5px #88888812; } }
-@media (max-width: 1100px) { :root { --platform-glow-left: 206px; } .platform-content { padding: 30px 26px 40px; } .platform-sidebar { width: 206px; } .platform-content { margin-left: 206px; } }
+@media (max-width: 1100px) { :root { --platform-background-left: 206px; } .platform-content { padding: 30px 26px 40px; } .platform-sidebar { width: 206px; } .platform-content { margin-left: 206px; } }
 @media (max-width: 760px) {
   .platform-header { position: relative; height: 64px; padding: 0 18px; }
   .platform-header-label { display: none; }
@@ -109,15 +102,15 @@ button, a { transition: background .2s, border-color .2s, color .2s, box-shadow 
   .platform-brand-name { font-size: 18px; }
   .platform-brand-secondary { font-size: 12px; }
   .platform-sidebar { position: sticky; top: 0; width: 100%; padding: 8px 15px; border-right: 0; border-bottom: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(16px); }
-  .platform-nav-label, .platform-sidebar-bottom { display: none; }
+  .platform-nav-label { display: none; }
   .platform-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
   .platform-nav a { padding: 10px 4px; justify-content: center; gap: 6px; font-size: 11px; }
   .platform-nav-arrow { display: none; }
   .platform-content { margin: 0; padding: 28px 18px 36px; }
-  :root { --platform-glow-left: 0px; --platform-glow-top: 64px; }
+  :root { --platform-background-left: 0px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
-@media (hover: none), (pointer: coarse) { .platform-pointer-glow { display: none; } }
+@media (hover: none), (pointer: coarse) { .platform-signal-pattern { animation: none; } }
 
 .platform-header-actions { display: flex; align-items: center; gap: 12px; }
 .theme-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 33px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font-size: 11px; cursor: pointer; }
