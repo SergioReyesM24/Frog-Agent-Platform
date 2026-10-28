@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { SearchSelect } from "./SearchControls";
+import { ArrowUpRight, BookOpen, ChevronDown, Plus } from "lucide-react";
 
 type Options = {repositories: string[]; workflows: string[]};
 type Admission = {task_id: string; execution_id: string; status: string};
@@ -53,9 +54,9 @@ export function TaskLauncher({token, onToken, onCreated}: {token: string; onToke
     } catch (reason) { setMessage((reason as Error).message || "Respuesta incierta. Reintenta con el mismo contenido para conservar la clave."); }
     finally { inFlight.current = false; setBusy(false); }
   }
-  return <section className="panel task-launcher" aria-label="Lanzar tarea nativa">
-    <div className="section-heading"><button className="logs-button" type="button" disabled={enabled !== true} onClick={() => setOpen(value => !value)}>{token ? "Nueva tarea · Cliente conectado" : "Nueva tarea"}</button><a href="/docs">Documentación de la API</a></div>
-    {enabled === false && <p className="muted">La API nativa no está configurada. Requiere Docker, token de cliente y workflows permitidos. <a href="/setup">Configurar</a></p>}
+  return <section className={`task-launcher ${open ? "is-open" : ""}`} aria-label="Lanzar tarea nativa">
+    <div className="task-launcher-bar"><div className="task-launcher-actions"><button className="api-button api-button-primary" type="button" disabled={enabled !== true} aria-expanded={open} onClick={() => setOpen(value => !value)}><Plus size={15} />{token ? "Nueva tarea · Cliente conectado" : "Nueva tarea"}</button>{enabled === false && <span className="task-launcher-state"><i />Pendiente de configurar</span>}{enabled === false && <a className="task-configure" href="/setup">Configurar API <ArrowUpRight size={13} /></a>}</div><a className="task-docs-link" href="/docs"><BookOpen size={14} />Guía de la API <ArrowUpRight size={13} /></a></div>
+    {enabled === false && <details className="task-launcher-help"><summary>Qué necesitas para empezar <ChevronDown size={12} /></summary><p>La API nativa no está configurada. Requiere Docker, token de cliente y workflows permitidos.</p></details>}
     {open && <>
       {!token ? <form onSubmit={event => {event.preventDefault(); void connect();}}><label>Token de cliente nativo<input type="password" value={credential} onChange={event => setCredential(event.target.value)} autoComplete="off" required disabled={busy} /></label><p className="muted">Se conserva solo en memoria hasta recargar. Usa el token de la API nativa.</p><button className="repository-button" type="submit" disabled={busy}>Conectar cliente</button></form>
         : <form onSubmit={event => {event.preventDefault(); void submit();}}>

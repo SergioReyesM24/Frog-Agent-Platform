@@ -507,8 +507,8 @@ function RunsPage() {
   }, [executionId, refreshVersion, nativeToken]);
 
   if (executionId) return <main className="shell run-detail-page" onClick={openExecution}>
-    {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIÓN</span><h1>Detalle de ejecución<span className="heading-accent">.</span></h1><p className="muted">Consulta los pasos, resultados y evidencias de esta tarea.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
+    {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} token={nativeToken} /> : <p className="muted" role="status">{detailMessage}</p>}
   </main>;
 
@@ -519,8 +519,8 @@ function RunsPage() {
   const laneRunItems = (lane: Lane) => laneEntries[lane].length ? laneEntries[lane].map((run, index) => <RunCard key={run.execution_id || run.workflow_run_id || `${run.issue_key}-${index}`} run={run} view={view} activity={activity} repository={repository} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} />) : <p className="empty">Sin ejecuciones en este estado</p>;
 
   return <main className="shell" onClick={openExecution}>
-    {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIONES</span><h1>Tu código, en movimiento<span className="heading-accent">.</span></h1><p className="muted">Sigue cada tarea. Entiende cada paso. Controla el resultado.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
+    {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     <div className="activity-toolbar">
       <div className="activity-filter" role="group" aria-label="Filtrar por tipo de trabajo">{Object.entries(activities).map(([key, title]) => {
         const count = snapshot.current.concat(snapshot.recent).filter(run => matchesActivity(run, key as Activity) && (!repository || runRepository(run) === repository) && (dateFilter === "all" || isInDateWindow(run, selectedDateWindow))).length;

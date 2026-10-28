@@ -21,10 +21,3 @@
 .search-select-popup li > svg { flex: none; }
 .search-select-empty { padding: 12px 14px 16px; margin: 0; color: var(--muted); }
 .repository-selector > .search-select { flex: 0 1 420px; width: 100%; }
-.task-launcher { margin-bottom: 24px; }
-.task-launcher form { display: grid; gap: 14px; margin-top: 16px; }
-.task-launcher form > label, .task-launcher-fields > label { display: grid; gap: 8px; }
-.task-launcher form > label > input, .task-launcher-fields > label > input, .task-launcher textarea { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-inset); color: var(--ink); font: inherit; }
-.task-launcher-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
-.documentation-page { max-width: 1080px; overflow-wrap: anywhere; }
-.documentation-page pre { overflow-x: auto; padding: 16px; background: var(--surface-inset); border-radius: 6px; }

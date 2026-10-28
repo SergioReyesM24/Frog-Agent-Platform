@@ -50,7 +50,7 @@ function PlatformApp() {
         ? <ConversationPage sessionId={new URLSearchParams(window.location.search).get("session_id")!} /> : <RunsPage />;
 
   return <>
-    <SignalBand />
+    {section !== "documentation" && <SignalBand />}
     <a className="platform-skip" href="#platform-content">Saltar al contenido</a>
     <header className="platform-header">
       <a className="platform-brand" href="/runs" aria-label="Frog Agent Platform · Inicio">
