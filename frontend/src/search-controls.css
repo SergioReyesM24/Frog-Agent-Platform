@@ -1,0 +1,23 @@
+.search-field { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 40px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface-inset); color: var(--muted); }
+.search-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.search-field > svg { flex: none; }
+.search-field input { width: 100%; min-width: 0; height: 38px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; outline: none; box-shadow: none; }
+.search-field input:focus, .search-field input:focus-visible { outline: none; border: 0; box-shadow: none; }
+.search-field button, .search-select-toggle { display: grid; place-items: center; flex: none; padding: 3px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.search-field button:hover, .search-select-toggle:hover { color: var(--ink); background: var(--surface-raised); }
+.search-select { min-width: 0; gap: 8px; }
+.search-select-control { position: relative; }
+.search-select-control .search-field { padding-right: 34px; }
+.search-select-toggle { position: absolute; right: 9px; top: 10px; }
+.search-select-popup { position: fixed; z-index: 200; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); color: var(--ink); box-shadow: 0 12px 36px #0002; font: 12px/1.5 "Segoe UI", system-ui, sans-serif; }
+.search-select-count { flex: none; padding: 9px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+.search-select-popup ul { list-style: none; margin: 0; padding: 5px; overflow-y: auto; overscroll-behavior: contain; }
+.search-select-popup li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border-radius: 5px; cursor: pointer; }
+.search-select-popup li.is-highlighted { background: var(--surface-raised); }
+.search-select-popup li[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+.search-select-popup li > span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.search-select-popup strong { font-size: 12px; font-weight: 500; }
+.search-select-popup small { color: var(--muted); font-size: 10px; }
+.search-select-popup li > svg { flex: none; }
+.search-select-empty { padding: 12px 14px 16px; margin: 0; color: var(--muted); }
+.repository-selector > .search-select { flex: 0 1 420px; width: 100%; }

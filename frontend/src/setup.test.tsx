@@ -45,6 +45,64 @@ async function prepare() {
 }
 
 describe("Setup configuration feedback", () => {
+  it.each(["github", "bitbucket"] as const)("discovers %s repositories unselected and supports bulk selection of all filtered results", async provider => {
+    const discovered = Array.from({length: 100}, (_, index) => ({
+      id: String(index), name: `${index < 70 ? "service" : "sandbox"}-${index}`,
+      full_name: `team/${index < 70 ? "service" : "sandbox"}-${index}`,
+      owner: "team", project_key: "TEAM", slug: `${index < 70 ? "service" : "sandbox"}-${index}`,
+      clone_url: `https://git.example/${index}.git`, default_branch: "main", private: "true",
+    }));
+    setupOptions = {...options, config_exists: true, [provider]: {...options[provider], enabled: true, credentials_configured: true, username_configured: true}} as typeof options;
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === "/api/setup/discover-repositories") return {ok: true, json: async () => ({message: "Catálogo actualizado", repositories: discovered})} as Response;
+      return original(input, init);
+    });
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    fireEvent.click(screen.getByRole("button", {name: "Paso 3: Conexión"}));
+    fireEvent.click(screen.getByRole("button", {name: "Leer repositorios"}));
+    await screen.findByText("0 seleccionados de 100 · 100 resultados");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(50);
+    expect(screen.getAllByRole("checkbox").every(input => !(input as HTMLInputElement).checked)).toBe(true);
+    const search = screen.getByLabelText("Buscar repositorios accesibles");
+    fireEvent.change(search, {target: {value: "sandbox-99"}});
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(search, {target: {value: "service"}});
+    fireEvent.click(screen.getByRole("button", {name: "Seleccionar resultados (70)"}));
+    expect(screen.getByText("71 seleccionados de 100 · 70 resultados")).toBeTruthy();
+    expect(screen.getAllByRole("checkbox").every(input => (input as HTMLInputElement).checked)).toBe(true);
+    fireEvent.click(screen.getByRole("button", {name: "Quitar selección de resultados"}));
+    expect(screen.getByText("1 seleccionados de 100 · 70 resultados")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name: "Leer repositorios"}));
+    await screen.findByText("1 seleccionados de 100 · 70 resultados");
+    fireEvent.change(search, {target: {value: "sandbox-99"}});
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    fireEvent.change(search, {target: {value: "service"}});
+    fireEvent.click(screen.getByRole("button", {name: "Quitar toda la selección"}));
+    expect(screen.getByText("0 seleccionados de 100 · 70 resultados")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name: "Leer repositorios"}));
+    await screen.findByText("0 seleccionados de 100 · 70 resultados");
+    fireEvent.change(search, {target: {value: "sandbox-99"}});
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  });
+  it("searches discovered Jira projects by name and saves their key", async () => {
+    setupOptions = {...options, config_exists: true};
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === "/api/setup/discover-projects") return {ok: true, json: async () => ({projects: [{id: "WEB", name: "Portal de clientes"}]})} as Response;
+      return original(input, init);
+    });
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    fireEvent.click(screen.getByRole("button", {name: "Cargar proyectos de Jira"}));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url) === "/api/setup/discover-projects")).toBe(true));
+    const picker = screen.getByRole("combobox", {name: "Proyecto Jira 1"});
+    fireEvent.focus(picker);
+    fireEvent.change(picker, {target: {value: "portal"}});
+    fireEvent.click(await screen.findByRole("option", {name: /Portal de clientes/}));
+    fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
+    await screen.findByText(/Configuración guardada/);
+    expect(posted?.jira_bindings).toEqual([{project_key: "WEB", component: "", repository: "frontend"}]);
+  });
   it("resumes observing an existing activation when the settings page is reopened", async () => {
     setupOptions = {...options, config_exists: true, credential_storage: "database"};
     const original = vi.mocked(fetch).getMockImplementation()!;
@@ -88,14 +146,13 @@ describe("Setup configuration feedback", () => {
     const error = await screen.findByRole("alert", {}, {timeout: 3000});
     expect(error.textContent).toContain("borrador conservado");
     expect((screen.getByRole("button", {name: "Aplicar cambios"}) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByLabelText(/Proyecto Jira 1/) as HTMLInputElement).value).toBe("APP");
+    expect((screen.getByRole("combobox", {name: "Proyecto Jira 1"}) as HTMLInputElement).value).toBe("APP");
   });
-
   it("opens existing project settings and saves without rechecking unchanged connections", async () => {
     setupOptions = {...options, config_exists: true};
     render(<Setup />);
     await screen.findByText("Proyectos y repositorios");
-    fireEvent.change(screen.getByLabelText(/Proyecto Jira 1/), {target: {value: "WEB"}});
+    fireEvent.change(screen.getByRole("combobox", {name: "Proyecto Jira 1"}), {target: {value: "WEB"}});
     fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
     await screen.findByText(/Configuración guardada/);
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("check-"))).toBe(false);
@@ -116,7 +173,7 @@ describe("Setup configuration feedback", () => {
     setupOptions = {...options, config_exists: true, jira: {...options.jira, jql_mode: "projects"} as typeof options.jira};
     render(<Setup />); await screen.findByText("Proyectos y repositorios");
     expect(screen.queryByLabelText("Filtro JQL")).toBeNull();
-    fireEvent.change(screen.getByLabelText(/Proyecto Jira 1/), {target: {value: "WEB"}});
+    fireEvent.change(screen.getByRole("combobox", {name: "Proyecto Jira 1"}), {target: {value: "WEB"}});
     fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
     await screen.findByText(/Configuración guardada/);
     expect(posted?.jira_jql_mode).toBe("projects");
@@ -135,10 +192,11 @@ describe("Setup configuration feedback", () => {
 
   it("saves several Jira associations after changing scope without rechecking credentials", async () => {
     await prepare();
-    fireEvent.change(screen.getByLabelText(/Proyecto Jira 1/), {target: {value: "WEB"}});
+    fireEvent.change(screen.getByRole("combobox", {name: "Proyecto Jira 1"}), {target: {value: "WEB"}});
     fireEvent.click(screen.getByRole("button", {name: "Añadir asociación Jira"}));
-    fireEvent.change(screen.getByLabelText(/Proyecto Jira 2/), {target: {value: "APP"}});
+    fireEvent.change(screen.getByRole("combobox", {name: "Proyecto Jira 2"}), {target: {value: "APP"}});
     fireEvent.change(screen.getByLabelText(/^Repositorio Jira 2/), {target: {value: "backend"}});
+    fireEvent.click(screen.getByRole("option", {name: /backend/}));
     fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
     await screen.findByText(/Configuración guardada/);
     expect(posted?.jira_bindings).toEqual([
@@ -167,8 +225,12 @@ describe("Setup configuration feedback", () => {
     const catalog = screen.getByLabelText("Catálogo de repositorios");
     expect(within(catalog).queryByText("frontend")).toBeNull();
     expect(within(catalog).getByText("backend")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Buscar Repositorio Jira 1"), {target: {value: "backend"}});
-    expect((screen.getByLabelText(/^Repositorio Jira 1/) as HTMLSelectElement).value).toBe("frontend");
+    const repositoryPicker = screen.getByRole("combobox", {name: "Repositorio Jira 1"});
+    fireEvent.focus(repositoryPicker);
+    fireEvent.change(repositoryPicker, {target: {value: "backend"}});
+    expect(screen.getByRole("option", {name: /backend/})).toBeTruthy();
+    fireEvent.keyDown(repositoryPicker, {key: "Escape"});
+    expect((repositoryPicker as HTMLInputElement).value).toBe("frontend");
   });
 
   it("offers a custom Claude endpoint and sends it to its connection probe", async () => {

@@ -148,8 +148,6 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .field input { width: 100%; height: 39px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-inset); color: var(--ink); font-size: 12px; }
 .field input:focus { border-color: var(--accent); outline: 1px solid var(--accent-line); outline-offset: 2px; }
 .field input::placeholder { color: var(--muted); }
-.field-select { width: 100%; height: 39px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-inset); color: var(--ink); font-size: 12px; }
-.field-select:focus { border-color: var(--accent); outline: 1px solid var(--accent-line); outline-offset: 2px; }
 .field small { color: var(--muted); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
 .required { color: var(--danger); }
 .field-number { width: 210px; max-width: 100%; }
@@ -159,8 +157,6 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .number-input span { font-size: 10px; color: var(--muted); }
 .provider-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
 .repository-manager-list { display: grid; gap: 8px; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
-.repository-search { display: flex; align-items: center; gap: 8px; margin: 10px 0; color: var(--muted); }
-.repository-search input { min-width: 0; width: 100%; }
 .jira-binding-list { display: grid; gap: 10px; max-height: 440px; overflow-y: auto; overscroll-behavior: contain; margin: 12px 0; }
 .setup-feedback { scroll-margin: 90px; outline: none; }
 .repository-manager-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
@@ -173,6 +169,9 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .repository-editor .section-title p { margin: 5px 0 0; color: var(--muted); font-size: 10px; }
 .repository-manager-message { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .forge-repository-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; max-height: 270px; overflow: auto; margin-top: 10px; }
+.forge-selection-toolbar { display: grid; gap: 8px; margin: 10px 0; }
+.forge-selection-toolbar p { margin: 0; }
+.forge-selection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .forge-repository-option { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-inset); cursor: pointer; }
 .forge-repository-option:has(input:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
 .forge-repository-option input { accent-color: var(--accent); flex: none; }

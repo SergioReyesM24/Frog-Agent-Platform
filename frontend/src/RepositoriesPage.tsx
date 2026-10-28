@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { SearchSelect } from "./SearchControls";
 
 type Template = { id: string; title: string; prompt: string; agent: string; timeout_minutes: number; overridden?: boolean };
 type Repository = { name: string; display_name?: string; base_branch: string; can_create_pr: boolean; publication_error?: string; actions: Template[] };
@@ -137,6 +138,7 @@ function RepositoryPage() {
   const [downloadUrl, setDownloadUrl] = useState("");
   const reportDialog = useRef<HTMLDialogElement>(null);
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
+  const initialReportId = useRef(query.get("job"));
   const repository = catalog?.repositories.find(item => item.name === repositoryName);
   const commonTemplate = catalog?.templates.find(item => item.id === actionId);
   const repositoryTemplate = repository?.actions.find(item => item.id === actionId);
@@ -175,9 +177,11 @@ function RepositoryPage() {
   }, [query]);
 
   useEffect(() => {
-    const jobId = query.get("job");
-    if (catalog && jobId && !selectedReport) void openReport(jobId);
-  }, [catalog, query, selectedReport]);
+    if (!catalog || !initialReportId.current) return;
+    const jobId = initialReportId.current;
+    initialReportId.current = null;
+    void openReport(jobId);
+  }, [catalog]);
 
   useEffect(() => {
     if (!selectedTemplate) return;
@@ -252,6 +256,15 @@ function RepositoryPage() {
     catch (reason) { setReportMessage((reason as Error).message); }
   }
 
+  function closeReport() {
+    setSelectedReport(null);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("job")) {
+      url.searchParams.delete("job");
+      window.history.replaceState(null, "", url);
+    }
+  }
+
   async function enqueueCorrections() {
     if (!selectedReport) return;
     setCorrecting(true);
@@ -271,10 +284,14 @@ function RepositoryPage() {
       : !catalog.repositories.length ? <div className="repository-panel"><h2>Conecta tu primer repositorio</h2><p className="repository-muted">Configura sus credenciales y arranca la plataforma para habilitar estas acciones.</p><a className="repository-button" href="/setup">Ir a configuración</a></div>
         : !catalog.available ? <div className="repository-panel"><h2>Repositorios configurados</h2><p className="repository-muted">El análisis manual no está disponible con el runtime actual. Los repositorios siguen configurados para las tareas y revisiones que los utilizan.</p><ul className="repository-manager-list">{catalog.repositories.map(item => <li key={item.name}><strong>{item.display_name || item.name}</strong><span className="repository-muted">Rama base · {item.base_branch || "—"}</span></li>)}</ul></div>
         : <>
-          <div className="repository-selector"><label htmlFor="repository-select">Repositorio</label><select id="repository-select" value={repositoryName} onChange={event => void selectRepository(event.target.value)}>{catalog.repositories.map(item => <option key={item.name} value={item.name}>{item.display_name || item.name}</option>)}</select><span className="repository-muted">Rama base · {repository?.base_branch || "—"}</span><a className="repository-button secondary" href={`/runs?${new URLSearchParams({ repository: repositoryName })}`}>Ver en el Kanban <ArrowUpRight size={13} /></a></div>
+          <div className="repository-selector"><SearchSelect label="Repositorio" value={repositoryName} onChange={name => void selectRepository(name)} placeholder="Buscar repositorio por nombre…" options={catalog.repositories.map(item => ({ value: item.name, label: item.display_name || item.name, description: `${item.name} · Rama ${item.base_branch}` }))} /><span className="repository-muted">Rama base · {repository?.base_branch || "—"}</span><a className="repository-button secondary" href={`/runs?${new URLSearchParams({ repository: repositoryName })}`}>Ver en el Kanban <ArrowUpRight size={13} /></a></div>
           <section aria-labelledby="actions-title"><div className="repository-section-heading"><div><h2 id="actions-title">Acciones del repositorio</h2><p className="repository-muted">Cada análisis genera un informe. Las correcciones se solicitan después.</p></div></div><div className="repository-action-grid">{(repository?.actions || []).filter(action => action.id !== "corrections").map((action, index) => <article className="repository-action-card" key={action.id}><span>0{index + 1} / ANALIZAR</span><h3>{action.title}</h3><p className="repository-muted">{descriptions[action.id] || "Analiza este repositorio con el agente configurado."}</p><small>{action.agent} · {action.timeout_minutes} min máximo</small><button className="repository-button" type="button" disabled={saving} onClick={() => void launch(action.id)}>Ejecutar análisis <ArrowUpRight size={13} /></button></article>)}</div></section>
           <section aria-labelledby="prompt-title" className="repository-panel"><div className="repository-section-heading"><div><h2 id="prompt-title">Prompts y agentes</h2><p className="repository-muted">Comparte una plantilla o adapta el análisis a este repositorio.</p></div></div>
-            <form onSubmit={event => { event.preventDefault(); void saveTemplate(template); }}><div className="repository-form-grid"><label>Acción<select value={actionId} onChange={event => setActionId(event.target.value)}>{catalog.templates.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label><label>Aplicar a<select value={scope} onChange={event => setScope(event.target.value as typeof scope)}><option value="repository">Este repositorio</option><option value="common">Plantilla común</option></select></label><label>Agente<select value={template.agent} onChange={event => setTemplate(value => ({ ...value, agent: event.target.value }))}>{catalog.agents.map(agent => <option key={agent}>{agent}</option>)}</select></label><label>Tiempo máximo (minutos)<input type="number" min={1} max={120} required value={template.timeout_minutes} onChange={event => setTemplate(value => ({ ...value, timeout_minutes: Number(event.target.value) }))} /></label></div>
+            <form onSubmit={event => { event.preventDefault(); void saveTemplate(template); }}><div className="repository-form-grid">
+              <SearchSelect label="Acción" value={actionId} onChange={setActionId} options={catalog.templates.map(item => ({value: item.id, label: item.title}))} />
+              <SearchSelect label="Aplicar a" value={scope} onChange={value => setScope(value as typeof scope)} options={[{value: "repository", label: "Este repositorio"}, {value: "common", label: "Plantilla común"}]} />
+              <SearchSelect label="Agente" value={template.agent} onChange={agent => setTemplate(value => ({...value, agent}))} options={catalog.agents.map(agent => ({value: agent, label: agent}))} />
+              <label>Tiempo máximo (minutos)<input type="number" min={1} max={120} required value={template.timeout_minutes} onChange={event => setTemplate(value => ({ ...value, timeout_minutes: Number(event.target.value) }))} /></label></div>
               <label className="prompt-label" htmlFor="prompt-text">Instrucciones del agente <span className="repository-muted">{scope === "common" ? "Plantilla compartida" : repositoryTemplate?.overridden ? "Personalizado para este repositorio" : "Heredado de la plantilla común"}</span></label><textarea id="prompt-text" rows={9} maxLength={50000} required value={template.prompt} onChange={event => setTemplate(value => ({ ...value, prompt: event.target.value }))} />
               <div className="repository-editor-actions"><span className="repository-muted">{scope === "common" ? "Afecta a los repositorios que heredan esta plantilla. Las ejecuciones ya encoladas no cambian." : "Solo afecta a las próximas ejecuciones de este repositorio."}</span><button className="repository-button secondary" type="button" disabled={saving} onClick={() => void saveTemplate(null)}>{scope === "common" ? "Restablecer plantilla base" : "Usar plantilla común"}</button><button className="repository-button" type="submit" disabled={saving}>Guardar prompt</button></div>
             </form>
@@ -283,8 +300,14 @@ function RepositoryPage() {
             {jobMessage ? <p className="repository-notice">{jobMessage}</p> : <div>{jobs.map(job => <div className="repository-history-row" key={job.id}><div className="repository-history-copy"><strong>{job.title}</strong><small>{new Date(job.created_at).toLocaleString("es-ES")} · {job.agent}{job.error ? ` · ${job.error}` : ""}</small></div><span className="repository-status" data-status={job.status}>{job.status}</span><a className="repository-button secondary" href={monitorLink(job)}>Ver ejecución</a><button className="repository-button secondary" type="button" onClick={() => void openReport(job.id)}>Ver informe</button></div>)}</div>}
           </section>
         </>}
-    <dialog ref={reportDialog} aria-labelledby="report-title" onClose={() => setSelectedReport(null)} onClick={event => { if (event.target === reportDialog.current) reportDialog.current?.close(); }}>
-      {selectedReport && <><div className="repository-section-heading"><div><p className="eyebrow">INFORME DEL REPOSITORIO</p><h2 id="report-title">{selectedReport.title} · {selectedReport.repository}</h2></div><button type="button" className="repository-button secondary" onClick={() => reportDialog.current?.close()}>Cerrar</button></div>
+    <dialog ref={reportDialog} aria-labelledby="report-title" onClose={closeReport}
+      onCancel={event => { event.preventDefault(); closeReport(); }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeReport();
+      }}>
+      {selectedReport && <><div className="repository-section-heading"><div><p className="eyebrow">INFORME DEL REPOSITORIO</p><h2 id="report-title">{selectedReport.title} · {selectedReport.repository}</h2></div><button type="button" className="repository-button secondary" onClick={closeReport}>Cerrar</button></div>
         <p className="repository-muted">{selectedReport.status} · Rama {selectedReport.base_branch} · Revisión {selectedReport.base_sha || "por resolver"}</p>
         <div id="report-text">{selectedReport.report || selectedReport.error ? <MarkdownReport value={selectedReport.report || selectedReport.error || ""} /> : <p>El informe estará disponible cuando finalice la ejecución. Puedes seguir el progreso en los logs.</p>}</div>
         <div className="repository-report-actions"><a className="repository-button secondary" href={downloadUrl || undefined} download={`${selectedReport.action}-${selectedReport.id}.md`}>Descargar .md</a><a className="repository-button secondary" href={monitorLink(selectedReport)}>Ver ejecución y logs</a>{selectedReport.pr_url && <a className="repository-button secondary" href={selectedReport.pr_url} target="_blank" rel="noopener noreferrer">Ver PR ↗</a>}

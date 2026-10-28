@@ -123,6 +123,14 @@ function saveRunFilters(activity: Activity, repository: string, view: string, da
 }
 
 function requestUrl(run: Run, view: string, activity: Activity, repository: string, dateFilter: DateFilter, dateFrom: string, dateTo: string) {
+  if (!run.execution_id) {
+    const job = run.external_id || run.issue_key || run.work_item_id;
+    const jobRepository = runRepository(run) || run.connection_id;
+    if (run.source === "repository_action" && job && jobRepository) {
+      return `/repositories?${new URLSearchParams({ repository: jobRepository, job })}`;
+    }
+    return undefined;
+  }
   const query = new URLSearchParams();
   if (run.execution_id) query.set("execution_id", run.execution_id);
   if (run.source) query.set("source", run.source);
@@ -244,12 +252,15 @@ function RunCard({ run, view, activity, repository, dateFilter, dateFrom, dateTo
           <span className="card-status"><Badge status={status} /></span>
         </span><img className="run-avatar" src={avatar.src} alt={avatar.alt} />
       </summary>
-      <ol className="run-group-executions">{executions.map((execution, index) => <li key={execution.execution_id || execution.workflow_run_id || index}>
-        {execution.execution_id
-          ? <a href={requestUrl(execution, view, activity, repository, dateFilter, dateFrom, dateTo)}>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
-          : <span>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</span>}
-        <Badge status={overallStatus(execution)} />
-      </li>)}</ol>
+      <ol className="run-group-executions">{executions.map((execution, index) => {
+        const href = requestUrl(execution, view, activity, repository, dateFilter, dateFrom, dateTo);
+        return <li key={execution.execution_id || execution.workflow_run_id || index}>
+          {href
+            ? <a href={href}>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</a>
+            : <span>{[dateLabel(execution.started_at), elapsed(execution)].filter(Boolean).join(" · ")}</span>}
+          <Badge status={overallStatus(execution)} />
+        </li>;
+      })}</ol>
     </details>;
   }
 
@@ -261,8 +272,9 @@ function RunCard({ run, view, activity, repository, dateFilter, dateFrom, dateTo
       <span className="card-status"><Badge status={cardStatus} /></span>
     </span><img className="run-avatar" src={avatar.src} alt={avatar.alt} />
   </>;
-  return run.execution_id
-    ? <a className="run" href={requestUrl(run, view, activity, repository, dateFilter, dateFrom, dateTo)}>{content}</a>
+  const href = requestUrl(run, view, activity, repository, dateFilter, dateFrom, dateTo);
+  return href
+    ? <a className="run" href={href}>{content}</a>
     : <div className="run">{content}</div>;
 }
 

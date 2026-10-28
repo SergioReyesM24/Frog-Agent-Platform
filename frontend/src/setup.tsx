@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { SearchField, SearchSelect } from "./SearchControls";
 import {
   ArrowLeft,
   ArrowRight,
@@ -10,7 +11,6 @@ import {
   LoaderCircle,
   Rocket,
   ShieldCheck,
-  Search,
   Workflow,
 } from "lucide-react";
 import jiraLogo from "./assets/integrations/jira.svg";
@@ -234,7 +234,6 @@ function TextField({
   required,
   hint,
   disabled,
-  list,
 }: {
   label: string;
   value: string | number;
@@ -244,7 +243,6 @@ function TextField({
   required?: boolean;
   hint?: string;
   disabled?: boolean;
-  list?: string;
 }) {
   return (
     <label className="field">
@@ -252,7 +250,7 @@ function TextField({
         {label}
         {required && <b className="required"> *</b>}
       </span>
-      <input list={list}
+      <input
         type={type}
         value={value}
         placeholder={placeholder}
@@ -327,59 +325,46 @@ function RepositoryPicker({
   repositories: RepositoryOption[];
   onChange: (value: string) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const id = useId();
-  const matches = repositories.filter((repository) => `${repository.name} ${repository.display_name ?? ""} ${repository.url}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 50);
-  const selected = repositories.find((repository) => repository.name === value);
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}<b className="required"> *</b></label>
-      <div className="repository-search"><Search size={16} aria-hidden="true" /><input aria-label={`Buscar ${label}`} placeholder="Buscar repositorio…" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
-      <select
-        id={id}
-        className="field-select"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        required
-        disabled={repositories.length === 0}
-      >
-        <option value="">{repositories.length === 0 ? "Añade un repositorio primero" : "Selecciona un repositorio"}</option>
-        {selected && !matches.includes(selected) && <option hidden value={selected.name}>{selected.display_name ?? selected.name}</option>}
-        {matches.map((repository) => (
-          <option key={repository.name} value={repository.name}>
-            {repository.display_name ?? repository.name}
-          </option>
-        ))}
-      </select>
-      {query && <small>{matches.length} coincidencias. La selección se conserva al filtrar.</small>}
-      {repositories.length > 50 && <small>Hasta 50 resultados. Busca para localizar otros repositorios.</small>}
-    </div>
-  );
+  return <SearchSelect label={label} value={value} onChange={onChange} required disabled={!repositories.length}
+    placeholder={repositories.length ? "Buscar repositorio…" : "Añade un repositorio primero"}
+    options={repositories.map(repository => ({ value: repository.name, label: repository.display_name || repository.name, description: repository.url, keywords: repository.name }))} />;
 }
 
 function ForgeRepositoryList({
   repositories,
   selected,
-  onToggle,
+  onChange,
 }: {
   repositories: ForgeRepository[];
   selected: ForgeRepository[];
-  onToggle: (repository: ForgeRepository) => void;
+  onChange: (repositories: ForgeRepository[]) => void;
 }) {
   const [query, setQuery] = useState("");
   if (!repositories.length) return null;
   const selectedIds = new Set(selected.map((repository) => repository.id));
+  const matches = repositories.filter((repository) => `${repository.display_name ?? ""} ${repository.full_name ?? ""} ${repository.project_key ?? ""} ${repository.slug ?? ""} ${repository.name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const matchingIds = new Set(matches.map(repository => repository.id));
+  const selectedMatches = matches.filter(repository => selectedIds.has(repository.id)).length;
   return (
     <div>
-    <div className="repository-search"><Search size={16} aria-hidden="true" /><input aria-label="Buscar repositorios accesibles" placeholder="Buscar por nombre o proyecto…" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
-    <p className="help-text">{selected.length} seleccionados de {repositories.length}</p>
+    <SearchField aria-label="Buscar repositorios accesibles" placeholder="Buscar por nombre o proyecto…" value={query} onChange={setQuery} />
+    <div className="forge-selection-toolbar">
+      <p className="help-text" role="status">{selected.length} seleccionados de {repositories.length} · {matches.length} resultados</p>
+      <div className="forge-selection-actions">
+        <button type="button" className="button secondary" disabled={!matches.length || selectedMatches === matches.length}
+          onClick={() => onChange([...selected, ...matches.filter(repository => !selectedIds.has(repository.id))])}>Seleccionar resultados ({matches.length})</button>
+        <button type="button" className="button secondary" disabled={!selectedMatches}
+          onClick={() => onChange(selected.filter(repository => !matchingIds.has(repository.id)))}>Quitar selección de resultados</button>
+        <button type="button" className="button ghost" disabled={!selected.length} onClick={() => onChange([])}>Quitar toda la selección</button>
+      </div>
+    </div>
     <div className="forge-repository-list" aria-label="Repositorios accesibles">
-      {repositories.filter((repository) => `${repository.display_name ?? ""} ${repository.full_name ?? ""} ${repository.project_key ?? ""} ${repository.slug ?? ""} ${repository.name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 50).map((repository) => (
+      {matches.slice(0, 50).map((repository) => (
         <label className="forge-repository-option" key={repository.id}>
           <input
             type="checkbox"
             checked={selectedIds.has(repository.id)}
-            onChange={() => onToggle(repository)}
+            onChange={event => onChange(event.target.checked ? [...selected, repository] : selected.filter(item => item.id !== repository.id))}
           />
           <span className="forge-repository-copy">
             <strong>{repository.full_name ?? `${repository.project_key}/${repository.slug}`}</strong>
@@ -388,7 +373,8 @@ function ForgeRepositoryList({
         </label>
       ))}
     </div>
-    {repositories.length > 50 && <small>Se muestran hasta 50 resultados. Busca para ver otros; las selecciones se conservan.</small>}
+    {!matches.length && <p className="help-text">No hay repositorios que coincidan con la búsqueda.</p>}
+    {matches.length > 50 && <small>Se muestran los primeros 50 resultados. Las acciones de selección afectan a los {matches.length} resultados de la búsqueda, incluidos los que no se muestran.</small>}
     </div>
   );
 }
@@ -737,41 +723,22 @@ export function Setup() {
             username: form.bitbucketUsername,
             token: form.bitbucketToken,
           });
-      const previous = provider === "github"
-        ? form.githubRepositories
-        : form.bitbucketRepositories;
-      const previousIds = new Set(previous.map((repository) => repository.id));
-      const selected = result.repositories.filter((repository) =>
-        previous.length ? previousIds.has(repository.id) : true,
-      );
       setForgeRepositories((current) => ({ ...current, [provider]: result.repositories }));
       const remoteOptions = result.repositories.map((repository) => forgeCatalogOption(provider, repository));
       setRepositories((current) => [...new Map(
         [...current, ...remoteOptions].map((repository) => [repository.name, repository]),
       ).values()]);
-      setForm((current) => provider === "github"
-        ? { ...current, githubRepositories: selected }
-        : { ...current, bitbucketRepositories: selected });
+      setForm(current => {
+        const key = provider === "github" ? "githubRepositories" : "bitbucketRepositories";
+        const previousIds = new Set(current[key].map(repository => repository.id));
+        return {...current, [key]: result.repositories.filter(repository => previousIds.has(repository.id))};
+      });
       setChecks((current) => ({ ...current, [provider]: result.message }));
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
       setBusy(false);
     }
-  }
-
-  function toggleForgeRepository(provider: "github" | "bitbucket", repository: ForgeRepository) {
-    setSaved(""); setError("");
-    setForm((current) => {
-      const key = provider === "github" ? "githubRepositories" : "bitbucketRepositories";
-      const selected = current[key];
-      return {
-        ...current,
-        [key]: selected.some((item) => item.id === repository.id)
-          ? selected.filter((item) => item.id !== repository.id)
-          : [...selected, repository],
-      };
-    });
   }
 
   function editRepository(repository?: RepositoryOption) {
@@ -1409,11 +1376,11 @@ export function Setup() {
                   </div>
                   {forgeRepositories.bitbucket.length > 0 && (
                     <>
-                      <p className="help-text">Selecciona los repositorios cuyas PR se revisarán y aparecerán en el espacio de análisis.</p>
+                      <p className="help-text">Selecciona los repositorios cuyas PR se revisarán. Descubrir repositorios conserva tu selección y deja los nuevos sin marcar.</p>
                       <ForgeRepositoryList
                         repositories={forgeRepositories.bitbucket}
                         selected={form.bitbucketRepositories}
-                        onToggle={(repository) => toggleForgeRepository("bitbucket", repository)}
+                        onChange={repositories => update("bitbucketRepositories", repositories)}
                       />
                     </>
                   )}
@@ -1478,11 +1445,11 @@ export function Setup() {
                   </div>
                   {forgeRepositories.github.length > 0 && (
                     <>
-                      <p className="help-text">Selecciona los repositorios cuyas PR se revisarán y aparecerán en el espacio de análisis.</p>
+                      <p className="help-text">Selecciona los repositorios cuyas PR se revisarán. Descubrir repositorios conserva tu selección y deja los nuevos sin marcar.</p>
                       <ForgeRepositoryList
                         repositories={forgeRepositories.github}
                         selected={form.githubRepositories}
-                        onToggle={(repository) => toggleForgeRepository("github", repository)}
+                        onChange={repositories => update("githubRepositories", repositories)}
                       />
                     </>
                   )}
@@ -1523,7 +1490,6 @@ export function Setup() {
                   <button className="button secondary" disabled={busy} onClick={() => loadProjects("jira")}>Cargar proyectos de Jira</button>
                   <p className="help-text">Consulta los proyectos accesibles con tu conexión. Selecciona una sugerencia por nombre o introduce su clave.</p>
                   <p className="help-text">{form.jiraJqlMode === "projects" ? "La búsqueda de tickets se genera automáticamente con los proyectos asociados." : "Estás usando un filtro JQL personalizado. Puedes cambiar a búsqueda automática en las opciones avanzadas."}</p>
-                  <datalist id="jira-projects">{trackerProjects.jira.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</datalist>
                   <div className="field-grid">
                     <TextField
                       label="Etiqueta lista para agente"
@@ -1535,10 +1501,10 @@ export function Setup() {
                   </div>
                   <details className="provider-panel">
                     <summary>Filtro y frecuencia (avanzado)</summary>
-                    <label className="field"><span>Tickets que buscar</span><select className="field-select" value={form.jiraJqlMode} onChange={(event) => update("jiraJqlMode", event.target.value as Form["jiraJqlMode"])}>
-                      <option value="projects">Todos los proyectos asociados (automático)</option>
-                      <option value="custom">Filtro JQL personalizado</option>
-                    </select></label>
+                    <SearchSelect label="Tickets que buscar" value={form.jiraJqlMode} onChange={value => update("jiraJqlMode", value as Form["jiraJqlMode"])} options={[
+                      {value: "projects", label: "Todos los proyectos asociados (automático)"},
+                      {value: "custom", label: "Filtro JQL personalizado"},
+                    ]} />
                     {form.jiraJqlMode === "projects" ? <p>Frog genera el filtro con los proyectos asociados. Solo procesará tickets con la etiqueta de activación. <code>{`project in (${[...new Set(form.jiraBindings.map((row) => row.project_key.trim()).filter(Boolean))].join(", ")})`}</code></p> : <TextField
                       label="Filtro JQL"
                       value={form.jiraJql}
@@ -1560,7 +1526,7 @@ export function Setup() {
                     {form.jiraBindings.map((binding, index) => <details className="repository-editor" key={index} open={!options.config_exists || !binding.project_key || !binding.repository}>
                       <summary><strong>{binding.project_key || "Nuevo proyecto"}{binding.component ? ` / ${binding.component}` : ""}</strong>{" → "}{repositories.find((repository) => repository.name === binding.repository)?.display_name ?? (binding.repository || "Selecciona un repositorio")}</summary>
                       <div className="field-grid">
-                        <TextField list="jira-projects" label={`Proyecto Jira ${index + 1}`} value={binding.project_key} onChange={(value) => updateJiraBinding(index, "project_key", value)} placeholder="Busca por nombre o clave" required />
+                        <SearchSelect label={`Proyecto Jira ${index + 1}`} value={binding.project_key} onChange={value => updateJiraBinding(index, "project_key", value)} onInputValue={value => updateJiraBinding(index, "project_key", value)} options={trackerProjects.jira.map(project => ({ value: project.id, label: project.name, description: project.id }))} placeholder="Buscar por nombre o clave…" required />
                         <TextField label={`Componente Jira ${index + 1} (opcional)`} value={binding.component} onChange={(value) => updateJiraBinding(index, "component", value)} placeholder="backend" hint="Vacío: el proyecto completo usa ese repositorio." />
                         <RepositoryPicker label={`Repositorio Jira ${index + 1}`} value={binding.repository} repositories={repositories} onChange={(value) => updateJiraBinding(index, "repository", value)} />
                       </div>
@@ -1580,8 +1546,6 @@ export function Setup() {
                     </div>
                   </div>
                   <button className="button secondary" disabled={busy} onClick={() => loadProjects("linear")}>Cargar equipos y proyectos de Linear</button>
-                  <datalist id="linear-teams">{trackerProjects.teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</datalist>
-                  <datalist id="linear-projects">{trackerProjects.linear.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</datalist>
                   <div className="field-grid">
                     <RepositoryPicker
                       label="Repositorio para este equipo/proyecto"
@@ -1589,8 +1553,8 @@ export function Setup() {
                       repositories={repositories}
                       onChange={(value) => update("linearRepositoryName", value)}
                     />
-                    <TextField list="linear-teams" label="Equipo de Linear" value={form.linearTeamId} onChange={(value) => update("linearTeamId", value)} placeholder="Busca el equipo o introduce su ID" required />
-                    <TextField list="linear-projects" label="Proyecto de Linear (opcional)" value={form.linearProjectId} onChange={(value) => update("linearProjectId", value)} placeholder="Busca el proyecto o introduce su ID" hint="Vacío: todo el equipo. Los proyectos se consultan en tu espacio; el equipo elegido limita las issues." />
+                    <SearchSelect label="Equipo de Linear" value={form.linearTeamId} onChange={value => update("linearTeamId", value)} onInputValue={value => update("linearTeamId", value)} options={trackerProjects.teams.map(team => ({ value: team.id, label: team.name, description: team.id }))} placeholder="Buscar equipo o introducir ID…" required />
+                    <SearchSelect label="Proyecto de Linear (opcional)" value={form.linearProjectId} onChange={value => update("linearProjectId", value)} onInputValue={value => update("linearProjectId", value)} options={trackerProjects.linear.map(project => ({ value: project.id, label: project.name, description: project.id }))} placeholder="Buscar proyecto o introducir ID…" hint="Vacío: todo el equipo. Los proyectos se consultan en tu espacio; el equipo elegido limita las issues." />
                     <TextField label="Etiqueta de activación" value={form.linearReadyLabel} onChange={(value) => update("linearReadyLabel", value)} placeholder="agent-ready" required />
                     <NumberField label="Frecuencia de consulta" value={form.linearInterval} min={5} onChange={(value) => update("linearInterval", value)} hint="Intervalo mínimo: 5 segundos." />
                   </div>
@@ -1616,7 +1580,7 @@ export function Setup() {
                   required
                   hint="Cada repositorio mantiene su carpeta local y rama base."
                 />
-                <div className="repository-search"><Search size={16} aria-hidden="true" /><input aria-label="Buscar en el catálogo de repositorios" placeholder="Buscar por nombre o URL…" value={repositorySearch} onChange={(event) => setRepositorySearch(event.target.value)} /></div>
+                <SearchField aria-label="Buscar en el catálogo de repositorios" placeholder="Buscar por nombre o URL…" value={repositorySearch} onChange={setRepositorySearch} />
                 <p className="help-text">{repositories.length} repositorios disponibles</p>
                 <div className="repository-manager-list" aria-label="Catálogo de repositorios">
                   {repositories.filter((repository) => `${repository.name} ${repository.display_name ?? ""} ${repository.url}`.toLocaleLowerCase().includes(repositorySearch.toLocaleLowerCase())).slice(0, 50).map((repository) => (

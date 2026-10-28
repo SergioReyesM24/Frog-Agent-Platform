@@ -5,6 +5,7 @@ import "./styles.css";
 import "../../app/web/ui/platform.css";
 import "../../app/web/ui/dashboard.css";
 import "../../app/web/ui/repositories.css";
+import "./search-controls.css";
 
 try {
   document.documentElement.dataset.theme = localStorage.getItem("frog-theme") === "dark" ? "dark" : "light";

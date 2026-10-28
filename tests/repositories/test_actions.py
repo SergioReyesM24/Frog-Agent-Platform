@@ -162,6 +162,24 @@ def test_failed_tests_prevent_push_and_pr_publication(actions):
     assert service.store.get_run(fix["workflow_run_id"])["status"] == "FAILED"
 
 
+def test_completed_dead_code_analysis_has_a_report_without_task_execution_id(actions):
+    from app.web.server import create_app
+
+    service, _ = actions
+    job = service.enqueue_analysis("service", "dead-code")
+    service.execute(job["id"])
+    client = TestClient(create_app(service.registry, service.store, repository_actions=service))
+    snapshot = client.get("/api/runs").json()
+    card = next(run for run in snapshot["recent"] if run["external_id"] == job["id"])
+    assert card["source"] == "repository_action"
+    assert card["status"] == "SUCCESS"
+    assert card["repository_key"] == "service"
+    assert not card.get("execution_id")
+    report = client.get(f"/api/repository-actions/runs/{card['external_id']}")
+    assert report.status_code == 200
+    assert report.json()["report"].startswith("# Informe")
+
+
 def test_analysis_that_mutates_files_is_rejected_and_persisted_as_failed(actions):
     service, state = actions
     state.mutate_analysis = True
