@@ -117,7 +117,7 @@ describe("Setup configuration feedback", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url) === "/api/setup/apply")).toBe(false);
   });
   it("keeps observing a draining activation beyond sixty seconds", async () => {
-    setupOptions = {...options, config_exists: true};
+    setupOptions = {...options, config_exists: true, credential_storage: "database"};
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (["/api/setup/apply", "/api/setup/activation"].includes(String(input)))
@@ -134,7 +134,7 @@ describe("Setup configuration feedback", () => {
   });
 
   it("shows activation failure and enables retry without discarding the saved form", async () => {
-    setupOptions = {...options, config_exists: true};
+    setupOptions = {...options, config_exists: true, credential_storage: "database"};
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (String(input) === "/api/setup/apply") return {ok: true, json: async () => ({instance: "old", message: "Aplicando"})} as Response;
@@ -243,4 +243,14 @@ describe("Setup configuration feedback", () => {
     const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/setup/check-cli");
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({claude_base_url: "https://models.example/claude", claude_model: "my-model"});
   });
+});
+
+it("explains legacy migration before offering live activation", async () => {
+  setupOptions = {...options, config_exists: true, credential_storage: "files"};
+  render(<Setup />); await screen.findByText("Proyectos y repositorios");
+  expect(screen.queryByRole("button", {name: "Aplicar cambios"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "Empezar"})).toBeNull();
+  expect(screen.getByText("Configuración en archivos")).toBeTruthy();
+  expect(screen.getByText(/Hasta migrar, los cambios guardados requieren reiniciar/)).toBeTruthy();
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url) === "/api/setup/apply")).toBe(false);
 });

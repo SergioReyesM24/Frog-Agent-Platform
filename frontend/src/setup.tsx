@@ -1679,9 +1679,7 @@ export function Setup() {
               </div>
               {options.config_exists && (
                 <Notice kind="info">
-                  {options.credential_storage === "database" ? "Guarda los cambios y pulsa Aplicar cambios para activarlos." : <>Se actualizarán las secciones de CLI y tecnologías
-                  seleccionadas del archivo actual. La configuración local puede
-                  contener comentarios que se normalizarán al guardar.</>}
+                  {options.credential_storage === "database" ? "Guarda los cambios y pulsa Aplicar cambios para activarlos." : "Esta instalación usa archivos de configuración. Guardar actualiza esos archivos; la activación sin reinicio requiere importar primero la configuración a la base de datos."}
                 </Notice>
               )}
             </section>
@@ -1696,7 +1694,7 @@ export function Setup() {
             {error && <div role="alert"><Notice kind="error">{error}</Notice></div>}
             {saved && <Notice kind="success">{saved}</Notice>}
             {applying && <Notice kind="info">{activationMessage}</Notice>}
-            {(options.config_exists || saved) && <div className="provider-actions"><span className="help-text">Aplica lo guardado sin reiniciar la aplicación. Si hay tareas en curso, se esperará a que terminen.</span><button className="button secondary" disabled={busy} onClick={applyConfiguration}>{options.config_exists ? "Aplicar cambios" : "Empezar"}</button></div>}
+            {(options.config_exists || saved) && (options.credential_storage === "database" ? <div className="provider-actions"><span className="help-text">Aplica lo guardado sin reiniciar la aplicación. Si hay tareas en curso, se esperará a que terminen.</span><button className="button secondary" disabled={busy} onClick={applyConfiguration}>{options.config_exists ? "Aplicar cambios" : "Empezar"}</button></div> : <Notice kind="info"><strong>Configuración en archivos</strong><p>Para aplicar cambios sin reiniciar, importa primero esta instalación a la base de datos cifrada. Conserva una copia de seguridad y sigue la <a href="/docs">documentación de la instalación</a> y la guía <code>docs/guides/product-configuration.md</code>. Hasta migrar, los cambios guardados requieren reiniciar el servicio.</p></Notice>)}
             {step === 3 && missing.length > 0 && <div className="notice info"><div>
               <strong>Falta completar antes de guardar:</strong>
               <ul>{missing.map((item) => <li key={item.message}><button className="button ghost" onClick={() => setStep(item.step)}>Paso {item.step + 1}: {item.message}</button></li>)}</ul>
