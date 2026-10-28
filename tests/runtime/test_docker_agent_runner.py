@@ -443,6 +443,37 @@ class DockerAgentRunnerTest(unittest.TestCase):
             runner.observe(handle, lambda stream, text: None)
         self.assertFalse(any(request.args[0] == "rm" for request in process_runner.requests))
 
+    def test_failed_container_preserves_redacted_bootstrap_stderr(self):
+        from app.runtime.redaction import redactions
+
+        redactions.register_secret("bootstrap-test-private-value", purpose="test")
+
+        class FailedBootstrap(_RecordingDockerRunner):
+            async def run(self, request):
+                result = await super().run(request)
+                if request.args[0] == "logs":
+                    return ProcessResult(0, "", "Runtime input unavailable: bootstrap-test-private-value", 0.01)
+                return result
+
+        process_runner = FailedBootstrap(result=ProcessResult(1, "", "", 0.01))
+        runner = self._runner(process_runner)
+        handle = runner.launch(self.execution, self.local)
+        status = runner.observe(handle, lambda stream, text: None)
+        self.assertEqual(status.state, "FAILED")
+        self.assertIn("Runtime input unavailable", status.error)
+        self.assertNotIn("bootstrap-test-private-value", status.error)
+
+    def test_failed_container_without_stderr_reports_exit_code(self):
+        class FailedBootstrap(_RecordingDockerRunner):
+            async def run(self, request):
+                result = await super().run(request)
+                return ProcessResult(0, "", "", 0.01) if request.args[0] == "logs" else result
+
+        process_runner = FailedBootstrap(result=ProcessResult(1, "", "", 0.01))
+        runner = self._runner(process_runner)
+        status = runner.observe(runner.launch(self.execution, self.local), lambda *_: None)
+        self.assertEqual(status.error, "Docker container exited with code 1")
+
     def test_cancellation_force_removes_container_and_finishes_registry(self):
         process_runner = _RecordingDockerRunner(error=RunCancelled("cancelled"))
         cleanup_runner = _RecordingDockerRunner(

@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { TaskLauncher } from "./TaskLauncher";
 
+const dialogMethods = ["showModal", "close"] as const;
+const originalDialog = dialogMethods.map(name => Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name));
+beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {configurable: true, value: function(this: HTMLDialogElement) {this.setAttribute("open", "");}});
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {configurable: true, value: function(this: HTMLDialogElement) {this.removeAttribute("open"); this.dispatchEvent(new Event("close"));}});
+});
+afterEach(() => {
+  dialogMethods.forEach((name, index) => {const descriptor = originalDialog[index]; if (descriptor) Object.defineProperty(HTMLDialogElement.prototype, name, descriptor); else Reflect.deleteProperty(HTMLDialogElement.prototype, name);});
+});
 afterEach(() => {cleanup(); vi.unstubAllGlobals();});
 
 it("uses the Frog session without a token form and reuses its key after an uncertain admission", async () => {
@@ -23,6 +32,13 @@ it("uses the Frog session without a token form and reuses its key after an uncer
   fireEvent.change(screen.getByLabelText("Instrucciones"), {target: {value: "Add tests"}});
   fireEvent.click(screen.getByRole("button", {name: "Lanzar tarea"}));
   await screen.findByText(/Admisión temporalmente/);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect((screen.getByLabelText("Título de la tarea") as HTMLInputElement).value).toBe("Fix pagination");
+  fireEvent.click(screen.getByRole("button", {name: "Cancelar"}));
+  fireEvent.click(screen.getByRole("button", {name: "Nueva tarea"}));
+  expect((screen.getByLabelText("Instrucciones") as HTMLTextAreaElement).value).toBe("Add tests");
+  fireEvent(screen.getByRole("dialog"), new Event("close"));
+  expect(screen.getByRole("dialog")).toBeTruthy();
   const first = vi.mocked(fetch).mock.calls.find(([url]) => url === "/api/tasks")![1] as RequestInit;
   expect(first.headers).not.toHaveProperty("Authorization");
   expect(first.credentials).toBe("same-origin");
@@ -33,8 +49,11 @@ it("uses the Frog session without a token form and reuses its key after an uncer
   const submissions = vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/tasks");
   expect(submissions).toHaveLength(2);
   expect((submissions[0][1] as RequestInit).headers).toEqual((submissions[1][1] as RequestInit).headers);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body.style.overflow).not.toBe("hidden");
+  fireEvent.click(screen.getByRole("button", {name: "Nueva tarea"}));
   expect((screen.getByLabelText("Título de la tarea") as HTMLInputElement).value).toBe("");
-  fireEvent.click(screen.getByRole("button", {name: "Cerrar"}));
+  fireEvent.click(screen.getByRole("button", {name: "Cancelar"}));
   expect(screen.queryByLabelText("Instrucciones")).toBeNull();
 });
 

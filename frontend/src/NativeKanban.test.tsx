@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { RunsPage } from "./RunsPage";
 
+const dialogMethods = ["showModal", "close"] as const;
+const originalDialog = dialogMethods.map(name => Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name));
+beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {configurable: true, value: function(this: HTMLDialogElement) {this.setAttribute("open", "");}});
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {configurable: true, value: function(this: HTMLDialogElement) {this.removeAttribute("open"); this.dispatchEvent(new Event("close"));}});
+});
+afterEach(() => {
+  dialogMethods.forEach((name, index) => {const descriptor = originalDialog[index]; if (descriptor) Object.defineProperty(HTMLDialogElement.prototype, name, descriptor); else Reflect.deleteProperty(HTMLDialogElement.prototype, name);});
+});
 afterEach(() => {cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, "", "/runs"); localStorage.clear();});
 it("adds authorized native cards and keeps authentication on in-page detail navigation", async () => {
   window.history.replaceState(null, "", "/runs"); localStorage.clear();

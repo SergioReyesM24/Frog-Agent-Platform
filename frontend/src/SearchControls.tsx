@@ -84,7 +84,7 @@ function SearchSelect({ label, value, options, onChange, onInputValue, placehold
         onBlur={event => { if (!container.current?.contains(event.relatedTarget)) close(); }}
         onChange={text => { setQuery(text); setActive(-1); setOpen(true); onInputValue?.(text); }}
         onKeyDown={event => {
-          if (event.key === "Escape") { event.preventDefault(); close(); }
+          if (event.key === "Escape" && open) { event.preventDefault(); close(); }
           else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             if (!open) show();
@@ -108,7 +108,7 @@ function SearchSelect({ label, value, options, onChange, onInputValue, placehold
         </li>)}
       </ul>
       {!matches.length && <p className="search-select-empty">{onInputValue ? "Sin sugerencias. Puedes introducir la clave o el ID manualmente." : "No hay coincidencias. Prueba con otro nombre."}</p>}
-    </div>, document.body)}
+    </div>, container.current?.closest("dialog") || document.body)}
   </div>;
 }
 

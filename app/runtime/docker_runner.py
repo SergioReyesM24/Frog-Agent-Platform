@@ -30,6 +30,7 @@ from app.runtime.process_runner import (
     ProcessRunner,
     RunCancelled,
 )
+from app.runtime.redaction import redact_output
 from app.runtime.task_runtime import ObservationPaused, RuntimeHandle, RuntimeStatus
 from app.storage.persistence import RunStore
 
@@ -242,6 +243,12 @@ class DockerAgentRunner:
                 raise ObservationPaused("Docker logs unavailable: " + result.stderr[-1000:])
             if current.state in {"CREATED", "RUNNING"}:
                 raise ObservationPaused("Docker log observation stopped before the runtime completed")
+            if current.state == "FAILED" and not current.error:
+                # Bootstrap can fail before an authenticated event channel exists.
+                # Preserve bounded, redacted diagnostics before cleanup removes logs.
+                detail = redact_output(result.stderr).strip()[-4000:]
+                return RuntimeStatus("FAILED", current.exit_code,
+                                     detail or f"Docker container exited with code {current.exit_code}")
             return current
         except RunCancelled:
             self.cancel(handle.runtime_id)

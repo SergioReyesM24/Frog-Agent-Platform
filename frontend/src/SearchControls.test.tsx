@@ -4,6 +4,13 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SearchField, SearchSelect } from "./SearchControls";
 
+it("keeps searchable options inside a dialog's interactive layer", () => {
+  render(<dialog open aria-label="Crear"><SearchSelect label="Repositorio modal" value="api" options={[{value: "api", label: "API"}]} onChange={vi.fn()} /></dialog>);
+  fireEvent.focus(screen.getByRole("combobox", {name: "Repositorio modal"}));
+  const option = screen.getByRole("option", {name: "API"});
+  expect(option.closest("dialog")).toBe(screen.getByRole("dialog", {name: "Crear"}));
+});
+
 afterEach(cleanup);
 const options = [
   { value: "api", label: "API de producción", description: "Plataforma · main" },
@@ -67,4 +74,13 @@ describe("Search controls", () => {
     fireEvent.click(screen.getByRole("button", {name: "Limpiar Buscar repositorios"}));
     expect(changed).toHaveBeenCalledWith("");
   });
+});
+
+it("only consumes Escape while its popup is open so the dialog can close afterwards", () => {
+  render(<SearchSelect label="Workflow modal" value="change" options={[{value: "change", label: "Change"}]} onChange={vi.fn()} />);
+  const input = screen.getByRole("combobox");
+  expect(fireEvent.keyDown(input, {key: "Escape"})).toBe(true);
+  fireEvent.focus(input);
+  expect(fireEvent.keyDown(input, {key: "Escape"})).toBe(false);
+  expect(fireEvent.keyDown(input, {key: "Escape"})).toBe(true);
 });
