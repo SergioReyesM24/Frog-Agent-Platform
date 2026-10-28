@@ -20,3 +20,9 @@ Se comparó documentación externa con selector de versiones frente a documentac
 - Chrome real, HTTP local y API sintética: documentación visible, formulario enviado, tarjeta en Kanban y cero errores JavaScript. Capturas claras y oscura en `docs_local/native-{docs,task-form,task-board}-*.png`. Se inspeccionó el formulario y se ajustaron estilos de campos y botones. No se lanzó un agente/modelo ni contenedor real en este smoke.
 
 Los registros privados de suite están en `docs_local/native-kanban-{python,frontend-final,mypy}.txt`. No se ejecutan operaciones AWS, no se publica una alpha ni se crean releases.
+
+## Copia distribuida
+
+Fuente `a2a44194aff0250150be7c5a111c5f3a1f374f35`. Exportación limpia de 408 archivos: se verificó cada hash del manifiesto y se consultó `/api/documentation/native-tasks` desde la copia sin `.git`, confirmando que devuelve esa revisión con `source=export`. La documentación incluida y su esquema están disponibles sin configurar credenciales.
+
+[ZIP de prueba en la rama codex/frog-onboarding-alpha-1](https://github.com/SergioReyesM24/Prueba-codex/blob/codex/frog-onboarding-alpha-1/frog-0.1.0-alpha.1-native-kanban-docs-2026-10-28.zip), 2.538.346 bytes. SHA-256 `b3a9a165aa81a774027a3e8398487240f4136db27a3b389349d6ad4218f85a8d`, verificado contra el blob recuperado de GitHub. Se actualiza la guía de descarga de la rama; `main` del repositorio de pruebas no cambia.
