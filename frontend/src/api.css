@@ -16,6 +16,8 @@
 .task-launcher-help summary::-webkit-details-marker { display: none; }
 .task-launcher-help[open] summary svg { transform: rotate(180deg); }
 .task-launcher-help p { max-width: 520px; margin: 8px 0 0; line-height: 1.7; }
+.task-session-notice { margin-top: 18px; padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.task-session-notice p { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
 .task-launcher form { display: grid; gap: 16px; margin-top: 18px; padding: 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .task-launcher form > label, .task-launcher-fields > label { display: grid; gap: 8px; font-size: 12px; }
 .task-launcher form > label > input, .task-launcher-fields > label > input, .task-launcher textarea { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-inset); color: var(--ink); font: inherit; }

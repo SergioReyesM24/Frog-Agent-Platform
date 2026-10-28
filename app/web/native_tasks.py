@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
+from app.configuration import managed_configuration
 from app.native_tasks import (
     NativeTaskAccessError,
     NativeTaskRequest,
@@ -18,10 +19,18 @@ from app.storage.persistence import (
     NativeTaskAttemptConflict,
     NativeTaskIdempotencyConflict,
 )
+from app.web.configuration_admin import COOKIE, require_configuration_admin
 
 
-def _bearer_token(request: Request, service: NativeTasks) -> str:
+def require_native_client(request: Request, service: NativeTasks) -> None:
     authorization = request.headers.get("authorization", "")
+    # The web application reuses its authenticated session. External clients
+    # still use the native bearer; a bad bearer never falls back to a cookie.
+    if not authorization and request.cookies.get(COOKIE):
+        path = getattr(request.app.state, "configuration_path", None)
+        if path is not None and managed_configuration(path):
+            require_configuration_admin(path, request)
+            return
     scheme, separator, token = authorization.partition(" ")
     if (
         not separator
@@ -35,7 +44,6 @@ def _bearer_token(request: Request, service: NativeTasks) -> str:
             detail="Bearer authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return token
 
 
 def require_native_execution_access(
@@ -46,7 +54,7 @@ def require_native_execution_access(
         return
     if service is None:
         raise HTTPException(status_code=404, detail="Execution not found")
-    _bearer_token(request, service)
+    require_native_client(request, service)
     if not service.can_access_execution(execution):
         raise HTTPException(status_code=403, detail="Execution access denied")
 
@@ -114,12 +122,12 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
 
     @router.get("/api/tasks/options")
     def admission_options(request: Request):
-        _bearer_token(request, service)
+        require_native_client(request, service)
         return service.admission_options()
 
     @router.get("/api/tasks")
     def list_tasks(request: Request):
-        _bearer_token(request, service)
+        require_native_client(request, service)
         return service.list_executions()
 
     @router.post(
@@ -138,7 +146,7 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
     )
     async def submit_task(request: Request):
         # Authenticate before decoding or validating client-controlled JSON.
-        _bearer_token(request, service)
+        require_native_client(request, service)
         key = _idempotency_key(request)
         raw_body = await _read_bounded_body(request)
         try:
@@ -159,7 +167,7 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
 
     @router.get("/api/tasks/{task_id}")
     def get_task(task_id: str, request: Request):
-        _bearer_token(request, service)
+        require_native_client(request, service)
         try:
             task = service.get_task(task_id)
         except (
@@ -177,7 +185,7 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
 
     @router.post("/api/tasks/{task_id}/executions", status_code=202)
     async def retry_task(task_id: str, request: Request):
-        _bearer_token(request, service)
+        require_native_client(request, service)
         key = _idempotency_key(request)
         raw_body = await _read_bounded_body(request)
         if raw_body.strip():

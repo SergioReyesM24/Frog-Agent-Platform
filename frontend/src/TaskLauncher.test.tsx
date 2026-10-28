@@ -5,27 +5,27 @@ import { TaskLauncher } from "./TaskLauncher";
 
 afterEach(() => {cleanup(); vi.unstubAllGlobals();});
 
-it("connects with the native token and reuses its key after an uncertain admission", async () => {
-  const onToken = vi.fn(), onCreated = vi.fn();
+it("uses the Frog session without a token form and reuses its key after an uncertain admission", async () => {
+  const onAccessChange = vi.fn(), onCreated = vi.fn();
   let unavailable = true;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url === "/api/documentation/native-tasks") return {ok: true, json: async () => ({native_enabled: true})};
     if (url === "/api/tasks/options") return {ok: true, json: async () => ({repositories: ["api"], workflows: ["change"]})};
     return {ok: !unavailable, status: unavailable ? 503 : 202, json: async () => ({task_id: "nt_1", execution_id: "ex_1", status: "QUEUED"})};
   }));
-  const {rerender} = render(<TaskLauncher token="" onToken={onToken} onCreated={onCreated} />);
+  render(<TaskLauncher onAccessChange={onAccessChange} onCreated={onCreated} />);
   await waitFor(() => expect((screen.getByRole("button", {name: "Nueva tarea"}) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", {name: "Nueva tarea"}));
-  fireEvent.change(screen.getByLabelText("Token de cliente nativo"), {target: {value: "native-secret"}});
-  fireEvent.click(screen.getByRole("button", {name: "Conectar cliente"}));
-  await waitFor(() => expect(onToken).toHaveBeenCalledWith("native-secret"));
-  rerender(<TaskLauncher token="native-secret" onToken={onToken} onCreated={onCreated} />);
+  await screen.findByLabelText("Título de la tarea");
+  expect(screen.queryByLabelText("Token de cliente nativo")).toBeNull();
+  expect(onAccessChange).toHaveBeenCalledWith(true);
   fireEvent.change(screen.getByLabelText("Título de la tarea"), {target: {value: "Fix pagination"}});
   fireEvent.change(screen.getByLabelText("Instrucciones"), {target: {value: "Add tests"}});
   fireEvent.click(screen.getByRole("button", {name: "Lanzar tarea"}));
   await screen.findByText(/Admisión temporalmente/);
   const first = vi.mocked(fetch).mock.calls.find(([url]) => url === "/api/tasks")![1] as RequestInit;
-  expect(first.headers).toMatchObject({Authorization: "Bearer native-secret"});
+  expect(first.headers).not.toHaveProperty("Authorization");
+  expect(first.credentials).toBe("same-origin");
   expect(first.body).not.toContain("native-secret");
   unavailable = false;
   fireEvent.click(screen.getByRole("button", {name: "Lanzar tarea"}));
@@ -34,14 +34,25 @@ it("connects with the native token and reuses its key after an uncertain admissi
   expect(submissions).toHaveLength(2);
   expect((submissions[0][1] as RequestInit).headers).toEqual((submissions[1][1] as RequestInit).headers);
   expect((screen.getByLabelText("Título de la tarea") as HTMLInputElement).value).toBe("");
-  fireEvent.click(screen.getByRole("button", {name: "Desconectar cliente"}));
-  expect(onToken).toHaveBeenLastCalledWith("");
+  fireEvent.click(screen.getByRole("button", {name: "Cerrar"}));
+  expect(screen.queryByLabelText("Instrucciones")).toBeNull();
 });
 
 it("explains disabled native admission without offering an unconfigured launch", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => ({ok: true, json: async () => ({native_enabled: false})})));
-  render(<TaskLauncher token="" onToken={vi.fn()} onCreated={vi.fn()} />);
+  render(<TaskLauncher onAccessChange={vi.fn()} onCreated={vi.fn()} />);
   await screen.findByText(/La API nativa no está configurada/);
   expect((screen.getByRole("button", {name: "Nueva tarea"}) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", {name: "Lanzar tarea"})).toBeNull();
+});
+
+it("offers the existing Frog login when its session is absent without asking for an API token", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ok: url.includes("documentation"), status: url.includes("documentation") ? 200 : 401, json: async () => ({native_enabled: true})})));
+  render(<TaskLauncher onAccessChange={vi.fn()} onCreated={vi.fn()} />);
+  await waitFor(() => expect((screen.getByRole("button", {name: "Nueva tarea"}) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", {name: "Nueva tarea"}));
+  const login = await screen.findByRole("link", {name: "Iniciar sesión en Frog"});
+  expect(login.getAttribute("href")).toBe("/admin/login?next=/runs");
+  expect(screen.queryByLabelText("Token de cliente nativo")).toBeNull();
   expect(screen.queryByRole("button", {name: "Lanzar tarea"})).toBeNull();
 });

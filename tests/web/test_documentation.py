@@ -22,7 +22,7 @@ def test_bundled_documentation_available_without_native_or_credentials():
 def test_openapi_only_describes_installed_public_native_routes():
     client = TestClient(create_app(native_tasks=_NativeTasks()))
     value = client.get("/api/documentation/native-tasks/openapi.json").json()
-    assert value["security"] == [{"NativeBearer": []}]
+    assert value["security"] == [{"NativeBearer": []}, {"FrogSession": []}]
     assert "/api/tasks" in value["paths"]
     assert "/api/tasks/options" in value["paths"]
     assert "/api/executions/{execution_id}/cancel" in value["paths"]

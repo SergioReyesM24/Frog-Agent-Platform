@@ -31,7 +31,7 @@ La [matriz de soporte](docs/guides/support-matrix.md) distingue los recorridos p
 
 La [API propia de tareas](docs/guides/native-tasks-api.md) permite crear tareas, ejecutar agentes y consultar resultados sin configurar Jira ni Linear. Incluye autenticación, idempotencia, cancelación y reintentos con Docker.
 
-Cada instalación sirve su documentación de la API en `/docs`, identificada por contrato, revisión de fuente disponible y hash de documento/esquema. Desde el Kanban, **Nueva tarea** permite lanzar trabajo con los agentes configurados y el token de cliente nativo. La documentación viaja con el código y las copias exportadas, sin depender de una web externa con otra versión.
+Cada instalación sirve su documentación de la API en `/docs`, identificada por contrato, revisión de fuente disponible y hash de documento/esquema. Desde el Kanban, **Nueva tarea** permite lanzar trabajo con los agentes configurados y la sesión de Frog. La documentación viaja con el código y las copias exportadas, sin depender de una web externa con otra versión.
 
 El [roadmap del producto](ROADMAP.md) recoge hitos, tareas marcables, evidencias y decisiones pendientes.
 

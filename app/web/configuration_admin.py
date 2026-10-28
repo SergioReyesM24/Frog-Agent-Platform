@@ -71,7 +71,10 @@ def configuration_admin_router(config_path: Path) -> APIRouter:
     router = APIRouter()
 
     @router.get("/admin/login", response_class=HTMLResponse)
-    def login_page():
+    def login_page(request: Request):
+        destination = request.query_params.get("next", "/setup")
+        if destination not in {"/runs", "/repositories", "/setup", "/docs"}:
+            destination = "/setup"
         return ('<!doctype html><html lang="es"><meta charset="utf-8"><title>Administrar Frog</title>'
                 '<style>body{font:17px system-ui;max-width:42rem;margin:5rem auto}input,button{padding:.8rem;margin:.5rem}</style>'
                 '<h1>Administrar Frog</h1><p>Introduce la credencial administrativa de esta instalación. '
@@ -82,7 +85,7 @@ def configuration_admin_router(config_path: Path) -> APIRouter:
                 '<script>document.getElementById("login").onsubmit=async e=>{e.preventDefault();'
                 'const input=document.getElementById("token");const response=await fetch("/api/admin/login",'
                 '{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:input.value})});'
-                'input.value="";if(response.ok){location.href="/setup";}else{document.getElementById("message").textContent="Credencial incorrecta o sesión no disponible.";}};</script></html>')
+                'input.value="";if(response.ok){location.href=' + json.dumps(destination) + ';}else{document.getElementById("message").textContent="Credencial incorrecta o sesión no disponible.";}};</script></html>')
 
     @router.post("/api/admin/login")
     async def login(request: Request, response: Response):

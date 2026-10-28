@@ -282,14 +282,14 @@ function RunCard({ run, view, activity, repository, dateFilter, dateFrom, dateTo
 }
 
 function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  return fetch(url, init).then(async response => {
+  return fetch(url, {credentials: "same-origin", ...init}).then(async response => {
     const payload = await response.json();
     if (!response.ok) throw new Error(typeof payload.detail === "string" ? payload.detail : "No se pudo completar la operación.");
     return payload as T;
   });
 }
 
-function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, dateTo, onRefresh, token }: { token: string; run: Run; activity: Activity; repository: string; view: string; dateFilter: DateFilter; dateFrom: string; dateTo: string; onRefresh: () => void }) {
+function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, dateTo, onRefresh }: { run: Run; activity: Activity; repository: string; view: string; dateFilter: DateFilter; dateFrom: string; dateTo: string; onRefresh: () => void }) {
   const [message, setMessage] = useState("");
   const [logsRequested, setLogsRequested] = useState(false);
   const [logs, setLogs] = useState<Run[]>([]);
@@ -316,7 +316,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
     const load = async () => {
       setLogsLoading(true);
       try {
-        const result = await jsonRequest<{ execution_id: string; steps: Run[] }>(`/api/executions/${encodeURIComponent(runId)}/logs`, {headers: token ? {Authorization: `Bearer ${token}`} : {}});
+        const result = await jsonRequest<{ execution_id: string; steps: Run[] }>(`/api/executions/${encodeURIComponent(runId)}/logs`);
         if (!cancelled && result.execution_id === runId) setLogs(result.steps || []);
       } catch (error) { if (!cancelled) setMessage((error as Error).message || "No se pudieron cargar los logs."); }
       finally { if (!cancelled) setLogsLoading(false); }
@@ -324,7 +324,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
     void load();
     const timer = window.setInterval(load, ["QUEUED", "RUNNING"].includes(run.execution_status) ? 1500 : 15000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [logsRequested, runId, run.execution_status, token]);
+  }, [logsRequested, runId, run.execution_status]);
 
   async function workspaceAction(action: string, successMessage: string, discard = false) {
     const query = new URLSearchParams({ source: run.source || "default", connection_id: run.connection_id || "default" });
@@ -367,7 +367,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
       {run.agent_session_id && run.runtime_backend !== "local" && <a className="pr-link" href={`/runs?session_id=${encodeURIComponent(run.agent_session_id)}`}>Continue conversation ↗</a>}
       {externalUrl && <a className="pr-link" href={externalUrl} target="_blank" rel="noopener noreferrer">{run.external_link_label || "Ver tarea"}</a>}
       {activeAgent && <button className="cancel-button" type="button" disabled={run.cancellation_requested} onClick={async () => {
-        try { await jsonRequest(`/api/executions/${encodeURIComponent(runId)}/cancel`, { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest", ...(token ? {Authorization: `Bearer ${token}`} : {}) } }); setMessage("Cancelación solicitada."); onRefresh(); }
+        try { await jsonRequest(`/api/executions/${encodeURIComponent(runId)}/cancel`, { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest" } }); setMessage("Cancelación solicitada."); onRefresh(); }
         catch (error) { setMessage((error as Error).message || "No se pudo solicitar la cancelación."); }
       }}>{run.cancellation_requested ? "Cancelando…" : "Cancelar agente"}</button>}
     </div>
@@ -404,7 +404,7 @@ function RunsPage() {
   const storedFilters = savedRunFilters();
   const filterValue = (key: string) => params.has(key) ? params.get(key) || "" : storedFilters.get(key) || "";
   const [executionId, setExecutionId] = useState(params.get("execution_id"));
-  const [nativeToken, setNativeToken] = useState("");
+  const [nativeAccess, setNativeAccess] = useState(false);
   const [nativeMessage, setNativeMessage] = useState("");
   const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, filterValue("activity")) ? filterValue("activity") as Activity : "all");
   const [repository, setRepository] = useState(filterValue("repository"));
@@ -423,12 +423,8 @@ function RunsPage() {
   const [updated, setUpdated] = useState("—");
   const [refreshVersion, setRefreshVersion] = useState(0);
 
-  function changeNativeToken(value: string) {
-    setNativeToken(value); setNativeMessage(""); setDetail(null);
-    setSnapshot(previous => ({current: previous.current.filter(run => run.source !== "native_api"), recent: previous.recent.filter(run => run.source !== "native_api")}));
-  }
   function openExecution(event: MouseEvent<HTMLElement>) {
-    if (!nativeToken || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!nativeAccess || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const anchor = (event.target as Element).closest<HTMLAnchorElement>("a[href]");
     if (!anchor || anchor.origin !== window.location.origin || anchor.pathname !== "/runs") return;
     event.preventDefault(); window.history.pushState(null, "", anchor.href);
@@ -438,7 +434,7 @@ function RunsPage() {
     const back = () => {setExecutionId(new URLSearchParams(window.location.search).get("execution_id")); setDetail(null);};
     window.addEventListener("popstate", back); return () => window.removeEventListener("popstate", back);
   }, []);
-  const launcher = <TaskLauncher token={nativeToken} onToken={changeNativeToken} onCreated={() => setRefreshVersion(version => version + 1)} />;
+  const launcher = <TaskLauncher onAccessChange={setNativeAccess} onCreated={() => setRefreshVersion(version => version + 1)} />;
 
   function updateUrl(nextActivity = activity, nextRepository = repository, nextView = view, nextDateFilter = dateFilter, nextDateFrom = dateFrom, nextDateTo = dateTo) {
     const url = new URL(window.location.href);
@@ -483,15 +479,15 @@ function RunsPage() {
         const [healthResult, runResult, workspaceResult] = await Promise.all([
           jsonRequest<{ status: string }>("/api/health"), jsonRequest<RunSnapshot>("/api/runs"), jsonRequest<Workspace[]>("/api/workspaces"),
         ]);
-        if (nativeToken) {
+        if (nativeAccess) {
           try {
-            const native = await jsonRequest<RunSnapshot>("/api/tasks", {headers: {Authorization: `Bearer ${nativeToken}`}});
+            const native = await jsonRequest<RunSnapshot>("/api/tasks");
             for (const group of ["current", "recent"] as const) runResult[group].push(...native[group].map(run => ({...run, started_at: run.started_at || run.created_at})));
             if (!stopped) setNativeMessage("");
-          } catch { if (!stopped) setNativeMessage("No se pudieron actualizar las tareas nativas. Comprueba el token o vuelve a conectar el cliente."); }
+          } catch { if (!stopped) setNativeMessage("No se pudieron actualizar las tareas nativas. Comprueba tu sesión de Frog."); }
         }
         let detailResult: Run | null = null;
-        if (executionId) detailResult = await jsonRequest<Run>(`/api/executions/${encodeURIComponent(executionId)}`, {headers: nativeToken ? {Authorization: `Bearer ${nativeToken}`} : {}});
+        if (executionId) detailResult = await jsonRequest<Run>(`/api/executions/${encodeURIComponent(executionId)}`);
         if (stopped) return;
         setHealth(healthResult.status === "ok" ? "Servicio activo" : "Servicio detenido");
         setSnapshot(runResult);
@@ -499,17 +495,17 @@ function RunsPage() {
         setUpdated(new Date().toLocaleTimeString("es-ES"));
         if (executionId) { setDetail(detailResult); setDetailMessage(""); }
       } catch {
-        if (!stopped) { setHealth("Sin conexión"); if (executionId) setDetailMessage("No se puede actualizar el detalle."); }
+        if (!stopped) { setHealth("Sin conexión"); setDetail(null); if (executionId) setDetailMessage("No se puede actualizar el detalle."); }
       } finally { if (!stopped) timer = window.setTimeout(refresh, 1500); }
     };
     void refresh();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [executionId, refreshVersion, nativeToken]);
+  }, [executionId, refreshVersion, nativeAccess]);
 
   if (executionId) return <main className="shell run-detail-page" onClick={openExecution}>
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIÓN</span><h1>Detalle de ejecución<span className="heading-accent">.</span></h1><p className="muted">Consulta los pasos, resultados y evidencias de esta tarea.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
     {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
-    {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} token={nativeToken} /> : <p className="muted" role="status">{detailMessage}</p>}
+    {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
   </main>;
 
   const currentCount = filtered.current.length;

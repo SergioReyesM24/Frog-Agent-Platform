@@ -10,11 +10,11 @@ La página muestra la revisión Git de la instalación o la revisión embebida e
 
 El operador debe configurar `native_api` con un token propio, un scope y los repositorios permitidos; publicar aliases de workflow en `routing.by_source_and_type.native_api`; y aplicar la configuración. La API nativa requiere el runtime Docker y una imagen con las herramientas y CLI del workflow. La interfaz puede abrirse sin Docker, pero este recorrido no ejecuta tareas con runtime local.
 
-En el Kanban, abre **Nueva tarea**, conecta con el token de cliente nativo y selecciona repositorio y workflow. Escribe título e instrucciones y pulsa **Lanzar tarea**. La aceptación pone la tarea en cola; no significa que haya terminado ni que se haya publicado una PR. El navegador conserva el token solo en memoria hasta recargar la página o cerrar la conexión. No usa almacenamiento local, cookies ni parámetros URL para guardarlo. El token administrativo y los tokens de runners son credenciales distintas y no sustituyen al de cliente nativo.
+En el Kanban, abre **Nueva tarea**, selecciona repositorio/workflow y escribe título e instrucciones. Frog usa tu sesión de la plataforma: no tienes que copiar ni introducir un token de API. Si no hay sesión o ha caducado, inicia sesión en Frog y vuelve al Kanban. La aceptación pone la tarea en cola; no significa que haya terminado ni que se haya publicado una PR. El token nativo independiente se reserva a scripts e integraciones externas.
 
 ## Autenticación y opciones permitidas
 
-Todos los endpoints siguientes requieren `Authorization: Bearer <token-del-cliente>`. Consulta `GET /api/tasks/options` para obtener los aliases permitidos de `repositories` y `workflows`. No se devuelven credenciales ni rutas internas de workflows. La API está deshabilitada si la instalación no ha configurado la admisión nativa.
+Los clientes externos usan `Authorization: Bearer <token-del-cliente>`. La interfaz usa automáticamente la cookie HttpOnly de la sesión de Frog; las escrituras con sesión requieren un `Origin` coincidente con la instalación. Se siguen aplicando las restricciones de scope, repositorio y workflow. No se permite el acceso anónimo. Consulta `GET /api/tasks/options` para obtener los aliases permitidos de `repositories` y `workflows`. No se devuelven credenciales ni rutas internas de workflows. La API está deshabilitada si la instalación no ha configurado la admisión nativa.
 
 ## Crear una tarea y su primera ejecución
 
@@ -48,7 +48,7 @@ El body admite únicamente `title` (1–300 caracteres), `instructions` (1–100
 | `POST /api/executions/{execution_id}/cancel` | Solicitar cancelación de trabajo en cola o activo |
 | `POST /api/tasks/{task_id}/executions` | Nuevo intento explícito cuando el anterior es terminal; requiere clave nueva y body vacío o `{}` |
 
-Una repetición del POST de creación no crea un nuevo intento. Repetir una clave de reintento devuelve ese mismo intento. Las listas públicas del dashboard siguen omitiendo tareas nativas; el Kanban añade las tarjetas autorizadas mediante `GET /api/tasks` al conectar el cliente.
+Una repetición del POST de creación no crea un nuevo intento. Repetir una clave de reintento devuelve ese mismo intento. Las listas públicas del dashboard siguen omitiendo tareas nativas; el Kanban añade las tarjetas autorizadas mediante `GET /api/tasks` con la sesión de Frog.
 
 ## Estados, fallos y configuración
 

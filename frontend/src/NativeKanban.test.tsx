@@ -17,14 +17,11 @@ it("adds authorized native cards and keeps authentication on in-page detail navi
   }})));
   render(<RunsPage />);
   await waitFor(() => expect((screen.getByRole("button", {name: "Nueva tarea"}) as HTMLButtonElement).disabled).toBe(false));
-  expect(screen.queryByText("Native pagination")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "Nueva tarea"}));
-  fireEvent.change(screen.getByLabelText("Token de cliente nativo"), {target: {value: "native-secret"}});
-  fireEvent.click(screen.getByRole("button", {name: "Conectar cliente"}));
   const card = await screen.findByRole("link", {name: /Native pagination/});
   fireEvent.click(card);
   await screen.findByRole("heading", {name: /Detalle de ejecución/});
-  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) => url === "/api/executions/ex_1" && (init?.headers as Record<string,string>)?.Authorization === "Bearer native-secret")).toBe(true));
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url, init]) => url === "/api/executions/ex_1" && init?.credentials === "same-origin" && !(init?.headers as Record<string,string>)?.Authorization)).toBe(true));
   expect(window.location.href).not.toContain("secret");
-  expect(localStorage.getItem("native-secret")).toBeNull();
+  expect(screen.queryByLabelText("Token de cliente nativo")).toBeNull();
 });

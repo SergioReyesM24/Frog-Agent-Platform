@@ -12,6 +12,7 @@ from fastapi.openapi.utils import get_openapi
 
 from app.native_tasks import NativeTaskRequest
 from app.paths import PROJECT_ROOT
+from app.web.configuration_admin import COOKIE
 from app.web.presentation import frontend_page
 
 CONTRACT_VERSION = "1"
@@ -73,8 +74,10 @@ def documentation_router(*, setup_available: bool, native_enabled: bool) -> APIR
         document["paths"] = {path: operations for path, operations in document["paths"].items()
                              if path in paths}
         document.setdefault("components", {})["securitySchemes"] = {
-            "NativeBearer": {"type": "http", "scheme": "bearer"}}
-        document["security"] = [{"NativeBearer": []}]
+            "NativeBearer": {"type": "http", "scheme": "bearer"},
+            "FrogSession": {"type": "apiKey", "in": "cookie", "name": COOKIE,
+                            "description": "Frog session; writes require a matching Origin header."}}
+        document["security"] = [{"NativeBearer": []}, {"FrogSession": []}]
         document["info"]["x-repository"] = repository_version()
         for path, operations in document["paths"].items():
             for method, operation in operations.items():
