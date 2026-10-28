@@ -365,6 +365,10 @@ def create_app(
                 await operations.cleanup_expired()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    from app.web.documentation import documentation_router
+
+    app.include_router(documentation_router(setup_available=setup_path is not None,
+                                           native_enabled=native_tasks is not None))
     if setup_path is not None:
         app.state.configuration_path = setup_path.resolve()
     if store is not None:

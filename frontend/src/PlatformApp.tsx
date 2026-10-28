@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
-import { Activity, FolderGit2, Moon, Settings2, Sun } from "lucide-react";
+import { Activity, BookOpen, FolderGit2, Moon, Settings2, Sun } from "lucide-react";
+import { DocumentationPage } from "./DocumentationPage";
 import { Setup } from "./setup";
 import { RunsPage } from "./RunsPage";
 import { RepositoriesPage } from "./RepositoriesPage";
 import { SignalBand } from "./SignalBand";
 
-type Section = "runs" | "repositories" | "setup";
+type Section = "runs" | "repositories" | "setup" | "documentation";
 
 function currentSection(): Section {
+  if (window.location.pathname === "/docs") return "documentation";
   if (window.location.pathname === "/setup") return "setup";
   if (window.location.pathname === "/repositories") return "repositories";
   const section = document.getElementById("root")?.getAttribute("data-section");
-  if (section === "setup" || section === "repositories") return section;
+  if (section === "setup" || section === "repositories" || section === "documentation") return section;
   return "runs";
 }
 
@@ -42,6 +44,7 @@ function PlatformApp() {
   }
 
   const page = section === "setup" ? <Setup />
+    : section === "documentation" ? <DocumentationPage />
     : section === "repositories" ? <RepositoriesPage />
       : new URLSearchParams(window.location.search).get("session_id")
         ? <ConversationPage sessionId={new URLSearchParams(window.location.search).get("session_id")!} /> : <RunsPage />;
@@ -68,6 +71,7 @@ function PlatformApp() {
       <nav className="platform-nav" aria-label="Navegación principal">
         <a href="/repositories" aria-current={section === "repositories" ? "page" : undefined}><FolderGit2 aria-hidden="true" />Repositorios<span className="platform-nav-arrow">↗</span></a>
         <a href="/runs" aria-current={section === "runs" ? "page" : undefined}><Activity aria-hidden="true" />Ejecuciones<span className="platform-nav-arrow">↗</span></a>
+        <a href="/docs" aria-current={section === "documentation" ? "page" : undefined}><BookOpen aria-hidden="true" />Documentación<span className="platform-nav-arrow">↗</span></a>
         {setupAvailable && <a href="/setup" aria-current={section === "setup" ? "page" : undefined}><Settings2 aria-hidden="true" />Configuración<span className="platform-nav-arrow">↗</span></a>}
       </nav>
     </aside>

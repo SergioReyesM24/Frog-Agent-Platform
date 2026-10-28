@@ -9,7 +9,7 @@ _STATIC_ROOT = Path(__file__).with_name("static")
 
 
 def frontend_page(
-    *, setup_available: bool = True, section: Literal["runs", "setup", "repositories"] = "runs"
+    *, setup_available: bool = True, section: Literal["runs", "setup", "repositories", "documentation"] = "runs"
 ) -> HTMLResponse:
     """Serve Vite's single entry for every page in the application."""
     index = _STATIC_ROOT / "index.html"

@@ -47,6 +47,11 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
         manifest[exported_name] = hashlib.sha256(content).hexdigest()
+    # Included under app/ so container images retain the matching source identity
+    # even when the clean export deliberately omits .git and private history.
+    build_info = json.dumps({"source_revision": revision}, indent=2) + "\n"
+    (destination / "app" / "build-info.json").write_text(build_info, encoding="utf-8")
+    manifest["app/build-info.json"] = hashlib.sha256((destination / "app/build-info.json").read_bytes()).hexdigest()
     (destination / "README.md").write_text(
         "# Frog Agent Platform — review candidate\n\n"
         "Self-hosted developer preview, 0.1.0-alpha.1, MIT core. Unpublished.\n\n"

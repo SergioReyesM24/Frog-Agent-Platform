@@ -112,6 +112,16 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
     """Build the opt-in native task API around its concrete control-plane service."""
     router = APIRouter()
 
+    @router.get("/api/tasks/options")
+    def admission_options(request: Request):
+        _bearer_token(request, service)
+        return service.admission_options()
+
+    @router.get("/api/tasks")
+    def list_tasks(request: Request):
+        _bearer_token(request, service)
+        return service.list_executions()
+
     @router.post(
         "/api/tasks",
         status_code=202,

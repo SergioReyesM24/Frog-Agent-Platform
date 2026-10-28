@@ -44,6 +44,12 @@ class _NativeTasks:
     def authenticate_token(self, token: str) -> bool:
         return token == "client-secret"
 
+    def admission_options(self):
+        return {"repositories": ["reports-service"], "workflows": ["change"]}
+
+    def list_executions(self):
+        return {"current": [{"execution_id": "execution-123", "status": "QUEUED"}], "recent": []}
+
     def submit(self, request, idempotency_key: str) -> dict[str, object]:
         self.submissions.append((request, idempotency_key))
         if self.submit_error is not None:
@@ -158,6 +164,15 @@ def client(native_tasks):
     app.include_router(native_tasks_router(native_tasks))
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.mark.parametrize("path", ["/api/tasks", "/api/tasks/options"])
+def test_board_endpoints_require_native_token(client, path):
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers={"Authorization": "Bearer wrong"}).status_code == 401
+    response = client.get(path, headers={"Authorization": "Bearer client-secret"})
+    assert response.status_code == 200
+    assert "client-secret" not in response.text
 
 
 def test_submit_authenticates_before_parsing_json(client, native_tasks):

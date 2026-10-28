@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { TaskLauncher } from "./TaskLauncher";
 import { ArrowUpRight, LoaderCircle, RefreshCw } from "lucide-react";
 
 type Run = Record<string, any>;
@@ -13,6 +14,7 @@ const activities = {
   all: "Todas las fuentes de trabajo",
   prs: "Revisiones de PR · GitHub y Bitbucket",
   tickets: "Implementaciones de tickets · Jira y Linear",
+  native: "Tareas nativas",
   audits: "Análisis y correcciones manuales de repositorios",
 } as const;
 type Activity = keyof typeof activities;
@@ -156,6 +158,7 @@ function executionForWorkspace(workspace: Workspace, snapshot: RunSnapshot) {
 
 function matchesActivity(run: Run, activity: Activity) {
   if (activity === "all") return true;
+  if (activity === "native") return run.source === "native_api";
   if (activity === "audits") return run.source === "repository_action";
   return activity === "prs" ? ["github_pr", "bitbucket_pr"].includes(run.source)
     : ["jira", "linear"].includes(run.source);
@@ -175,7 +178,7 @@ function groupExecutions(runs: RunSnapshot) {
     const key = run.execution_id || run.workflow_run_id || run.issue_key;
     if (key && seen.has(String(key))) continue;
     if (key) seen.add(String(key));
-    const identity = [run.source || "default", run.connection_id || "default", runRepository(run), run.external_id || run.issue_key || key].join("\u0000");
+    const identity = [run.source || "default", run.connection_id || "default", runRepository(run), run.external_id || run.issue_key || run.work_item_id || key].join("\u0000");
     groups.set(identity, [...(groups.get(identity) || []), { run, active }]);
   }
   return [...groups.values()].map(entries => {
@@ -238,8 +241,8 @@ function agentAvatar(run: Run) {
 
 function RunCard({ run, view, activity, repository, dateFilter, dateFrom, dateTo }: { run: Run; view: string; activity: Activity; repository: string; dateFilter: DateFilter; dateFrom: string; dateTo: string }) {
   const executions: Run[] = run.execution_history || [];
-  const title = run.display_name || run.workflow_name || run.external_id || run.issue_key || "Ejecución";
-  const context = [run.repository || runRepository(run), run.external_id || run.issue_key].filter(Boolean).join(" · ");
+  const title = run.display_name || run.workflow_name || run.title || run.external_id || run.issue_key || "Ejecución";
+  const context = [run.repository || runRepository(run), run.external_id || run.issue_key || run.work_item_id].filter(Boolean).join(" · ");
   const activityMeta = [agentLabel(run), cardDateLabel(run.started_at), elapsed(run)].filter(Boolean).join(" · ");
   const avatar = agentAvatar(run);
   const status = overallStatus(run);
@@ -286,7 +289,7 @@ function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   });
 }
 
-function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, dateTo, onRefresh }: { run: Run; activity: Activity; repository: string; view: string; dateFilter: DateFilter; dateFrom: string; dateTo: string; onRefresh: () => void }) {
+function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, dateTo, onRefresh, token }: { token: string; run: Run; activity: Activity; repository: string; view: string; dateFilter: DateFilter; dateFrom: string; dateTo: string; onRefresh: () => void }) {
   const [message, setMessage] = useState("");
   const [logsRequested, setLogsRequested] = useState(false);
   const [logs, setLogs] = useState<Run[]>([]);
@@ -313,7 +316,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
     const load = async () => {
       setLogsLoading(true);
       try {
-        const result = await jsonRequest<{ execution_id: string; steps: Run[] }>(`/api/executions/${encodeURIComponent(runId)}/logs`);
+        const result = await jsonRequest<{ execution_id: string; steps: Run[] }>(`/api/executions/${encodeURIComponent(runId)}/logs`, {headers: token ? {Authorization: `Bearer ${token}`} : {}});
         if (!cancelled && result.execution_id === runId) setLogs(result.steps || []);
       } catch (error) { if (!cancelled) setMessage((error as Error).message || "No se pudieron cargar los logs."); }
       finally { if (!cancelled) setLogsLoading(false); }
@@ -321,7 +324,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
     void load();
     const timer = window.setInterval(load, ["QUEUED", "RUNNING"].includes(run.execution_status) ? 1500 : 15000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [logsRequested, runId, run.execution_status]);
+  }, [logsRequested, runId, run.execution_status, token]);
 
   async function workspaceAction(action: string, successMessage: string, discard = false) {
     const query = new URLSearchParams({ source: run.source || "default", connection_id: run.connection_id || "default" });
@@ -364,7 +367,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
       {run.agent_session_id && run.runtime_backend !== "local" && <a className="pr-link" href={`/runs?session_id=${encodeURIComponent(run.agent_session_id)}`}>Continue conversation ↗</a>}
       {externalUrl && <a className="pr-link" href={externalUrl} target="_blank" rel="noopener noreferrer">{run.external_link_label || "Ver tarea"}</a>}
       {activeAgent && <button className="cancel-button" type="button" disabled={run.cancellation_requested} onClick={async () => {
-        try { await jsonRequest(`/api/executions/${encodeURIComponent(runId)}/cancel`, { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest" } }); setMessage("Cancelación solicitada."); onRefresh(); }
+        try { await jsonRequest(`/api/executions/${encodeURIComponent(runId)}/cancel`, { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest", ...(token ? {Authorization: `Bearer ${token}`} : {}) } }); setMessage("Cancelación solicitada."); onRefresh(); }
         catch (error) { setMessage((error as Error).message || "No se pudo solicitar la cancelación."); }
       }}>{run.cancellation_requested ? "Cancelando…" : "Cancelar agente"}</button>}
     </div>
@@ -400,7 +403,9 @@ function RunsPage() {
   const params = new URLSearchParams(window.location.search);
   const storedFilters = savedRunFilters();
   const filterValue = (key: string) => params.has(key) ? params.get(key) || "" : storedFilters.get(key) || "";
-  const executionId = params.get("execution_id");
+  const [executionId, setExecutionId] = useState(params.get("execution_id"));
+  const [nativeToken, setNativeToken] = useState("");
+  const [nativeMessage, setNativeMessage] = useState("");
   const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, filterValue("activity")) ? filterValue("activity") as Activity : "all");
   const [repository, setRepository] = useState(filterValue("repository"));
   const [view, setView] = useState(filterValue("view") === "grouped" ? "grouped" : "individual");
@@ -417,6 +422,23 @@ function RunsPage() {
   const [detailMessage, setDetailMessage] = useState("Cargando…");
   const [updated, setUpdated] = useState("—");
   const [refreshVersion, setRefreshVersion] = useState(0);
+
+  function changeNativeToken(value: string) {
+    setNativeToken(value); setNativeMessage(""); setDetail(null);
+    setSnapshot(previous => ({current: previous.current.filter(run => run.source !== "native_api"), recent: previous.recent.filter(run => run.source !== "native_api")}));
+  }
+  function openExecution(event: MouseEvent<HTMLElement>) {
+    if (!nativeToken || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const anchor = (event.target as Element).closest<HTMLAnchorElement>("a[href]");
+    if (!anchor || anchor.origin !== window.location.origin || anchor.pathname !== "/runs") return;
+    event.preventDefault(); window.history.pushState(null, "", anchor.href);
+    setExecutionId(new URL(anchor.href).searchParams.get("execution_id")); setDetail(null);
+  }
+  useEffect(() => {
+    const back = () => {setExecutionId(new URLSearchParams(window.location.search).get("execution_id")); setDetail(null);};
+    window.addEventListener("popstate", back); return () => window.removeEventListener("popstate", back);
+  }, []);
+  const launcher = <TaskLauncher token={nativeToken} onToken={changeNativeToken} onCreated={() => setRefreshVersion(version => version + 1)} />;
 
   function updateUrl(nextActivity = activity, nextRepository = repository, nextView = view, nextDateFilter = dateFilter, nextDateFrom = dateFrom, nextDateTo = dateTo) {
     const url = new URL(window.location.href);
@@ -461,8 +483,15 @@ function RunsPage() {
         const [healthResult, runResult, workspaceResult] = await Promise.all([
           jsonRequest<{ status: string }>("/api/health"), jsonRequest<RunSnapshot>("/api/runs"), jsonRequest<Workspace[]>("/api/workspaces"),
         ]);
+        if (nativeToken) {
+          try {
+            const native = await jsonRequest<RunSnapshot>("/api/tasks", {headers: {Authorization: `Bearer ${nativeToken}`}});
+            for (const group of ["current", "recent"] as const) runResult[group].push(...native[group].map(run => ({...run, started_at: run.started_at || run.created_at})));
+            if (!stopped) setNativeMessage("");
+          } catch { if (!stopped) setNativeMessage("No se pudieron actualizar las tareas nativas. Comprueba el token o vuelve a conectar el cliente."); }
+        }
         let detailResult: Run | null = null;
-        if (executionId) detailResult = await jsonRequest<Run>(`/api/executions/${encodeURIComponent(executionId)}`);
+        if (executionId) detailResult = await jsonRequest<Run>(`/api/executions/${encodeURIComponent(executionId)}`, {headers: nativeToken ? {Authorization: `Bearer ${nativeToken}`} : {}});
         if (stopped) return;
         setHealth(healthResult.status === "ok" ? "Servicio activo" : "Servicio detenido");
         setSnapshot(runResult);
@@ -475,11 +504,12 @@ function RunsPage() {
     };
     void refresh();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [executionId, refreshVersion]);
+  }, [executionId, refreshVersion, nativeToken]);
 
-  if (executionId) return <main className="shell run-detail-page">
+  if (executionId) return <main className="shell run-detail-page" onClick={openExecution}>
+    {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIÓN</span><h1>Detalle de ejecución<span className="heading-accent">.</span></h1><p className="muted">Consulta los pasos, resultados y evidencias de esta tarea.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
-    {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
+    {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} token={nativeToken} /> : <p className="muted" role="status">{detailMessage}</p>}
   </main>;
 
   const currentCount = filtered.current.length;
@@ -488,7 +518,8 @@ function RunsPage() {
   const boardCount = grouped ? grouped.length : currentCount + recentCount;
   const laneRunItems = (lane: Lane) => laneEntries[lane].length ? laneEntries[lane].map((run, index) => <RunCard key={run.execution_id || run.workflow_run_id || `${run.issue_key}-${index}`} run={run} view={view} activity={activity} repository={repository} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} />) : <p className="empty">Sin ejecuciones en este estado</p>;
 
-  return <main className="shell">
+  return <main className="shell" onClick={openExecution}>
+    {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIONES</span><h1>Tu código, en movimiento<span className="heading-accent">.</span></h1><p className="muted">Sigue cada tarea. Entiende cada paso. Controla el resultado.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
     <div className="activity-toolbar">
       <div className="activity-filter" role="group" aria-label="Filtrar por tipo de trabajo">{Object.entries(activities).map(([key, title]) => {

@@ -107,6 +107,10 @@ class WorkflowRouter:
             return configured
         return self._default
 
+    def configured_types(self, source: str) -> list[str]:
+        """Published aliases only; the default is not an admission permission."""
+        return sorted(self._by_source_and_type.get(source, {}))
+
     def require_source_and_type(self, source: str, item_type: str) -> WorkflowRoute:
         """Resolve an explicit route without inheriting the default workflow."""
         configured = self._by_source_and_type.get(source, {}).get(item_type)

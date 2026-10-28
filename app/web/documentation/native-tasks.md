@@ -1,0 +1,69 @@
+# Lanzar tareas con los agentes de Frog
+
+Esta documentación está incluida en tu copia de Frog. Describe el contrato **1** de la API nativa, no una API para definir modelos o proveedores nuevos. El workflow seleccionado utiliza los agentes configurados por el operador.
+
+## Versión de la documentación
+
+La página muestra la revisión Git de la instalación o la revisión embebida en la copia exportada. Una copia sin metadatos muestra «Revisión no disponible», sin atribuirle una versión inventada. El SHA-256 del documento y del esquema permite identificar su contenido incluso sin Git. Conserva esta documentación con la misma revisión del código; no depende de un sitio web con la versión más reciente.
+
+## Antes de empezar
+
+El operador debe configurar `native_api` con un token propio, un scope y los repositorios permitidos; publicar aliases de workflow en `routing.by_source_and_type.native_api`; y aplicar la configuración. La API nativa requiere el runtime Docker y una imagen con las herramientas y CLI del workflow. La interfaz puede abrirse sin Docker, pero este recorrido no ejecuta tareas con runtime local.
+
+En el Kanban, abre **Nueva tarea**, conecta con el token de cliente nativo y selecciona repositorio y workflow. Escribe título e instrucciones y pulsa **Lanzar tarea**. La aceptación pone la tarea en cola; no significa que haya terminado ni que se haya publicado una PR. El navegador conserva el token solo en memoria hasta recargar la página o cerrar la conexión. No usa almacenamiento local, cookies ni parámetros URL para guardarlo. El token administrativo y los tokens de runners son credenciales distintas y no sustituyen al de cliente nativo.
+
+## Autenticación y opciones permitidas
+
+Todos los endpoints siguientes requieren `Authorization: Bearer <token-del-cliente>`. Consulta `GET /api/tasks/options` para obtener los aliases permitidos de `repositories` y `workflows`. No se devuelven credenciales ni rutas internas de workflows. La API está deshabilitada si la instalación no ha configurado la admisión nativa.
+
+## Crear una tarea y su primera ejecución
+
+```sh
+curl "$FROG_URL/api/tasks" \
+  -H "Authorization: Bearer $FROG_NATIVE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: solicitud-paginacion-001' \
+  --data '{"title":"Añadir paginación","instructions":"Implementa y prueba paginación en informes.","repository":"reports-service","workflow":"change"}'
+```
+
+`POST /api/tasks` devuelve **202 Accepted** después de persistir la admisión:
+
+```json
+{"task_id":"nt_…","execution_id":"…","status":"QUEUED","attempt":1}
+```
+
+El body admite únicamente `title` (1–300 caracteres), `instructions` (1–100000), `repository` y `workflow` (1–200 cada uno). Los textos se recortan y no pueden quedar vacíos. El body completo está limitado a 128 KiB. Los aliases deben estar publicados en esa instalación; no se aceptan URLs Git, archivos de workflow, comandos, modelos, tokens ni variables de entorno arbitrarios.
+
+`Idempotency-Key` es obligatoria para crear y reintentar: entre 1 y 128 caracteres ASCII imprimibles tras recortar extremos. Repite **la misma clave y el mismo body** si se pierde la respuesta; recibirás la misma admisión durable, sin otra tarea ni otro runtime. La misma clave con un body diferente devuelve 409. Una clave nueva es trabajo nuevo. El formulario conserva la clave cuando falla una petición y el contenido no cambia; tras recargar, un resultado incierto debe comprobarse en el tablero antes de reenviar como tarea nueva.
+
+## Consultar, cancelar y reintentar
+
+| Método y endpoint | Resultado |
+| --- | --- |
+| `GET /api/tasks/options` | Aliases autorizados de repositorios y workflows |
+| `GET /api/tasks` | Tarjetas de ejecuciones nativas del scope/repositorios autorizados; hasta 100 actuales y 100 recientes |
+| `GET /api/tasks/{task_id}` | Tarea y su historial de intentos |
+| `GET /api/executions/{execution_id}` | Estado, workflows, validación, publicación y reportes durables |
+| `GET /api/executions/{execution_id}/logs` | Logs por paso |
+| `POST /api/executions/{execution_id}/cancel` | Solicitar cancelación de trabajo en cola o activo |
+| `POST /api/tasks/{task_id}/executions` | Nuevo intento explícito cuando el anterior es terminal; requiere clave nueva y body vacío o `{}` |
+
+Una repetición del POST de creación no crea un nuevo intento. Repetir una clave de reintento devuelve ese mismo intento. Las listas públicas del dashboard siguen omitiendo tareas nativas; el Kanban añade las tarjetas autorizadas mediante `GET /api/tasks` al conectar el cliente.
+
+## Estados, fallos y configuración
+
+Estados de ejecución: `QUEUED`, `RUNNING`, `SUCCESS`, `FAILED`, `CANCELLED`, `INTERRUPTED`. Revisa también validación y publicación: `SUCCESS` no garantiza una PR. La publicación depende del workflow y del forge configurado; Frog no fusiona automáticamente.
+
+| HTTP | Significado |
+| --- | --- |
+| 401 | Token ausente o incorrecto |
+| 403 | Scope o repositorio no autorizado |
+| 404 | Tarea/ejecución inexistente o API nativa deshabilitada |
+| 409 | Conflicto de idempotencia o intento aún activo |
+| 413 | Body superior a 128 KiB |
+| 422 | Body, clave o alias inválido |
+| 503 | Admisión pausada al aplicar configuración o preflight no disponible |
+
+Durante Aplicar, Frog espera al trabajo actual conservando sus credenciales. Una admisión nueva puede recibir 503 con `Retry-After`; reintenta con la misma clave. Este contrato conserva el límite actual de un scope nativo y un proceso/réplica de control plane. Las tareas usan los mecanismos existentes de persistencia, recuperación y limpieza por identidad de runtime.
+
+El esquema JSON de creación se ofrece en esta página; cuando la API está habilitada se puede descargar su OpenAPI desde `/api/documentation/native-tasks/openapi.json`. La documentación y el esquema JSON siguen disponibles antes de configurar el servicio.

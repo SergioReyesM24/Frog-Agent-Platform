@@ -4,6 +4,10 @@
 
 ## Alcance
 
+Actualización 28/10/2026: el Kanban admite tareas mediante estos mismos endpoints, con token nativo solo en memoria, sin ampliar permisos administrativos. `GET /api/tasks/options` publica aliases autorizados y `GET /api/tasks` devuelve hasta 100 tarjetas activas y 100 recientes filtradas por scope y repositorios. No retorna specs, errores internos ni metadatos de runtime. Las listas públicas heredadas siguen omitiendo tareas nativas. No se añade un Protocol ni otro dispatcher.
+
+La documentación distribuida vive en `app/web/documentation/native-tasks.md` y se presenta en `/docs`. El esquema de creación procede de `NativeTaskRequest`, y OpenAPI de las rutas instaladas. Se comparó una web externa con un selector de versiones frente a documentación embebida; se elige la segunda para conservar la correspondencia sin infraestructura ni sincronización externa. Se identifican contrato, revisión de fuente y hash de documento/esquema. El exportador inserta `app/build-info.json` con la revisión seleccionada para conservarla también al copiar `app/` a una imagen sin `.git`. Un checkout usa su SHA y señala cambios locales; sin metadatos se declara desconocido, sin atribuirle un SHA ficticio.
+
 El cliente crea una tarea y solicita su primera ejecución en una sola operación. La tarea usa un repositorio y un workflow configurados en el servidor, y agentes ya configurados. El cliente recibe una identidad durable, consulta el progreso y el resultado y puede cancelar una ejecución.
 
 La entrada es `native_api`, no una identidad Jira, Linear o de otra fuente externa. No se incluye configuración/creación de agentes, gestión de credenciales, edición de tareas sin ejecutar, cola administrable ni un tablero de ticketing completo.

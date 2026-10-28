@@ -132,6 +132,13 @@ class NativeTasks:
     def authenticate_token(self, token: str) -> bool:
         return secrets.compare_digest(token.encode("utf-8"), self._token.encode("utf-8"))
 
+    def admission_options(self) -> dict[str, Any]:
+        return {"repositories": sorted(self.repositories),
+                "workflows": self._router.configured_types("native_api")}
+
+    def list_executions(self) -> dict[str, list[dict[str, Any]]]:
+        return self.store.list_native_task_cards(self.scope, self.repositories)
+
     def can_access_execution(self, row: Mapping[str, Any]) -> bool:
         spec = row.get("spec")
         return (

@@ -2770,6 +2770,29 @@ class RunStore:
             "executions": attempts,
         }
 
+    def list_native_task_cards(self, scope: str, repositories: frozenset[str]) -> dict[str, list[dict[str, Any]]]:
+        """Bounded board projection; never return specs, credentials or runtime metadata."""
+        query = select(
+            _task_executions.c.execution_id, _task_executions.c.work_item_id,
+            _task_executions.c.source, _task_executions.c.connection_id,
+            _task_executions.c.status, _task_executions.c.attempt,
+            _task_executions.c.created_at, _task_executions.c.started_at,
+            _task_executions.c.finished_at,
+            _work_items.c.title, _work_items.c.repository.label("repository_key"),
+        ).join(_work_items, _work_items.c.id == _task_executions.c.work_item_db_id).where(
+            _task_executions.c.source == "native_api",
+            _task_executions.c.connection_id == scope,
+            _work_items.c.repository.in_(repositories),
+        )
+        active = _task_executions.c.status.in_(("QUEUED", "RUNNING"))
+        with self._engine.connect() as connection:
+            return {
+                group: [dict(row) for row in connection.execute(
+                    query.where(condition).order_by(_task_executions.c.created_at.desc()).limit(100)
+                ).mappings()]
+                for group, condition in (("current", active), ("recent", ~active))
+            }
+
     def list_native_pending(self, scope: str) -> list[dict[str, Any]]:
         """List native attempts needing dispatch or runtime cleanup for one scope."""
         with self._engine.connect() as connection:

@@ -130,6 +130,26 @@ def service_setup(tmp_path, monkeypatch):
     store.close()
 
 
+def test_board_uses_persisted_admissions_and_filters_scope_and_repository(service_setup):
+    service = service_setup.service
+    from app.native_tasks import NativeTaskRequest
+
+    assert service.admission_options() == {"repositories": ["reports-service"], "workflows": ["change"]}
+    request = NativeTaskRequest(title="Board test", instructions="Implement safely", repository="reports-service", workflow="change")
+    admission = service.submit(request, "board-test-key")
+    cards = service.list_executions()
+    assert cards["current"][0]["execution_id"] == admission["execution_id"]
+    assert cards["current"][0]["title"] == "Board test"
+    assert "spec" not in cards["current"][0]
+    assert "runtime_metadata" not in cards["current"][0]
+    assert service_setup.store.list_native_task_cards("other", service.repositories) == {"current": [], "recent": []}
+    assert service_setup.store.list_native_task_cards(service.scope, frozenset({"other"})) == {"current": [], "recent": []}
+    service_setup.store.finish_task_execution(admission["execution_id"], "FAILED", error="private detail")
+    assert service.list_executions()["current"] == []
+    assert service.list_executions()["recent"][0]["status"] == "FAILED"
+    assert "private detail" not in str(service.list_executions())
+
+
 @pytest.mark.parametrize(
     ("settings", "environment", "message"),
     [
