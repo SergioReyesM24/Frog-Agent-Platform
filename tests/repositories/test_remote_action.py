@@ -327,8 +327,9 @@ class _Agent:
         return AgentResult(True, 0, text, "", text)
 
 
+@pytest.mark.parametrize("action", ["code-review", "custom-" + "a" * 32])
 def test_worker_analysis_is_read_only_and_reports_the_resolved_revision(
-    tmp_path, remote_git, monkeypatch
+    tmp_path, remote_git, monkeypatch, action
 ):
     from app.repository_action_runner import execute_repository_action
     from app.runtime.events import RunnerEventEmitter
@@ -338,7 +339,7 @@ def test_worker_analysis_is_read_only_and_reports_the_resolved_revision(
         "app.repository_action_runner.create_configured_agents",
         lambda *args, **kwargs: {"reviewer": _Agent()},
     )
-    request = _worker_request(tmp_path, remote)
+    request = _worker_request(tmp_path, remote, action=action)
     result = execute_repository_action(
         request, tmp_path / "cancel", RunnerEventEmitter("event-token", request.execution.execution_id)
     )

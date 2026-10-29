@@ -83,7 +83,7 @@ export function ConversationPage({ sessionId }: { sessionId: string }) {
       {session?.resume_unavailable_reason && <p className="conversation-unavailable" role="status"><strong>No se puede reanudar esta conversación</strong><span>{unavailable[session.resume_unavailable_reason] || session.resume_unavailable_reason}</span></p>}
       {error && <p className="conversation-error" role="alert">{error}</p>}
     </section><aside className="conversation-console panel" aria-label="Detalles de ejecución">
-      <h2>Actividad y ejecuciones</h2>{session?.executions.map(turn => <section key={turn.execution_id}>
+      <h2>Actividad y ejecuciones</h2><div className="conversation-console-scroll" role="region" aria-label="Actividad y ejecuciones" tabIndex={0}>{session?.executions.map(turn => <section key={turn.execution_id}>
         <h3><a href={`/runs?execution_id=${encodeURIComponent(turn.execution_id)}`}>{turn.status} · {turn.runtime_backend}</a></h3>
         <p className="muted">Tests: {turn.validation_status}</p>
         {session.activity.filter(activity => activity.execution_id === turn.execution_id).map((activity, index) => <div key={index}>
@@ -101,7 +101,7 @@ export function ConversationPage({ sessionId }: { sessionId: string }) {
         }}><summary>Console · logs y resultados</summary>
           {logs[turn.execution_id]?.map((step, index) => <div key={index}><h4>{step.step_id} · {step.status}</h4><pre>{step.stdout || "Sin salida"}</pre>{step.stderr && <pre>{step.stderr}</pre>}</div>)}
         </details>
-      </section>)}
+      </section>)}</div>
     </aside></div>
   </main>;
 }

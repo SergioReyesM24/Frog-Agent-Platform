@@ -32,6 +32,7 @@ describe("ConversationPage", () => {
     expect(screen.getByText("Implemented the change")).toBeTruthy();
     expect(screen.getAllByRole("link", { name: /Ver ejecución/ })[0].getAttribute("href")).toContain("execution_id=execution-1");
     expect(screen.getByText("Console · logs y resultados")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Actividad y ejecuciones" }).tabIndex).toBe(0);
   });
 
   it("posts the follow-up and disables repeated sends while pending", async () => {

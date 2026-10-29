@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { TaskLauncher } from "./TaskLauncher";
+import { SearchSelect } from "./SearchControls";
 import { ArrowUpRight, LoaderCircle, RefreshCw } from "lucide-react";
 
 type Run = Record<string, any>;
@@ -11,11 +12,11 @@ type DateWindow = { start: number; end: number };
 const runFiltersStorageKey = "frog-runs-filters";
 
 const activities = {
-  all: "Todas las fuentes de trabajo",
-  prs: "Revisiones de PR · GitHub y Bitbucket",
-  tickets: "Implementaciones de tickets · Jira y Linear",
+  all: "Todas",
+  prs: "Revisiones de PR",
+  tickets: "Tickets",
   native: "Tareas nativas",
-  audits: "Análisis y correcciones manuales de repositorios",
+  audits: "Análisis",
 } as const;
 type Activity = keyof typeof activities;
 const statusAppearance: Record<string, string> = {
@@ -427,6 +428,8 @@ function RunsPage() {
     if (!nativeAccess || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const anchor = (event.target as Element).closest<HTMLAnchorElement>("a[href]");
     if (!anchor || anchor.origin !== window.location.origin || anchor.pathname !== "/runs") return;
+    // Conversation routing belongs to PlatformApp, outside this execution detail view.
+    if (new URL(anchor.href).searchParams.has("session_id")) return;
     event.preventDefault(); window.history.pushState(null, "", anchor.href);
     setExecutionId(new URL(anchor.href).searchParams.get("execution_id")); setDetail(null);
   }
@@ -515,26 +518,22 @@ function RunsPage() {
   const laneRunItems = (lane: Lane) => laneEntries[lane].length ? laneEntries[lane].map((run, index) => <RunCard key={run.execution_id || run.workflow_run_id || `${run.issue_key}-${index}`} run={run} view={view} activity={activity} repository={repository} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} />) : <p className="empty">Sin ejecuciones en este estado</p>;
 
   return <main className="shell" onClick={openExecution}>
-    <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIONES</span><h1>Tu código, en movimiento<span className="heading-accent">.</span></h1><p className="muted">Sigue cada tarea. Entiende cada paso. Controla el resultado.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
+    <div className="compact-heading"><h1 className="eyebrow">WORKSPACE / EJECUCIONES</h1><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
     {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     <div className="activity-toolbar">
-      <div className="activity-filter" role="group" aria-label="Filtrar por tipo de trabajo">{Object.entries(activities).map(([key, title]) => {
-        const count = snapshot.current.concat(snapshot.recent).filter(run => matchesActivity(run, key as Activity) && (!repository || runRepository(run) === repository) && (dateFilter === "all" || isInDateWindow(run, selectedDateWindow))).length;
-        return <button key={key} type="button" aria-pressed={activity === key} onClick={() => { setActivity(key as Activity); updateUrl(key as Activity); }}>{title.split(" · ")[0]} <span>{count}</span></button>;
-      })}</div>
-      <label className="repository-board-filter">Repositorio <select value={repository} onChange={event => { setRepository(event.target.value); updateUrl(activity, event.target.value); }}><option value="">Todos los repositorios</option>{repositoryNames.map(name => <option value={name} key={name}>{name}</option>)}</select></label>
-      <label className="date-board-filter">Fecha <select value={dateFilter} onChange={event => { const next = event.target.value as DateFilter; setDateFilter(next); updateUrl(activity, repository, view, next); }}>
-        <option value="all">Todas las fechas</option><option value="today">Hoy</option><option value="yesterday">Ayer</option><option value="last7">Últimos 7 días</option><option value="day">Día concreto</option><option value="range">Rango de fechas</option>
-      </select></label>
+      <SearchSelect label="Tipo de trabajo" value={activity} onChange={next => { setActivity(next as Activity); updateUrl(next as Activity); }} options={Object.entries(activities).map(([value, label]) => ({value, label}))} />
+      <SearchSelect label="Repositorio" value={repository} onChange={next => { setRepository(next); updateUrl(activity, next); }} options={[{value: "", label: "Todos los repositorios"}, ...repositoryNames.map(name => ({value: name, label: name}))]} />
+      <SearchSelect label="Fecha" value={dateFilter} onChange={next => { setDateFilter(next as DateFilter); updateUrl(activity, repository, view, next as DateFilter); }} options={[
+        {value: "all", label: "Todas las fechas"}, {value: "today", label: "Hoy"}, {value: "yesterday", label: "Ayer"}, {value: "last7", label: "Últimos 7 días"}, {value: "day", label: "Día concreto"}, {value: "range", label: "Rango de fechas"},
+      ]} />
+      <SearchSelect label="Agrupar por" value={view} onChange={next => { setView(next); updateUrl(activity, repository, next); }} options={[{value: "individual", label: "Sin agrupar"}, {value: "grouped", label: "Ticket o PR"}]} />
       {dateFilter === "day" && <label className="date-board-filter">Día <input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); updateUrl(activity, repository, view, dateFilter, event.target.value, dateTo); }} /></label>}
       {dateFilter === "range" && <div className="date-range-fields"><label>Desde <input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); updateUrl(activity, repository, view, dateFilter, event.target.value, dateTo); }} /></label><label>Hasta <input type="date" value={dateTo} onChange={event => { setDateTo(event.target.value); updateUrl(activity, repository, view, dateFilter, dateFrom, event.target.value); }} /></label></div>}
-      <div className="board-view-toggle" role="group" aria-label="Agrupar ejecuciones"><button type="button" aria-pressed={view === "individual"} onClick={() => { setView("individual"); updateUrl(activity, repository, "individual"); }}>Individual</button><button type="button" aria-pressed={view === "grouped"} onClick={() => { setView("grouped"); updateUrl(activity, repository, "grouped"); }}>Por ticket o PR</button></div>
-      <p className="meta">{activities[activity]}</p>
       {dateFilterIncomplete && <p className="meta date-filter-note" role="status">{dateFilter === "range" ? "Elige un rango válido: la fecha final debe ser igual o posterior a la inicial." : "Elige una fecha válida para filtrar."}</p>}
     </div>
-    <div className="overview"><div className="stat"><span className="stat-index">01 / ACTIVIDAD</span><strong>{currentCount}</strong><span>En curso</span></div><div className="stat"><span className="stat-index">02 / HISTORIAL</span><strong>{recentCount}</strong><span>Recientes</span></div><div className="stat"><span className="stat-index">03 / SINCRONIZACIÓN</span><strong>{updated}</strong><span>Última actualización</span></div></div>
+    <dl className="execution-summary" aria-label="Resumen de ejecuciones"><div><dt>En curso</dt><dd>{currentCount}</dd></div><div><dt>Recientes</dt><dd>{recentCount}</dd></div><div><dt>Última actualización</dt><dd>{updated}</dd></div></dl>
     <section aria-labelledby="board-title"><div className="section-heading board-heading"><div><h2 id="board-title">Tablero de agentes</h2><p className="meta">El estado de cada ejecución, de un vistazo.</p></div><span className="meta" role="status">{boardCount}{view === "grouped" ? (boardCount === 1 ? " elemento agrupado" : " elementos agrupados") : (boardCount === 1 ? " ejecución" : " ejecuciones")} · Historial reciente: hasta 20</span></div>
-      <div className="kanban-board" tabIndex={0} role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">{lanes.map(lane => <section className="kanban-column" data-lane={lane.id} key={lane.id}><div className="kanban-heading"><h3><span className="lane-dot" />{lane.title}</h3><span className="lane-count">{laneEntries[lane.id].length}</span></div><p className="kanban-description">{lane.description}</p><div className="runs">{laneRunItems(lane.id)}</div></section>)}</div>
+      <div className="kanban-board" tabIndex={0} role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">{lanes.map(lane => <section className="kanban-column" data-lane={lane.id} key={lane.id}><div className="kanban-heading"><h3><span className="lane-dot" />{lane.title}</h3><span className="lane-count">{laneEntries[lane.id].length}</span></div><p className="kanban-description">{lane.description}</p><div className="runs" role="region" aria-label={`Tarjetas: ${lane.title}`} tabIndex={0}>{laneRunItems(lane.id)}</div></section>)}</div>
     </section>
     {!!workspacesFiltered.length && <section aria-labelledby="retained-title"><div className="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span className="meta">Sesiones que puedes reanudar</span></div><div className="runs">{workspacesFiltered.map(workspace => {
       const execution = executionForWorkspace(workspace, snapshot);

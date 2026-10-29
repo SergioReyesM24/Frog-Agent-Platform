@@ -103,11 +103,12 @@ class RepositoryActionStore:
             rows = connection.execute(statement).mappings().all()
         return [self._decode(row) for row in rows]
 
-    def active_action(self, repository: str, action_type: str) -> dict[str, Any] | None:
+    def active_action(self, repository: str, action_type: str, branch: str) -> dict[str, Any] | None:
         with self._engine.connect() as connection:
             row = connection.execute(select(_actions).where(
                 _actions.c.repository == repository,
                 _actions.c.action_type == action_type,
+                _actions.c.payload["base_branch"].as_string() == branch,
                 _actions.c.status.in_(("QUEUED", "RUNNING")),
             ).order_by(_actions.c.created_at.desc()).limit(1)).mappings().first()
         return self._decode(row) if row else None
@@ -147,6 +148,11 @@ class RepositoryActionStore:
                     row["action_type"]
                 ] = dict(row["template"])
         return result
+
+    def delete_analysis_type(self, action_type: str) -> None:
+        """Remove a definition and its overrides, retaining every execution snapshot."""
+        with self._engine.begin() as connection:
+            connection.execute(delete(_templates).where(_templates.c.action_type == action_type))
 
     @staticmethod
     def _row(action: dict[str, Any]) -> dict[str, Any]:

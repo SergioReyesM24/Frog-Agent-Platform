@@ -1,12 +1,11 @@
-.repository-heading { padding: 8px 0 28px; border-bottom: 1px solid var(--line); }
-.repository-heading h1 { margin: 12px 0; }
-.repository-heading h1 span { color: var(--accent); }
 .repository-muted { color: var(--muted); font-size: 12px; line-height: 1.7; }
 .repository-notice { padding: 12px 15px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12px; }
 .repository-notice.error { color: var(--danger); border-color: var(--danger-line); background: var(--danger-soft); }
-.repository-selector { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 24px 0 4px; }
+.repository-selector { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 24px 0 4px; }
+.repository-branch-controls { padding-top: 8px; }
 .repository-selector > label { font-size: 12px; font-weight: 600; }
 .repository-selector > a { margin-left: auto; }
+.repository-selector > .repository-button { min-height: 40px; gap: 6px; }
 .repository-selector select { min-width: 200px; }
 select, input, textarea { color: var(--ink); background: var(--surface-inset); border: 1px solid var(--line-strong); border-radius: 6px; padding: 10px; font: inherit; font-size: 12px; max-width: 100%; }
 select { cursor: pointer; }

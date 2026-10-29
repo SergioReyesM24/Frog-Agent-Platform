@@ -38,7 +38,9 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .conversation-unavailable { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning); }
 .conversation-unavailable span { line-height: 1.55; }
 .conversation-error { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
-.conversation-console { position: sticky; top: 16px; }
+.conversation-console { position: sticky; top: 88px; display: flex; flex-direction: column; max-height: min(720px, calc(100dvh - 104px)); }
+.conversation-console-scroll { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; scrollbar-color: var(--line-strong) var(--surface); }
+.conversation-console-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .conversation-console h2 { padding-bottom: 13px; border-bottom: 1px solid var(--line); font-size: 15px; }
 .conversation-console section { margin-top: 0; padding: 15px 0; border-bottom: 1px solid var(--line); }
 .conversation-console h3 { margin: 0; font-size: 11px; }

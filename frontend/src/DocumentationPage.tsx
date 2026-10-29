@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, ArrowUpRight, Braces, Check, Copy, FileCode2, GitCommitHorizontal } from "lucide-react";
+import { ApiReference, CopyCode } from "./ApiReference";
 import { MarkdownReport } from "./MarkdownReport";
 
 type Schema = {properties?: Record<string, {type?: string; minLength?: number; maxLength?: number}>; required?: string[]};
@@ -37,12 +38,13 @@ export function DocumentationPage() {
     {error && <p className="api-feedback" role="alert">{error}</p>}
     {!document && !error && <p role="status">Cargando documentación…</p>}
     {document && <div className="api-docs-layout">
-      <aside className="api-docs-index"><nav aria-label="En esta guía"><p>EN ESTA GUÍA</p><a href="#overview"><span>01</span>Introducción</a>{sections.map((section, index) => <a href={`#${section.id}`} key={section.id}><span>{String(index + 2).padStart(2, "0")}</span>{section.title}</a>)}<a href="#request-schema"><span>{String(sections.length + 2).padStart(2, "0")}</span>Referencia del body</a></nav>
+      <aside className="api-docs-index"><nav aria-label="En esta guía"><p>EN ESTA GUÍA</p><a href="#overview"><span>01</span>Introducción</a>{sections.map((section, index) => <a href={`#${section.id}`} key={section.id}><span>{String(index + 2).padStart(2, "0")}</span>{section.title}</a>)}{document.native_enabled && <a href="#endpoint-reference"><span>↗</span>Endpoints</a>}<a href="#request-schema"><span>{String(sections.length + 2).padStart(2, "0")}</span>Referencia del body</a></nav>
         <div className="api-docs-export"><FileCode2 size={20} /><strong>Trabaja con el contrato</strong><p>Esquema y rutas de esta versión.</p>{document.native_enabled ? <a href="/api/documentation/native-tasks/openapi.json" download="frog-native-tasks-openapi.json">Descargar OpenAPI <ArrowDownToLine size={14} /></a> : <><span className="api-disabled-label">API pendiente de activar</span><a href="/setup">Configurar API <ArrowUpRight size={14} /></a></>}</div>
       </aside>
       <div className="api-docs-content">
-        <section id="overview" className="api-docs-section api-docs-intro"><span className="api-section-label">INTRODUCCIÓN</span><h2>Una tarea. Un workflow. Tus agentes.</h2><MarkdownReport value={introduction} /><div className="api-endpoint-lead"><span>POST</span><code>/api/tasks</code><small>Crear tarea y primera ejecución</small></div></section>
-        {sections.map(section => <section className="api-docs-section" id={section.id} key={section.id}><MarkdownReport value={section.markdown} /></section>)}
+        <section id="overview" className="api-docs-section api-docs-intro"><span className="api-section-label">INTRODUCCIÓN</span><h2>Una tarea. Un workflow. Tus agentes.</h2><MarkdownReport value={introduction} /><div className="api-endpoint-lead"><span>POST</span><code>/frog/tasks</code><small>Crear tarea y primera ejecución</small></div></section>
+        {sections.map(section => <section className="api-docs-section" id={section.id} key={section.id}><MarkdownReport value={section.markdown} renderCode={(code, language) => <CopyCode code={code} language={language} />} /></section>)}
+        {document.native_enabled && <ApiReference />}
         <section className="api-docs-section" id="request-schema">
           <div className="api-schema-heading"><div><span className="api-section-label">REFERENCIA</span><h2>Body de creación</h2><p>Campos admitidos por esta versión del contrato.</p></div><Braces size={26} /></div>
           <div className="api-schema"><div className="api-schema-toolbar"><div className="api-view-switch" role="group" aria-label="Vista del esquema"><button type="button" aria-pressed={schemaView === "fields"} onClick={() => setSchemaView("fields")}>Campos</button><button type="button" aria-pressed={schemaView === "json"} onClick={() => setSchemaView("json")}>JSON</button></div><span>application/json</span>{schemaView === "json" && <button className="api-copy" type="button" onClick={() => void copySchema()}>{copyMessage === "Copiado" ? <Check size={14} /> : <Copy size={14} />}Copiar esquema</button>}</div>

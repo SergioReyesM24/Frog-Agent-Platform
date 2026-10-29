@@ -21,6 +21,21 @@ function Picker({ onChange = vi.fn() }: { onChange?: (value: string) => void }) 
   return <SearchSelect label="Repositorio" value={value} options={options} onChange={next => { setValue(next); onChange(next); }} />;
 }
 describe("Search controls", () => {
+  it("opens from the search bar or arrow, but not the label or surrounding field", () => {
+    render(<Picker />);
+    const input = screen.getByRole("combobox", {name: "Repositorio"});
+    fireEvent.click(screen.getByText("Repositorio", {selector: "label"}));
+    fireEvent.click(input.closest(".search-select")!);
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    fireEvent.click(input);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    fireEvent.keyDown(input, {key: "Escape"});
+    fireEvent.click(screen.getByRole("button", {name: "Mostrar opciones de Repositorio"}));
+    expect(screen.getByRole("listbox")).toBeTruthy();
+  });
+
   it("filters by name, ID and description without changing the selection until confirmed", () => {
     const changed = vi.fn();
     render(<Picker onChange={changed} />);

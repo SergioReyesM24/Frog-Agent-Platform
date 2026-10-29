@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 RepositoryActionType = Literal[
     "code-review",
@@ -15,7 +15,7 @@ RepositoryActionType = Literal[
     "flaky-tests",
     "ci-optimization",
     "corrections",
-]
+] | Annotated[str, StringConstraints(pattern=r"^custom-[0-9a-f]{32}$")]
 
 
 class RepositoryActionExecutionSpec(BaseModel):

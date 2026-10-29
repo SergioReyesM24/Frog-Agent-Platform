@@ -31,7 +31,7 @@ function InlineMarkdown({ source, depth = 0 }: { source: string; depth?: number 
   return <>{output.map((part, index) => <Fragment key={index}>{part}</Fragment>)}</>;
 }
 
-function MarkdownReport({ value }: { value: string }) {
+function MarkdownReport({ value, renderCode }: { value: string; renderCode?: (code: string, language: string) => ReactNode }) {
   const lines = value.replace(/\r\n?/g, "\n").replace(/([.!?])(?=#{1,6}\s)/g, "$1\n\n").split("\n");
   const blocks: ReactNode[] = [];
   const isList = (line: string) => /^\s*(?:[-+*]|\d+[.)])\s+/.test(line);
@@ -46,7 +46,7 @@ function MarkdownReport({ value }: { value: string }) {
       index++;
       while (index < lines.length && !new RegExp(`^\\s{0,3}${fence[1][0]}{${fence[1].length},}\\s*$`).test(lines[index])) code.push(lines[index++]);
       if (index < lines.length) index++;
-      blocks.push(<pre key={`code-${index}`}><code>{code.join("\n")}</code></pre>);
+      blocks.push(<Fragment key={`code-${index}`}>{renderCode ? renderCode(code.join("\n"), fence[2].trim()) : <pre><code>{code.join("\n")}</code></pre>}</Fragment>);
       continue;
     }
     const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);

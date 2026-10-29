@@ -14,19 +14,19 @@ En el Kanban, abre **Nueva tarea**, selecciona repositorio/workflow y escribe t�
 
 ## Autenticación y opciones permitidas
 
-Los clientes externos usan `Authorization: Bearer <token-del-cliente>`. La interfaz usa automáticamente la cookie HttpOnly de la sesión de Frog; las escrituras con sesión requieren un `Origin` coincidente con la instalación. Se siguen aplicando las restricciones de scope, repositorio y workflow. No se permite el acceso anónimo. Consulta `GET /api/tasks/options` para obtener los aliases permitidos de `repositories` y `workflows`. No se devuelven credenciales ni rutas internas de workflows. La API está deshabilitada si la instalación no ha configurado la admisión nativa.
+Los clientes externos usan `Authorization: Bearer <token-del-cliente>`. La interfaz usa automáticamente la cookie HttpOnly de la sesión de Frog; las escrituras con sesión requieren un `Origin` coincidente con la instalación. Se siguen aplicando las restricciones de scope, repositorio y workflow. No se permite el acceso anónimo. Consulta `GET /frog/tasks/options` para obtener los aliases permitidos de `repositories` y `workflows`. No se devuelven credenciales ni rutas internas de workflows. La API está deshabilitada si la instalación no ha configurado la admisión nativa.
 
 ## Crear una tarea y su primera ejecución
 
 ```sh
-curl "$FROG_URL/api/tasks" \
+curl "$FROG_URL/frog/tasks" \
   -H "Authorization: Bearer $FROG_NATIVE_TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: solicitud-paginacion-001' \
   --data '{"title":"Añadir paginación","instructions":"Implementa y prueba paginación en informes.","repository":"reports-service","workflow":"change"}'
 ```
 
-`POST /api/tasks` devuelve **202 Accepted** después de persistir la admisión:
+`POST /frog/tasks` devuelve **202 Accepted** después de persistir la admisión:
 
 ```json
 {"task_id":"nt_…","execution_id":"…","status":"QUEUED","attempt":1}
@@ -40,15 +40,15 @@ El body admite únicamente `title` (1–300 caracteres), `instructions` (1–100
 
 | Método y endpoint | Resultado |
 | --- | --- |
-| `GET /api/tasks/options` | Aliases autorizados de repositorios y workflows |
-| `GET /api/tasks` | Tarjetas de ejecuciones nativas del scope/repositorios autorizados; hasta 100 actuales y 100 recientes |
-| `GET /api/tasks/{task_id}` | Tarea y su historial de intentos |
-| `GET /api/executions/{execution_id}` | Estado, workflows, validación, publicación y reportes durables |
-| `GET /api/executions/{execution_id}/logs` | Logs por paso |
-| `POST /api/executions/{execution_id}/cancel` | Solicitar cancelación de trabajo en cola o activo |
-| `POST /api/tasks/{task_id}/executions` | Nuevo intento explícito cuando el anterior es terminal; requiere clave nueva y body vacío o `{}` |
+| `GET /frog/tasks/options` | Aliases autorizados de repositorios y workflows |
+| `GET /frog/tasks` | Tarjetas de ejecuciones nativas del scope/repositorios autorizados; hasta 100 actuales y 100 recientes |
+| `GET /frog/tasks/{task_id}` | Tarea y su historial de intentos |
+| `GET /frog/executions/{execution_id}` | Estado, workflows, validación, publicación y reportes durables |
+| `GET /frog/executions/{execution_id}/logs` | Logs por paso |
+| `POST /frog/executions/{execution_id}/cancel` | Solicitar cancelación de trabajo en cola o activo |
+| `POST /frog/tasks/{task_id}/executions` | Nuevo intento explícito cuando el anterior es terminal; requiere clave nueva y body vacío o `{}` |
 
-Una repetición del POST de creación no crea un nuevo intento. Repetir una clave de reintento devuelve ese mismo intento. Las listas públicas del dashboard siguen omitiendo tareas nativas; el Kanban añade las tarjetas autorizadas mediante `GET /api/tasks` con la sesión de Frog.
+Una repetición del POST de creación no crea un nuevo intento. Repetir una clave de reintento devuelve ese mismo intento. Las listas públicas del dashboard siguen omitiendo tareas nativas; el Kanban añade las tarjetas autorizadas mediante `GET /frog/tasks` con la sesión de Frog.
 
 ## Estados, fallos y configuración
 

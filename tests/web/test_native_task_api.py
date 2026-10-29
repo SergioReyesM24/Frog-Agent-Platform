@@ -433,7 +433,7 @@ def test_retry_maps_attempt_conflicts_to_409(client, native_tasks):
 
 
 def test_openapi_request_schema_comes_from_service_request_model(client):
-    operation = client.get("/openapi.json").json()["paths"]["/api/tasks"]["post"]
+    operation = client.get("/openapi.json").json()["paths"]["/frog/tasks"]["post"]
 
     assert operation["requestBody"]["content"]["application/json"]["schema"]
 
@@ -593,3 +593,15 @@ def test_legacy_conversation_message_submission_is_unchanged():
     assert conversations.submissions == [
         ("jira-session", "Please continue the Jira task")
     ]
+
+
+@pytest.mark.parametrize("prefix", ["/frog", "/api"])
+def test_frog_and_legacy_routes_preserve_native_authorization(prefix):
+    service = _NativeTasks()
+    with TestClient(create_app(native_tasks=service, store=_ExecutionStore())) as client:
+        for suffix in ("/tasks", "/tasks/options", "/tasks/nt_123", "/executions/execution-123", "/executions/execution-123/logs"):
+            assert client.get(prefix + suffix).status_code == 401
+            assert client.get(prefix + suffix, headers={"Authorization": "Bearer client-secret"}).status_code == 200
+        response = client.post(prefix + "/tasks", headers={"Authorization": "Bearer client-secret", "Idempotency-Key": "same-contract"}, json={"title": "test", "instructions": "test", "repository": "reports-service", "workflow": "change"})
+        assert response.status_code == 202
+        assert response.json()["task_id"] == "nt_123"

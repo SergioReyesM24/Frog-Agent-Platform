@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunsPage } from "./RunsPage";
 
@@ -16,10 +16,68 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+describe("Conversation navigation", () => {
+  it.each([false, true])("lets the browser open conversations when native access is %s", async nativeAccess => {
+    window.history.replaceState(null, "", "/runs?execution_id=execution-1");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url === "/api/documentation/native-tasks" ? {native_enabled: nativeAccess}
+        : url === "/api/tasks/options" ? {repositories: ["api"], workflows: ["change"]}
+        : url === "/api/executions/execution-1" ? {execution_id: "execution-1", agent_session_id: "session-1", runtime_backend: "docker", execution_status: "FAILED"}
+        : url === "/api/runs" || url === "/api/tasks" ? {current: [], recent: []}
+        : url === "/api/health" ? {status: "ok"} : [];
+      return {ok: true, json: async () => body};
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<RunsPage />);
+    const link = await screen.findByRole("link", {name: /Continue conversation/});
+    if (nativeAccess) await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/tasks")).toBe(true));
+    expect(link.getAttribute("href")).toBe("/runs?session_id=session-1");
+
+    let intercepted: boolean | undefined;
+    // Observe after React handles the click, then suppress jsdom's unsupported navigation.
+    const observeNavigation = (event: Event) => {
+      intercepted = event.defaultPrevented;
+      event.preventDefault();
+    };
+    document.addEventListener("click", observeNavigation, {once: true});
+    fireEvent.click(link);
+
+    expect(intercepted).toBe(false);
+    expect(window.location.search).toBe("?execution_id=execution-1");
+    expect(screen.getByRole("heading", {name: /Detalle de ejecución/})).toBeTruthy();
+  });
+});
+
 describe("RunsPage filters", () => {
+  it("updates and restores work type and grouping through the labeled selects", () => {
+    const page = render(<RunsPage />);
+    fireEvent.click(screen.getByRole("combobox", {name: "Tipo de trabajo"}));
+    fireEvent.click(screen.getByRole("option", {name: "Tickets"}));
+    fireEvent.click(screen.getByRole("combobox", {name: "Agrupar por"}));
+    fireEvent.click(screen.getByRole("option", {name: "Ticket o PR"}));
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("activity")).toBe("tickets");
+    expect(params.get("view")).toBe("grouped");
+
+    page.unmount();
+    window.history.replaceState(null, "", "/runs");
+    render(<RunsPage />);
+    expect((screen.getByRole("combobox", {name: "Tipo de trabajo"}) as HTMLInputElement).value).toBe("Tickets");
+    expect((screen.getByRole("combobox", {name: "Agrupar por"}) as HTMLInputElement).value).toBe("Ticket o PR");
+  });
+
+  it("makes each kanban card list independently accessible by keyboard", () => {
+    render(<RunsPage />);
+    const columns = screen.getAllByRole("region", {name: /^Tarjetas:/});
+    expect(columns).toHaveLength(5);
+    expect(columns.every(column => column.tabIndex === 0)).toBe(true);
+  });
+
   it("restores date filters after navigating away and returning to runs", () => {
     const page = render(<RunsPage />);
-    fireEvent.change(screen.getByLabelText("Fecha"), { target: { value: "range" } });
+    fireEvent.click(screen.getByRole("combobox", {name: "Fecha"}));
+    fireEvent.click(screen.getByRole("option", {name: "Rango de fechas"}));
     fireEvent.change(screen.getByLabelText("Desde"), { target: { value: "2026-10-01" } });
     fireEvent.change(screen.getByLabelText("Hasta"), { target: { value: "2026-10-12" } });
 
@@ -28,7 +86,7 @@ describe("RunsPage filters", () => {
     window.history.replaceState(null, "", "/runs");
     render(<RunsPage />);
 
-    expect((screen.getByLabelText("Fecha") as HTMLSelectElement).value).toBe("range");
+    expect((screen.getByLabelText("Fecha") as HTMLInputElement).value).toBe("Rango de fechas");
     expect((screen.getByLabelText("Desde") as HTMLInputElement).value).toBe("2026-10-01");
     expect((screen.getByLabelText("Hasta") as HTMLInputElement).value).toBe("2026-10-12");
   });

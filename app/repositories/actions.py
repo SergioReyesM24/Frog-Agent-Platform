@@ -46,6 +46,10 @@ class ActionTemplate(BaseModel):
     timeout_minutes: int = Field(default=30, ge=1, le=120)
 
 
+class AnalysisType(ActionTemplate):
+    title: str = Field(min_length=1, max_length=150)
+
+
 DEFAULT_TEMPLATES = {
     "code-review": (
         "Revisión de código",
@@ -189,20 +193,56 @@ class RepositoryActions:
         self.action_store.save_action(job)
 
     def _template(self, action, repository=None):
-        if action not in DEFAULT_TEMPLATES:
+        if action not in self._action_titles():
             raise ValueError("Acción desconocida")
-        _, agent, prompt = DEFAULT_TEMPLATES[action]
+        _, agent, prompt = DEFAULT_TEMPLATES.get(action, ("", "reviewer", ""))
         configured_roles = self._agent_settings()
         if configured_roles and agent not in configured_roles:
             agent = next(iter(configured_roles))
         common = {"prompt": prompt, "agent": agent, "timeout_minutes": 30}
+        if action == "corrections":
+            # Corrections are a built-in operation, never an editable analysis.
+            if repository is not None:
+                self.catalog.repository(repository)
+            return common
         common.update(self._settings["templates"].get(action, {}))
+        common.pop("title", None)
         if repository is not None:
             self.catalog.repository(repository)
             common.update(
                 self._settings["repositories"].get(repository, {}).get(action, {})
             )
         return ActionTemplate.model_validate(common).model_dump()
+
+    def _action_titles(self):
+        return {**{key: value[0] for key, value in DEFAULT_TEMPLATES.items()},
+                **{key: value["title"] for key, value in self._settings["templates"].items()
+                   if key.startswith("custom-") and "title" in value}}
+
+    def save_analysis_type(self, definition, action=None):
+        definition = AnalysisType.model_validate(definition).model_dump()
+        definition["title"] = definition["title"].strip()
+        if not definition["title"] or not definition["prompt"].strip():
+            raise ValueError("El nombre y las instrucciones no pueden estar vacíos")
+        if definition["agent"] not in self._agent_settings():
+            raise ValueError("El agente no está configurado")
+        with self._lock:
+            if action is not None and (not action.startswith("custom-") or action not in self._action_titles()):
+                raise KeyError("Tipo de análisis propio no encontrado")
+            action = action or f"custom-{uuid4().hex}"
+            self.action_store.save_template(action, definition)
+            self._settings = self.action_store.templates()
+            return {"id": action, "custom": True, **definition}
+
+    def delete_analysis_type(self, action):
+        with self._lock:
+            if not action.startswith("custom-") or action not in self._action_titles():
+                raise KeyError("Tipo de análisis propio no encontrado")
+            self.action_store.delete_analysis_type(action)
+            self._settings = self.action_store.templates()
+
+    def branches(self, repository):
+        return self.catalog.repository(repository).git.list_remote_branches()
 
     def validate_configuration_change(self, configuration, *, environment=None):
         """Build the next catalog and reject changes that would disrupt active jobs."""
@@ -267,12 +307,14 @@ class RepositoryActions:
                         "actions": [
                             {
                                 "id": action,
-                                "title": values[0],
+                                "title": title,
+                                "custom": action.startswith("custom-"),
                                 **self._template(action, name),
                                 "overridden": action
                                 in self._settings["repositories"].get(name, {}),
                             }
-                            for action, values in DEFAULT_TEMPLATES.items()
+                            for action, title in self._action_titles().items()
+                            if action != "corrections"
                         ],
                     }
                 )
@@ -282,8 +324,9 @@ class RepositoryActions:
                 "repositories": repositories,
                 "agents": roles,
                 "templates": [
-                    {"id": action, "title": values[0], **self._template(action)}
-                    for action, values in DEFAULT_TEMPLATES.items()
+                    {"id": action, "title": title, "custom": action.startswith("custom-"), **self._template(action)}
+                    for action, title in self._action_titles().items()
+                    if action != "corrections"
                 ],
             }
 
@@ -316,8 +359,12 @@ class RepositoryActions:
         return projection
 
     def save_template(self, action, template, repository=None):
+        if action == "corrections":
+            raise ValueError("Las correcciones usan los valores predeterminados de Frog y no son editables")
         with self._lock:
             self._template(action, repository)
+            if action.startswith("custom-") and repository is None:
+                raise ValueError("Edita el tipo de análisis para cambiar su plantilla común")
             if template is not None:
                 template = ActionTemplate.model_validate(template).model_dump()
                 if not template["prompt"].strip():
@@ -349,17 +396,22 @@ class RepositoryActions:
                 raise KeyError("Informe no encontrado")
             return json.loads(json.dumps(job))
 
-    def enqueue_analysis(self, repository, action):
+    def enqueue_analysis(self, repository, action, branch=None):
         if action == "corrections":
             raise ValueError("Las correcciones requieren un informe previo")
         with self._lock:
             if self._stop.is_set():
                 raise ValueError("La admisión de acciones está pausada")
-            active = self.action_store.active_action(repository, action)
+            template = self._template(action, repository)
+            repo = self.catalog.repository(repository)
+            branch = repo.git.base_branch if branch is None else branch
+            if not isinstance(branch, str) or not branch.strip():
+                raise ValueError("Selecciona una rama válida")
+            active = self.action_store.active_action(repository, action, branch)
             if active is not None:
                 return active
-            template = self._template(action, repository)
-            return self._enqueue(repository, action, template)
+            sha = repo.git.resolve_commit_sha(branch)
+            return self._enqueue(repository, action, template, branch=branch, sha=sha)
 
     def enqueue_corrections(self, report_id):
         with self._lock:
@@ -390,19 +442,19 @@ class RepositoryActions:
                 report,
             )
 
-    def _enqueue(self, repository, action, template, parent=None):
+    def _enqueue(self, repository, action, template, parent=None, *, branch=None, sha=None):
         repo = self.catalog.repository(repository)
         job = {
             "id": uuid4().hex,
             "repository": repository,
             "action": action,
-            "title": DEFAULT_TEMPLATES[action][0],
+            "title": self._action_titles()[action],
             "status": "QUEUED",
             "created_at": _now(),
             "finished_at": None,
             "error": None,
-            "base_branch": parent["base_branch"] if parent else repo.git.base_branch,
-            "base_sha": parent["base_sha"] if parent else None,
+            "base_branch": parent["base_branch"] if parent else branch or repo.git.base_branch,
+            "base_sha": parent["base_sha"] if parent else sha,
             "report": None,
             "pr_url": None,
             "parent_job_id": parent["id"] if parent else None,

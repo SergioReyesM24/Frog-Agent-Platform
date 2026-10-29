@@ -18,7 +18,7 @@ ROOT_FILES = {
     "config.example.json", "config.native-api.example.json",
 }
 DIRECTORIES = ("app/", "tests/", "typings/", "prompts/", "workflows/", "frontend/", "licenses/", "deploy/kubernetes/")
-GUIDES = {"docs/guides/alpha-quickstart.md", "docs/guides/product-configuration.md", "docs/architecture/product-configuration.md"}
+GUIDES = {"docs/guides/alpha-quickstart.md", "docs/guides/product-configuration.md", "docs/architecture/product-configuration.md", "docs/guides/repository-actions.md"}
 PUBLIC_GUIDES = {"docs/public/native-tasks-api.md": "docs/guides/native-tasks-api.md",
                  "docs/public/kubernetes.md": "docs/guides/kubernetes.md"}
 

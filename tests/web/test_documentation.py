@@ -23,11 +23,11 @@ def test_openapi_only_describes_installed_public_native_routes():
     client = TestClient(create_app(native_tasks=_NativeTasks()))
     value = client.get("/api/documentation/native-tasks/openapi.json").json()
     assert value["security"] == [{"NativeBearer": []}, {"FrogSession": []}]
-    assert "/api/tasks" in value["paths"]
-    assert "/api/tasks/options" in value["paths"]
-    assert "/api/executions/{execution_id}/cancel" in value["paths"]
+    assert "/frog/tasks" in value["paths"]
+    assert "/frog/tasks/options" in value["paths"]
+    assert "/frog/executions/{execution_id}/cancel" in value["paths"]
     assert not any(path.startswith("/runtime/") for path in value["paths"])
-    post = value["paths"]["/api/tasks"]["post"]
+    post = value["paths"]["/frog/tasks"]["post"]
     assert post["parameters"][0]["name"] == "Idempotency-Key"
     assert post["requestBody"]["content"]["application/json"]["schema"]["required"] == ["title", "instructions", "repository", "workflow"]
     assert "client-secret" not in json.dumps(value)

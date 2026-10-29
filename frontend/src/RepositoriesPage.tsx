@@ -1,9 +1,10 @@
+import { AnalysisTypeEditor, type AnalysisDefinition } from "./AnalysisTypeEditor";
 import { MarkdownReport } from "./MarkdownReport";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { SearchSelect } from "./SearchControls";
 
-type Template = { id: string; title: string; prompt: string; agent: string; timeout_minutes: number; overridden?: boolean };
+type Template = { id: string; title: string; prompt: string; agent: string; timeout_minutes: number; custom?: boolean; overridden?: boolean };
 type Repository = { name: string; display_name?: string; base_branch: string; can_create_pr: boolean; publication_error?: string; actions: Template[] };
 type Catalog = { available: boolean; reason?: string; repositories: Repository[]; templates: Template[]; agents: string[] };
 type Job = { id: string; repository: string; action: string; title: string; status: string; created_at: string; agent: string; error?: string; report?: string; base_branch: string; base_sha?: string; pr_url?: string; workflow_run_id?: number; execution_id?: string; [key: string]: any };
@@ -22,6 +23,7 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
     method, headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (response.status === 204 && response.ok) return undefined as T;
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "No se pudo completar la operación.");
   return data as T;
@@ -42,10 +44,34 @@ function RepositoryPage() {
   const [jobMessage, setJobMessage] = useState("Cargando historial…");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [actionId, setActionId] = useState("");
-  const [scope, setScope] = useState<"repository" | "common">("repository");
-  const [template, setTemplate] = useState<{ prompt: string; agent: string; timeout_minutes: number }>({ prompt: "", agent: "", timeout_minutes: 30 });
   const [saving, setSaving] = useState(false);
+  const [editingType, setEditingType] = useState<AnalysisDefinition | null>(null);
+  const [confirmTypeDeletion, setConfirmTypeDeletion] = useState(false);
+  function openTypeEditor(type: AnalysisDefinition, deleting = false) {
+    setConfirmTypeDeletion(deleting);
+    setEditingType(type);
+  }
+  const [branches, setBranches] = useState<{name: string; sha: string}[]>([]);
+  const [branch, setBranch] = useState("");
+  const [branchLoading, setBranchLoading] = useState(false);
+  const [branchError, setBranchError] = useState("");
+  const [branchRefresh, setBranchRefresh] = useState(0);
+  const branchRepository = useRef("");
+  useEffect(() => {
+    let active = true;
+    const preferredBranch = branchRepository.current === repositoryName ? branch : "";
+    branchRepository.current = repositoryName;
+    setBranches([]); setBranch(""); setBranchError("");
+    if (!repositoryName) return;
+    setBranchLoading(true);
+    api<{name: string; sha: string}[]>(`/branches?${new URLSearchParams({repository: repositoryName})}`).then(value => {
+      if (!active) return;
+      if (!Array.isArray(value)) throw new Error("No se pudieron cargar las ramas de este repositorio.");
+      setBranches(value);
+      setBranch(value.some(item => item.name === preferredBranch) ? preferredBranch : value.find(item => item.name === catalog?.repositories.find(repo => repo.name === repositoryName)?.base_branch)?.name || value[0]?.name || "");
+    }).catch(reason => {if (active) setBranchError(reason.message);}).finally(() => {if (active) setBranchLoading(false);});
+    return () => {active = false;};
+  }, [repositoryName, branchRefresh]);
   const [selectedReport, setSelectedReport] = useState<Job | null>(null);
   const [reportMessage, setReportMessage] = useState("");
   const [correcting, setCorrecting] = useState(false);
@@ -54,9 +80,6 @@ function RepositoryPage() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const initialReportId = useRef(query.get("job"));
   const repository = catalog?.repositories.find(item => item.name === repositoryName);
-  const commonTemplate = catalog?.templates.find(item => item.id === actionId);
-  const repositoryTemplate = repository?.actions.find(item => item.id === actionId);
-  const selectedTemplate = scope === "common" ? commonTemplate : repositoryTemplate;
 
   const loadCatalog = useCallback(async (preferred?: string) => {
     const value = await api<Catalog>("");
@@ -64,9 +87,8 @@ function RepositoryPage() {
     const name = preferred || repositoryName || query.get("repository") || value.repositories[0]?.name || "";
     const selected = value.repositories.some(item => item.name === name) ? name : value.repositories[0]?.name || "";
     setRepositoryName(selected);
-    if (!actionId) setActionId(value.templates[0]?.id || "");
     return { value, selected };
-  }, [actionId, query, repositoryName]);
+  }, [query, repositoryName]);
 
   const loadJobs = useCallback(async (name: string) => {
     if (!name) { setJobs([]); setJobMessage(""); return; }
@@ -85,7 +107,6 @@ function RepositoryPage() {
       setCatalog(value);
       const requested = query.get("repository");
       setRepositoryName(value.repositories.some(item => item.name === requested) ? requested! : value.repositories[0]?.name || "");
-      setActionId(value.templates[0]?.id || "");
     }).catch(reason => { if (active) setError((reason as Error).message); });
     return () => { active = false; };
   }, [query]);
@@ -96,11 +117,6 @@ function RepositoryPage() {
     initialReportId.current = null;
     void openReport(jobId);
   }, [catalog]);
-
-  useEffect(() => {
-    if (!selectedTemplate) return;
-    setTemplate({ prompt: selectedTemplate.prompt, agent: selectedTemplate.agent, timeout_minutes: selectedTemplate.timeout_minutes });
-  }, [selectedTemplate?.id, selectedTemplate?.prompt, selectedTemplate?.agent, selectedTemplate?.timeout_minutes, scope]);
 
   useEffect(() => {
     if (!repositoryName) return;
@@ -144,22 +160,12 @@ function RepositoryPage() {
   }
 
   async function launch(action: string) {
+    if (!branch || branchLoading) return;
     setSaving(true); setError("");
     try {
-      await api<Job>("/runs", "POST", { repository: repositoryName, action });
+      await api<Job>("/runs", "POST", { repository: repositoryName, action, branch });
       setMessage("Análisis encolado. Puedes seguirlo en el Kanban o en el historial.");
       await loadJobs(repositoryName);
-    } catch (reason) { setError((reason as Error).message); }
-    finally { setSaving(false); }
-  }
-
-  async function saveTemplate(next: typeof template | null) {
-    setSaving(true); setError("");
-    try {
-      await api<Template>("/templates", "PUT", { action: actionId, repository: scope === "common" ? null : repositoryName, template: next });
-      const value = await api<Catalog>("");
-      setCatalog(value);
-      setMessage(next ? "Prompt guardado para las próximas ejecuciones." : "Plantilla restablecida.");
     } catch (reason) { setError((reason as Error).message); }
     finally { setSaving(false); }
   }
@@ -191,29 +197,37 @@ function RepositoryPage() {
   }
 
   return <main className="repository-page">
-    <div className="repository-heading"><div><p className="eyebrow">WORKSPACE / REPOSITORIOS</p><h1>Una nueva mirada a tu código<span>.</span></h1><p className="repository-muted">Analiza tus repositorios. Revisa los hallazgos. Decide qué corregir.</p></div></div>
+    <div className="compact-heading"><h1 className="eyebrow">WORKSPACE / REPOSITORIOS</h1></div>
     {!!message && <p className="repository-notice" role="status">{message}</p>}
     {!!error && <p className="repository-notice error" role="alert">{error}</p>}
     {!catalog ? <p className="repository-notice" role="status">Cargando repositorios…</p>
       : !catalog.repositories.length ? <div className="repository-panel"><h2>Conecta tu primer repositorio</h2><p className="repository-muted">Configura sus credenciales y arranca la plataforma para habilitar estas acciones.</p><a className="repository-button" href="/setup">Ir a configuración</a></div>
         : !catalog.available ? <div className="repository-panel"><h2>Repositorios configurados</h2><p className="repository-muted">El análisis manual no está disponible con el runtime actual. Los repositorios siguen configurados para las tareas y revisiones que los utilizan.</p><ul className="repository-manager-list">{catalog.repositories.map(item => <li key={item.name}><strong>{item.display_name || item.name}</strong><span className="repository-muted">Rama base · {item.base_branch || "—"}</span></li>)}</ul></div>
         : <>
-          <div className="repository-selector"><SearchSelect label="Repositorio" value={repositoryName} onChange={name => void selectRepository(name)} placeholder="Buscar repositorio por nombre…" options={catalog.repositories.map(item => ({ value: item.name, label: item.display_name || item.name, description: `${item.name} · Rama ${item.base_branch}` }))} /><span className="repository-muted">Rama base · {repository?.base_branch || "—"}</span><a className="repository-button secondary" href={`/runs?${new URLSearchParams({ repository: repositoryName })}`}>Ver en el Kanban <ArrowUpRight size={13} /></a></div>
-          <section aria-labelledby="actions-title"><div className="repository-section-heading"><div><h2 id="actions-title">Acciones del repositorio</h2><p className="repository-muted">Cada análisis genera un informe. Las correcciones se solicitan después.</p></div></div><div className="repository-action-grid">{(repository?.actions || []).filter(action => action.id !== "corrections").map((action, index) => <article className="repository-action-card" key={action.id}><span>0{index + 1} / ANALIZAR</span><h3>{action.title}</h3><p className="repository-muted">{descriptions[action.id] || "Analiza este repositorio con el agente configurado."}</p><small>{action.agent} · {action.timeout_minutes} min máximo</small><button className="repository-button" type="button" disabled={saving} onClick={() => void launch(action.id)}>Ejecutar análisis <ArrowUpRight size={13} /></button></article>)}</div></section>
-          <section aria-labelledby="prompt-title" className="repository-panel"><div className="repository-section-heading"><div><h2 id="prompt-title">Prompts y agentes</h2><p className="repository-muted">Comparte una plantilla o adapta el análisis a este repositorio.</p></div></div>
-            <form onSubmit={event => { event.preventDefault(); void saveTemplate(template); }}><div className="repository-form-grid">
-              <SearchSelect label="Acción" value={actionId} onChange={setActionId} options={catalog.templates.map(item => ({value: item.id, label: item.title}))} />
-              <SearchSelect label="Aplicar a" value={scope} onChange={value => setScope(value as typeof scope)} options={[{value: "repository", label: "Este repositorio"}, {value: "common", label: "Plantilla común"}]} />
-              <SearchSelect label="Agente" value={template.agent} onChange={agent => setTemplate(value => ({...value, agent}))} options={catalog.agents.map(agent => ({value: agent, label: agent}))} />
-              <label>Tiempo máximo (minutos)<input type="number" min={1} max={120} required value={template.timeout_minutes} onChange={event => setTemplate(value => ({ ...value, timeout_minutes: Number(event.target.value) }))} /></label></div>
-              <label className="prompt-label" htmlFor="prompt-text">Instrucciones del agente <span className="repository-muted">{scope === "common" ? "Plantilla compartida" : repositoryTemplate?.overridden ? "Personalizado para este repositorio" : "Heredado de la plantilla común"}</span></label><textarea id="prompt-text" rows={9} maxLength={50000} required value={template.prompt} onChange={event => setTemplate(value => ({ ...value, prompt: event.target.value }))} />
-              <div className="repository-editor-actions"><span className="repository-muted">{scope === "common" ? "Afecta a los repositorios que heredan esta plantilla. Las ejecuciones ya encoladas no cambian." : "Solo afecta a las próximas ejecuciones de este repositorio."}</span><button className="repository-button secondary" type="button" disabled={saving} onClick={() => void saveTemplate(null)}>{scope === "common" ? "Restablecer plantilla base" : "Usar plantilla común"}</button><button className="repository-button" type="submit" disabled={saving}>Guardar prompt</button></div>
-            </form>
-          </section>
+          <div className="repository-selector"><SearchSelect label="Repositorio" value={repositoryName} onChange={name => void selectRepository(name)} placeholder="Buscar repositorio por nombre…" options={catalog.repositories.map(item => ({ value: item.name, label: item.display_name || item.name, description: `${item.name} · Rama ${item.base_branch}` }))} /></div><div className="repository-selector repository-branch-controls"><SearchSelect label="Rama para el análisis" value={branch} onChange={setBranch} placeholder={branchLoading ? "Cargando ramas…" : "Buscar rama…"} options={branches.map(item => ({value: item.name, label: item.name, description: item.sha.slice(0, 10)}))} /><button type="button" className="repository-button secondary" disabled={branchLoading} onClick={() => setBranchRefresh(value => value + 1)}><RefreshCw size={13} /> Actualizar ramas</button><a className="repository-button secondary" href={`/runs?${new URLSearchParams({ repository: repositoryName })}`}>Ver en el Kanban <ArrowUpRight size={13} /></a></div>
+          {branchError && <p role="alert" className="api-feedback">{branchError}</p>}
+          {!branchLoading && !branchError && !branches.length && <p className="repository-muted">No hay ramas accesibles en este repositorio.</p>}
+          <section aria-labelledby="actions-title"><div className="repository-section-heading"><div><h2 id="actions-title">Acciones del repositorio</h2><p className="repository-muted">Cada análisis genera un informe sobre el SHA de la rama seleccionada. Las correcciones se solicitan después.</p></div><button type="button" className="repository-button" onClick={() => openTypeEditor({title: "", prompt: "", agent: catalog.agents[0] || "", timeout_minutes: 30})}>Nuevo tipo de análisis</button></div><div className="repository-action-grid">{(repository?.actions || []).filter(action => action.id !== "corrections").map((action, index) => <article className="repository-action-card" key={action.id}><span>0{index + 1} / ANALIZAR</span><h3>{action.title}</h3><p className="repository-muted">{descriptions[action.id] || "Analiza este repositorio con el agente configurado."}</p><small>{action.agent} · {action.timeout_minutes} min máximo</small><button className="repository-button" type="button" disabled={saving || branchLoading || !branch} onClick={() => void launch(action.id)}>Ejecutar análisis <ArrowUpRight size={13} /></button><div className="repository-type-controls"><button className="repository-button secondary" type="button" onClick={() => openTypeEditor(catalog.templates.find(item => item.id === action.id) || action)}>Editar</button>{action.custom ? <button className="repository-button secondary" type="button" aria-label={`Eliminar tipo ${action.title}`} onClick={() => openTypeEditor(action, true)}>Eliminar</button> : <small>Incluido en Frog</small>}</div></article>)}</div></section>
           <section aria-labelledby="history-title"><div className="repository-section-heading"><div><h2 id="history-title">Historial de acciones</h2><p className="repository-muted">Informes, correcciones y PRs de este repositorio.</p></div><button type="button" className="repository-button secondary" onClick={() => void loadJobs(repositoryName)}><RefreshCw size={13} /> Actualizar</button></div>
             {jobMessage ? <p className="repository-notice">{jobMessage}</p> : <div>{jobs.map(job => <div className="repository-history-row" key={job.id}><div className="repository-history-copy"><strong>{job.title}</strong><small>{new Date(job.created_at).toLocaleString("es-ES")} · {job.agent}{job.error ? ` · ${job.error}` : ""}</small></div><span className="repository-status" data-status={job.status}>{job.status}</span><a className="repository-button secondary" href={monitorLink(job)}>Ver ejecución</a><button className="repository-button secondary" type="button" onClick={() => void openReport(job.id)}>Ver informe</button></div>)}</div>}
           </section>
         </>}
+    {editingType && <AnalysisTypeEditor repositoryName={repositoryName} repositoryDefinition={repository?.actions.find(item => item.id === editingType.id)} overridden={repository?.actions.find(item => item.id === editingType.id)?.overridden} reset={async scope => {
+      await api("/templates", "PUT", {action: editingType.id, repository: scope === "repository" ? repositoryName : null, template: null});
+      await loadCatalog(repositoryName); setMessage("Valores restablecidos.");
+    }} confirmDeletion={confirmTypeDeletion} initial={editingType} agents={catalog?.agents || []} close={() => setEditingType(null)} save={async (value, scope) => {
+      const {id, title, prompt, agent, timeout_minutes} = value;
+      const definition = {title, prompt, agent, timeout_minutes};
+      if (id && (scope === "repository" || !value.custom)) {
+        await api("/templates", "PUT", {action: id, repository: scope === "repository" ? repositoryName : null, template: {prompt, agent, timeout_minutes}});
+      } else {
+        await api(`/types${id ? `/${encodeURIComponent(id)}` : ""}`, id ? "PUT" : "POST", definition);
+      }
+      await loadCatalog(repositoryName); setMessage("Tipo de análisis guardado.");
+    }} remove={async () => {
+      await api(`/types/${encodeURIComponent(editingType.id!)}`, "DELETE");
+      await loadCatalog(repositoryName); setMessage("Tipo eliminado. El historial se conserva.");
+    }} />}
     <dialog ref={reportDialog} aria-labelledby="report-title" onClose={closeReport}
       onCancel={event => { event.preventDefault(); closeReport(); }}
       onClick={event => {

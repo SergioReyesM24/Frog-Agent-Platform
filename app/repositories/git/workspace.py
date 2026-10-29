@@ -103,6 +103,20 @@ class GitWorkspace:
         """Return the configured generated branch for an opaque task ID."""
         return f"{self.default_branch_prefix}/{task_id}"
 
+    def list_remote_branches(self) -> list[dict[str, str]]:
+        """Discover advertised heads through Git with the repository's credentials."""
+        cwd = self.repo if self.repo.is_dir() else Path.cwd()
+        result = self._git(cwd, "branches", "ls-remote", "--heads", self.url or "origin", timeout=30)
+        branches = {}
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) != 2 or not fields[1].startswith("refs/heads/"):
+                continue
+            sha, ref = fields
+            if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+                branches[ref.removeprefix("refs/heads/")] = sha
+        return [{"name": name, "sha": branches[name]} for name in sorted(branches)]
+
     def resolve_commit_sha(self, branch: str) -> str:
         """Resolve a branch once, using the configured remote when available."""
         valid_branch = self._git(
@@ -228,7 +242,8 @@ class GitWorkspace:
         return repository
 
     def _git(
-        self, cwd: Path, phase: str, *arguments: str, check: bool = True
+        self, cwd: Path, phase: str, *arguments: str, check: bool = True,
+        timeout: float | None = None,
     ) -> GitCommandResult:
         try:
             if self.git_credentials is None:
@@ -237,7 +252,7 @@ class GitWorkspace:
                     cwd,
                     environment,
                     *arguments,
-                    timeout=self.command_timeout,
+                    timeout=self.command_timeout if timeout is None else timeout,
                     cancel_event=self.cancel_event,
                 )
             else:
@@ -246,7 +261,7 @@ class GitWorkspace:
                         cwd,
                         environment,
                         *arguments,
-                        timeout=self.command_timeout,
+                        timeout=self.command_timeout if timeout is None else timeout,
                         cancel_event=self.cancel_event,
                     )
         except GitCommandTimeout as error:

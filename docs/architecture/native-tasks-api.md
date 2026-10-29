@@ -4,7 +4,9 @@
 
 ## Alcance
 
-Actualización 28/10/2026: por petición del propietario, el Kanban reutiliza la sesión autenticada de Frog sin pedir un token nativo. La cookie administrativa HttpOnly existente autoriza las capacidades nativas del scope configurado; las escrituras exigen Origin coincidente, y el servicio conserva sus allowlists. El bearer nativo sigue siendo la credencial de clientes externos: un bearer inválido no cae a la cookie ni se admite un bearer administrativo como nativo. No hay bypass por localhost ni acceso anónimo. Las consultas de opciones/tarjetas, creación, reintento, detalle, logs y cancelación pasan por la misma autorización. `GET /api/tasks/options` publica aliases autorizados y `GET /api/tasks` devuelve hasta 100 tarjetas activas y 100 recientes filtradas por scope/repositorios, sin specs ni metadatos internos. No se añaden Protocols ni otro dispatcher.
+Las rutas públicas canónicas de tareas y ejecuciones empiezan por `/frog/`. Los aliases `/api/tasks…` y `/api/executions…` se conservan con los mismos handlers y controles de acceso para clientes existentes. La referencia distribuida y su OpenAPI presentan `/frog/`; los inputs de la página generan ejemplos locales y nunca ejecutan solicitudes de negocio. No se crean servicios ni Protocols adicionales.
+
+Actualización 28/10/2026: por petición del propietario, el Kanban reutiliza la sesión autenticada de Frog sin pedir un token nativo. La cookie administrativa HttpOnly existente autoriza las capacidades nativas del scope configurado; las escrituras exigen Origin coincidente, y el servicio conserva sus allowlists. El bearer nativo sigue siendo la credencial de clientes externos: un bearer inválido no cae a la cookie ni se admite un bearer administrativo como nativo. No hay bypass por localhost ni acceso anónimo. Las consultas de opciones/tarjetas, creación, reintento, detalle, logs y cancelación pasan por la misma autorización. `GET /frog/tasks/options` publica aliases autorizados y `GET /frog/tasks` devuelve hasta 100 tarjetas activas y 100 recientes filtradas por scope/repositorios, sin specs ni metadatos internos. No se añaden Protocols ni otro dispatcher.
 
 La documentación distribuida vive en `app/web/documentation/native-tasks.md` y se presenta en `/docs`. El esquema de creación procede de `NativeTaskRequest`, y OpenAPI de las rutas instaladas. Se comparó una web externa con un selector de versiones frente a documentación embebida; se elige la segunda para conservar la correspondencia sin infraestructura ni sincronización externa. Se identifican contrato, revisión de fuente y hash de documento/esquema. El exportador inserta `app/build-info.json` con la revisión seleccionada para conservarla también al copiar `app/` a una imagen sin `.git`. Un checkout usa su SHA y señala cambios locales; sin metadatos se declara desconocido, sin atribuirle un SHA ficticio.
 
@@ -21,7 +23,7 @@ Se crea y lanza en una sola operación. El MVP no requiere crear tareas inactiva
 La API alpha implementa este contrato HTTP:
 
 ```http
-POST /api/tasks
+POST /frog/tasks
 Authorization: Bearer <token configurado en el cliente>
 Idempotency-Key: <clave opaca generada por el cliente>
 Content-Type: application/json
@@ -49,11 +51,11 @@ Operaciones implementadas:
 
 | Operación | Propósito |
 | --- | --- |
-| `GET /api/tasks/{task_id}` | Identidad, título, repositorio, workflow y última ejecución |
-| `GET /api/executions/{execution_id}` | Reutiliza el detalle durable existente: estado, pasos, validación, publicación y enlaces de resultado |
-| `GET /api/executions/{execution_id}/logs` | Reutiliza los logs por paso existentes |
-| `POST /api/executions/{execution_id}/cancel` | Reutiliza la cancelación existente para una ejecución activa |
-| `POST /api/tasks/{task_id}/executions` | Solicita un nuevo attempt explícito e idempotente para la misma tarea |
+| `GET /frog/tasks/{task_id}` | Identidad, título, repositorio, workflow y última ejecución |
+| `GET /frog/executions/{execution_id}` | Reutiliza el detalle durable existente: estado, pasos, validación, publicación y enlaces de resultado |
+| `GET /frog/executions/{execution_id}/logs` | Reutiliza los logs por paso existentes |
+| `POST /frog/executions/{execution_id}/cancel` | Reutiliza la cancelación existente para una ejecución activa |
+| `POST /frog/tasks/{task_id}/executions` | Solicita un nuevo attempt explícito e idempotente para la misma tarea |
 
 El endpoint actual de ejecución ya expone su historial de workflows, pasos y validación; `/logs` devuelve los logs. La consulta nativa de ejecución incluye además los `task_report` durables ya recibidos. La API de tarea añade únicamente la identidad de tarea y sus intentos, sin copiar la proyección completa del dashboard.
 
@@ -122,7 +124,7 @@ Las consultas y mutaciones nativas exigen bearer externo o sesión de Frog valid
 
 El progreso técnico durable vive en `RunStore`: ejecuciones, eventos, workflows, pasos y logs. La API nativa consulta ese estado y no publica comentarios, transiciones ni URLs de un ticket externo. Cada `task_report` se valida y persiste primero como evento ordenado de `runner_events`; esa fila es el resultado nativo durable y la API debe exponer los reportes validados de una ejecución en la consulta de ejecución/tarea. Para `source="native_api"`, el consumidor marca la delivery del evento como procesada mediante `mark_runner_report_published`, el mismo patrón usado por continuaciones, sin hacer publicación externa. Esta rama pertenece al dueño del reporte/supervisión y queda acotada al origen nativo; no se hace opcional el `TaskReporter` para Jira/Linear, no se cambia su comportamiento idempotente ni se crea un `NoOpTaskReporter`. En recovery, la composición resuelve `native_api` antes del fallback Jira; el worker nativo no solicita finalización de tracker.
 
-La cancelación activa se apoya en `RunRegistry.request_cancel`. Para una ejecución aún QUEUED, `RunStore` cambia el estado con compare-and-set; si la cancelación gana antes de adjuntar un runtime, el dispatcher no la inicia y limpia/cancela un runtime que hubiera creado durante la carrera. Si el adjunto a RUNNING gana primero, se aplica la cancelación activa existente. `POST /api/tasks/{task_id}/executions` crea un attempt nuevo con el mismo WorkItem y clave de workflow, spec completo recién resuelto y baseline Git vigente; registra clave idempotente, nuevo execution_id y siguiente attempt en la misma transacción. Si el POST de retry se repite, devuelve ese mismo intento.
+La cancelación activa se apoya en `RunRegistry.request_cancel`. Para una ejecución aún QUEUED, `RunStore` cambia el estado con compare-and-set; si la cancelación gana antes de adjuntar un runtime, el dispatcher no la inicia y limpia/cancela un runtime que hubiera creado durante la carrera. Si el adjunto a RUNNING gana primero, se aplica la cancelación activa existente. `POST /frog/tasks/{task_id}/executions` crea un attempt nuevo con el mismo WorkItem y clave de workflow, spec completo recién resuelto y baseline Git vigente; registra clave idempotente, nuevo execution_id y siguiente attempt en la misma transacción. Si el POST de retry se repite, devuelve ese mismo intento.
 
 El cliente recibe resultado y progreso, no stdin/PTY, aprobación interactiva, gestión de agentes, secretos ni acceso al runtime. La publicación de PR sigue ocurriendo según el workflow configurado y la política del servidor, mediante los publicadores existentes en el control plane.
 

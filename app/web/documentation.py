@@ -64,9 +64,9 @@ def documentation_router(*, setup_available: bool, native_enabled: bool) -> APIR
 
     @router.get("/api/documentation/native-tasks/openapi.json", include_in_schema=False)
     def openapi(request: Request):
-        paths = {"/api/tasks", "/api/tasks/options", "/api/tasks/{task_id}",
-                 "/api/tasks/{task_id}/executions", "/api/executions/{execution_id}",
-                 "/api/executions/{execution_id}/logs", "/api/executions/{execution_id}/cancel"}
+        paths = {"/frog/tasks", "/frog/tasks/options", "/frog/tasks/{task_id}",
+                 "/frog/tasks/{task_id}/executions", "/frog/executions/{execution_id}",
+                 "/frog/executions/{execution_id}/logs", "/frog/executions/{execution_id}/cancel"}
         if not native_enabled:
             raise HTTPException(409, "Enable native admission to export its installed OpenAPI routes")
         document = get_openapi(title="Frog Native Task API", version=CONTRACT_VERSION,
@@ -81,7 +81,7 @@ def documentation_router(*, setup_available: bool, native_enabled: bool) -> APIR
         document["info"]["x-repository"] = repository_version()
         for path, operations in document["paths"].items():
             for method, operation in operations.items():
-                if method == "post" and path.startswith("/api/tasks"):
+                if method == "post" and path.startswith("/frog/tasks"):
                     operation.setdefault("parameters", []).append({
                         "name": "Idempotency-Key", "in": "header", "required": True,
                         "schema": {"type": "string", "minLength": 1, "maxLength": 128}})

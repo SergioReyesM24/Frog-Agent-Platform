@@ -583,6 +583,7 @@ def create_app(
         )[:20]
         return runs
 
+    @app.get("/frog/executions/{execution_id}", summary="Consultar una ejecución")
     @app.get("/api/executions/{execution_id}")
     def get_execution(execution_id: str, request: Request) -> dict[str, Any]:
         if store is None:
@@ -636,6 +637,7 @@ def create_app(
             **({"reports": reports} if reports is not None else {}),
         }
 
+    @app.get("/frog/executions/{execution_id}/logs", summary="Consultar logs")
     @app.get("/api/executions/{execution_id}/logs")
     def get_execution_logs(execution_id: str, request: Request) -> dict[str, Any]:
         if store is None:
@@ -649,6 +651,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="Execution not found")
         return {"execution_id": execution_id, "steps": steps}
 
+    @app.post("/frog/executions/{execution_id}/cancel", summary="Cancelar una ejecución")
     @app.post("/api/executions/{execution_id}/cancel")
     def cancel_execution(execution_id: str, request: Request) -> dict[str, str]:
         if store is None:

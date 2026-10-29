@@ -6,7 +6,7 @@ La API nativa permite crear una tarea y admitir su primera ejecución usando los
 
 La instalación incluye **Documentación** en `/docs`, con ejemplos, límites, autenticación y el esquema JSON correspondiente al código instalado. Muestra revisión Git (o revisión embebida de la candidata), versión del contrato y hash del documento. No necesita un servicio de documentación externo. Con la API habilitada ofrece OpenAPI descargable.
 
-Desde **Ejecuciones → Nueva tarea**, selecciona repositorio/workflow y envía título e instrucciones. El Kanban reutiliza la sesión autenticada de Frog, sin pedir tokens. Si falta o caduca la sesión, el acceso existente permite volver al Kanban tras identificarse. Las escrituras con cookie exigen mismo origen y conservan scope/allowlists; las herramientas externas siguen usando bearer nativo. `GET /api/tasks` y `GET /api/tasks/options` sirven las tarjetas y opciones autorizadas. Ante respuesta incierta, reintenta sin cambiar el formulario para conservar la clave idempotente; tras recargar, comprueba el tablero antes de crear otra tarea.
+Desde **Ejecuciones → Nueva tarea**, selecciona repositorio/workflow y envía título e instrucciones. El Kanban reutiliza la sesión autenticada de Frog, sin pedir tokens. Si falta o caduca la sesión, el acceso existente permite volver al Kanban tras identificarse. Las escrituras con cookie exigen mismo origen y conservan scope/allowlists; las herramientas externas siguen usando bearer nativo. `GET /frog/tasks` y `GET /frog/tasks/options` sirven las tarjetas y opciones autorizadas. Ante respuesta incierta, reintenta sin cambiar el formulario para conservar la clave idempotente; tras recargar, comprueba el tablero antes de crear otra tarea.
 
 Para instalaciones nuevas, usar primero el [quickstart Compose](alpha-quickstart.md): configurar agentes/repositorio en `/setup`, guardar `FROG_NATIVE_API_TOKEN` en el panel de credenciales y añadir los campos `native_api`/routing desde el JSON avanzado. Omitir los campos de arranque `database_path` y `server` del ejemplo y seleccionar la imagen versionada `frog-agent-runner:0.1.0-alpha.1`. Pulsar Aplicar en la UI para activar sin reiniciar, esperando al trabajo actual. No se necesita `.env`. El procedimiento siguiente conserva la instalación manual/legacy y sus ejemplos; no superponer sus archivos sobre una instalación administrada.
 
@@ -56,11 +56,11 @@ $body = @{
     workflow = 'change'
 } | ConvertTo-Json
 
-$task = Invoke-RestMethod "$base/api/tasks" -Method Post -Headers $createHeaders -ContentType 'application/json' -Body $body
+$task = Invoke-RestMethod "$base/frog/tasks" -Method Post -Headers $createHeaders -ContentType 'application/json' -Body $body
 $task
-Invoke-RestMethod "$base/api/tasks/$($task.task_id)" -Headers $headers
-Invoke-RestMethod "$base/api/executions/$($task.execution_id)" -Headers $headers
-Invoke-RestMethod "$base/api/executions/$($task.execution_id)/logs" -Headers $headers
+Invoke-RestMethod "$base/frog/tasks/$($task.task_id)" -Headers $headers
+Invoke-RestMethod "$base/frog/executions/$($task.execution_id)" -Headers $headers
+Invoke-RestMethod "$base/frog/executions/$($task.execution_id)/logs" -Headers $headers
 ```
 
 El POST devuelve `202` tras resolver el spec y guardar tarea/intento atómicamente. No espera a que termine el agente. Devuelve `task_id`, `execution_id`, `attempt` y el estado durable; el dispatcher puede haber avanzado desde `QUEUED` cuando llega la respuesta. Un error de preflight no admite una tarea incompleta.
@@ -74,7 +74,7 @@ Las consultas nativas, logs, cancelación y conversaciones asociadas exigen el m
 ## Cancelar y solicitar otro intento
 
 ```powershell
-Invoke-RestMethod "$base/api/executions/$($task.execution_id)/cancel" -Method Post -Headers $headers
+Invoke-RestMethod "$base/frog/executions/$($task.execution_id)/cancel" -Method Post -Headers $headers
 ```
 
 Una ejecución en cola pasa a `CANCELLED`. Una ejecución observada devuelve `CANCELLING` y se cancela mediante el lifecycle del runtime; consulta hasta obtener el estado terminal. Una petición durante recuperación puede devolver `409`; vuelve a consultar y reinténtala. La limpieza de contenedores es recuperable tras reiniciar, incluida una cancelación que coincida con su creación.
@@ -84,7 +84,7 @@ Para otro intento, espera a que el último sea terminal y genera otra clave espe
 ```powershell
 $retryHeaders = $headers.Clone()
 $retryHeaders['Idempotency-Key'] = [guid]::NewGuid().ToString()
-$attempt = Invoke-RestMethod "$base/api/tasks/$($task.task_id)/executions" -Method Post -Headers $retryHeaders
+$attempt = Invoke-RestMethod "$base/frog/tasks/$($task.task_id)/executions" -Method Post -Headers $retryHeaders
 $attempt
 ```
 

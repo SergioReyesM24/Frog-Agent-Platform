@@ -57,6 +57,7 @@ def actions(tmp_path, monkeypatch):
     config_path.write_text(json.dumps(config), encoding="utf-8")
     state = SimpleNamespace(
         requests=[],
+        observed_shas=[],
         publications=[],
         mutate_analysis=False,
         fail_tests=False,
@@ -68,6 +69,7 @@ def actions(tmp_path, monkeypatch):
 
         async def execute(self, request):
             state.requests.append(request)
+            state.observed_shas.append(git(request.cwd, "rev-parse", "HEAD"))
             if (
                 request.policy.access is AgentAccess.WORKSPACE_WRITE
                 or state.mutate_analysis
@@ -586,3 +588,120 @@ def test_remote_pr_publication_is_idempotent_after_control_plane_restart(actions
     assert published["pr_url"] == "https://example.test/pull/1"
     assert len(state.publications) == 1
     assert state.publication_calls == 2
+
+
+def test_custom_type_survives_reload_and_deletion_preserves_queued_snapshot(actions):
+    service, state = actions
+    definition = {"title": "Auditoría propia", "prompt": "Inspect evidence only", "agent": "reviewer", "timeout_minutes": 12}
+    custom = service.save_analysis_type(definition)
+    assert custom["id"].startswith("custom-")
+    # Reopen the SQL-backed service rather than relying on its in-memory settings.
+    reopened = RepositoryActions(service.config_path, service.store, RunRegistry(), agents_factory=service._agents_factory, publisher_factory=service._publisher_factory)
+    assert custom["id"] in {item["id"] for item in reopened.describe()["templates"]}
+    queued = reopened.enqueue_analysis("service", custom["id"], "main")
+    assert queued["base_sha"] == git(state.remote, "rev-parse", "main")
+    reopened.save_analysis_type({**definition, "title": "Otro nombre", "prompt": "New instructions"}, custom["id"])
+    reopened.save_template(custom["id"], {"prompt": "Repo override", "agent": "reviewer", "timeout_minutes": 5}, "service")
+    reopened.delete_analysis_type(custom["id"])
+    assert custom["id"] not in reopened.action_store.templates()["templates"]
+    assert custom["id"] not in reopened.action_store.templates()["repositories"].get("service", {})
+    assert reopened.job(queued["id"])["title"] == "Auditoría propia"
+    assert reopened.job(queued["id"])["prompt"] == "Inspect evidence only"
+    with pytest.raises(ValueError, match="desconocida"):
+        reopened.enqueue_analysis("service", custom["id"])
+    reopened.execute(queued["id"])
+    assert reopened.job(queued["id"])["status"] == "SUCCESS"
+    assert state.requests[0].policy.access is AgentAccess.READ_ONLY
+    assert "Inspect evidence only" in state.requests[0].prompt
+    reopened.action_store.close()
+
+
+def test_branch_discovery_and_admission_are_pinned_and_deduplicated_per_branch(actions):
+    service, state = actions
+    original = git(state.remote, "rev-parse", "main")
+    git(state.remote, "update-ref", "refs/heads/feature/audit", original)
+    assert service.branches("service") == [{"name": "feature/audit", "sha": original}, {"name": "main", "sha": original}]
+    main = service.enqueue_analysis("service", "dead-code", "main")
+    feature = service.enqueue_analysis("service", "dead-code", "feature/audit")
+    assert main["id"] != feature["id"]
+    assert service.enqueue_analysis("service", "dead-code", "feature/audit")["id"] == feature["id"]
+    seed = service.config_path.parent / "seed"
+    (seed / "example.txt").write_text("new head", encoding="utf-8")
+    git(seed, "add", "."); git(seed, "commit", "-m", "Advance main"); git(seed, "push", "origin", "main")
+    assert main["base_sha"] == original
+    service.execute(main["id"])
+    assert service.job(main["id"])["base_sha"] == original
+    assert service.job(main["id"])["status"] == "SUCCESS"
+    assert state.observed_shas == [original]
+
+
+@pytest.mark.parametrize("branch", ["", "--help", "missing", "main;echo bad"])
+def test_invalid_branches_do_not_create_actions(actions, branch):
+    from app.repositories.git.workspace import GitError
+    service, _ = actions
+    with pytest.raises((ValueError, GitError)):
+        service.enqueue_analysis("service", "dead-code", branch)
+    assert service.jobs("service") == []
+
+
+def test_custom_type_http_crud_and_builtins_cannot_be_deleted(actions):
+    service, _ = actions
+    app = FastAPI(); app.include_router(repository_actions_router(service))
+    definition = {"title": "Mi análisis", "prompt": "Check this repository", "agent": "reviewer", "timeout_minutes": 5}
+    with TestClient(app) as client:
+        created = client.post("/api/repository-actions/types", json=definition)
+        assert created.status_code == 201
+        action = created.json()["id"]
+        assert client.get("/api/repository-actions/branches", params={"repository": "service"}).json()[0]["name"] == "main"
+        assert client.put(f"/api/repository-actions/types/{action}", json={**definition, "title": "Editado"}).status_code == 200
+        assert client.delete("/api/repository-actions/types/dead-code").status_code == 404
+        assert client.delete(f"/api/repository-actions/types/{action}").status_code == 204
+        assert client.put(f"/api/repository-actions/types/{action}", json=definition).status_code == 404
+        assert client.post("/api/repository-actions/types", json={**definition, "title": "   "}).status_code == 400
+        assert client.post("/api/repository-actions/types", json={**definition, "agent": "not-configured"}).status_code == 400
+
+
+def test_custom_types_require_admin_and_cookie_writes_require_same_origin(actions, tmp_path, monkeypatch):
+    from app.product_configuration import initialize_product_configuration
+    from app.web.configuration_admin import configuration_admin_router
+    service, _ = actions
+    admin_path = tmp_path / "managed.json"
+    monkeypatch.setenv("FROG_DATA_DIR", str(tmp_path / "managed-data"))
+    monkeypatch.setenv("FROG_ADMIN_TOKEN", "synthetic-admin-test-with-at-least-32-characters")
+    initialize_product_configuration(admin_path)
+    app = FastAPI(); app.state.configuration_path = admin_path
+    app.include_router(repository_actions_router(service)); app.include_router(configuration_admin_router(admin_path))
+    definition = {"title": "Autenticado", "prompt": "Inspect", "agent": "reviewer", "timeout_minutes": 5}
+    with TestClient(app) as client:
+        assert client.get("/api/repository-actions/branches", params={"repository": "service"}).status_code == 401
+        assert client.post("/api/repository-actions/types", json=definition).status_code == 401
+        assert client.post("/api/admin/login", json={"token": "synthetic-admin-test-with-at-least-32-characters"}, headers={"Origin": "http://testserver"}).status_code == 200
+        assert client.post("/api/repository-actions/types", json=definition, headers={"Origin": "http://other.test"}).status_code == 403
+        created = client.post("/api/repository-actions/types", json=definition, headers={"Origin": "http://testserver"})
+        assert created.status_code == 201
+        assert client.delete("/api/repository-actions/types/" + created.json()["id"], headers={"Origin": "http://testserver"}).status_code == 204
+
+
+def test_corrections_use_fixed_defaults_and_reject_template_edits(actions):
+    from app.repositories.actions import DEFAULT_TEMPLATES
+    service, _ = actions
+    old = {"prompt": "Legacy customized corrections", "agent": "reviewer", "timeout_minutes": 2}
+    service.action_store.save_template("corrections", old)
+    service.action_store.save_template("corrections", old, "service")
+    reopened = RepositoryActions(service.config_path, service.store, RunRegistry(), agents_factory=service._agents_factory, publisher_factory=service._publisher_factory)
+    report = reopened.enqueue_analysis("service", "dead-code")
+    reopened.execute(report["id"])
+    correction = reopened.enqueue_corrections(report["id"])
+    assert correction["prompt"] == DEFAULT_TEMPLATES["corrections"][2]
+    assert correction["agent"] == "implementer"
+    assert correction["timeout_minutes"] == 30
+    assert "corrections" not in {item["id"] for item in reopened.describe()["templates"]}
+    assert "corrections" not in {item["id"] for item in reopened.describe()["repositories"][0]["actions"]}
+    app = FastAPI(); app.include_router(repository_actions_router(reopened))
+    with TestClient(app) as client:
+        for repository in (None, "service"):
+            for template in (old, None):
+                assert client.put("/api/repository-actions/templates", json={"action": "corrections", "repository": repository, "template": template}).status_code == 400
+    # Existing admitted work remains a snapshot even if legacy rows still exist.
+    assert reopened.job(correction["id"])["prompt"] == correction["prompt"]
+    reopened.action_store.close()

@@ -120,30 +120,22 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
     """Build the opt-in native task API around its concrete control-plane service."""
     router = APIRouter()
 
-    @router.get("/api/tasks/options")
+    @router.get("/frog/tasks/options", summary="Consultar repositorios y workflows")
+    @router.get("/api/tasks/options", include_in_schema=False)
     def admission_options(request: Request):
         require_native_client(request, service)
         return service.admission_options()
 
-    @router.get("/api/tasks")
+    @router.get("/frog/tasks", summary="Listar tareas")
+    @router.get("/api/tasks", include_in_schema=False)
     def list_tasks(request: Request):
         require_native_client(request, service)
         return service.list_executions()
 
-    @router.post(
-        "/api/tasks",
-        status_code=202,
-        openapi_extra={
-            "requestBody": {
-                "required": True,
-                "content": {
-                    "application/json": {
-                        "schema": NativeTaskRequest.model_json_schema()
-                    }
-                },
-            }
-        },
-    )
+    @router.post("/frog/tasks", summary="Crear tarea y primera ejecución", status_code=202, openapi_extra={
+        "requestBody": {"required": True, "content": {"application/json": {
+            "schema": NativeTaskRequest.model_json_schema()}}}})
+    @router.post("/api/tasks", status_code=202, include_in_schema=False)
     async def submit_task(request: Request):
         # Authenticate before decoding or validating client-controlled JSON.
         require_native_client(request, service)
@@ -165,7 +157,8 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
         ) as error:
             raise_native_task_error(error)
 
-    @router.get("/api/tasks/{task_id}")
+    @router.get("/frog/tasks/{task_id}", summary="Consultar una tarea")
+    @router.get("/api/tasks/{task_id}", include_in_schema=False)
     def get_task(task_id: str, request: Request):
         require_native_client(request, service)
         try:
@@ -183,7 +176,8 @@ def native_tasks_router(service: NativeTasks) -> APIRouter:
             raise HTTPException(status_code=403, detail="Task access denied")
         return task
 
-    @router.post("/api/tasks/{task_id}/executions", status_code=202)
+    @router.post("/frog/tasks/{task_id}/executions", summary="Reintentar una tarea", status_code=202)
+    @router.post("/api/tasks/{task_id}/executions", status_code=202, include_in_schema=False)
     async def retry_task(task_id: str, request: Request):
         require_native_client(request, service)
         key = _idempotency_key(request)

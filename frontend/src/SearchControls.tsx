@@ -73,8 +73,8 @@ function SearchSelect({ label, value, options, onChange, onInputValue, placehold
   }, [active, id]);
 
   return <div className="search-select field">
-    <label htmlFor={id}>{label}{required && <b className="required"> *</b>}</label>
-    <div ref={container} className="search-select-control">
+    <label htmlFor={id} onClick={event => event.preventDefault()}>{label}{required && <b className="required"> *</b>}</label>
+    <div ref={container} className="search-select-control" data-open={open}>
       <SearchField id={id} role="combobox" aria-label={label} aria-expanded={open} aria-controls={open ? `${id}-list` : undefined}
         aria-autocomplete="list" aria-activedescendant={open && active >= 0 ? `${id}-option-${active}` : undefined}
         autoComplete="off" disabled={disabled} placeholder={placeholder} aria-required={required} aria-describedby={hint ? `${id}-hint` : undefined}
@@ -99,7 +99,7 @@ function SearchSelect({ label, value, options, onChange, onInputValue, placehold
     </div>
     {hint && <small id={`${id}-hint`}>{hint}</small>}
     {open && createPortal(<div ref={popup} className="search-select-popup" style={position}>
-      <div className="search-select-count" role="status">{matches.length} {matches.length === 1 ? "resultado" : "resultados"}{matches.length > visible.length ? " · afina la búsqueda para ver más" : ""}</div>
+      {(options.length > 8 || query) && <div className="search-select-count" role="status">{matches.length} {matches.length === 1 ? "resultado" : "resultados"}{matches.length > visible.length ? " · afina la búsqueda para ver más" : ""}</div>}
       <ul id={`${id}-list`} role="listbox" aria-label={`Opciones de ${label}`}>
         {visible.map((option, index) => <li key={option.value} id={`${id}-option-${index}`} role="option" aria-selected={option.value === value}
           className={active === index ? "is-highlighted" : undefined} onMouseDown={event => event.preventDefault()} onMouseMove={() => setActive(index)} onClick={() => choose(option)}>
