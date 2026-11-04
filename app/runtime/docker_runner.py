@@ -103,6 +103,10 @@ class DockerAgentRunner:
     def validate(self, execution, local):
         return self._task_input.validate(execution, local)
 
+    def prepare_input(self, execution, local):
+        """Validate and snapshot portable input before durable admission."""
+        return self._task_input.prepare(execution, local)
+
     def _command(self, args, *, env=None, on_output=None, cancel_event=None, timeout=None):
         try:
             return run_coroutine_sync(self._process_runner.run(ProcessRequest(

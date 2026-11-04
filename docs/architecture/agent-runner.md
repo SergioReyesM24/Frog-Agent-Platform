@@ -40,6 +40,14 @@ La selección de ramas reutiliza `GitWorkspace`: `ls-remote --heads` con credenc
 
 `app.repository_action_runner` clona y fija el SHA del informe. Un análisis usa `AgentAccess.READ_ONLY` y compara el snapshot Git completo antes y después. Una corrección ejecuta preparación y pruebas, hace commit y push, y emite el resultado; no llama a la API del forge. El control plane persiste ese resultado antes de limpiar el runtime y crea/adopta la PR después. La búsqueda por rama/base hace idempotente el reintento de publicación.
 
+Las correcciones remotas usan `agent_runner.git_author_name` y
+`agent_runner.git_author_email`, con los mismos valores predeterminados de las
+tareas remotas. El contexto filtrado incluye solo esos dos ajustes de identidad;
+no se monta el `.gitconfig` del servidor. La traducción a variables Git se comparte
+en `app.repositories.git.auth.git_author_environment`. Un resultado FAILED validado
+del worker conserva su causa antes de recurrir al error genérico del contenedor;
+los errores de validación del canal siguen teniendo prioridad.
+
 Si una corrección pierde su Job después del push pero antes de importar el resultado, recovery crea otro intento con el mismo action_id y la misma rama determinista. El worker comprueba que la rama remota desciende del SHA fijado y devuelve su commit existente antes de iniciar otra corrección. Así no repite commit ni push.
 
 ## Bootstrap y credenciales
@@ -77,3 +85,13 @@ Las [conversaciones de agentes](../guides/agent-conversations.md) añaden cold r
 Pendientes: multi-réplica, claims/leases/fencing, workspace remoto retenido, transporte general HTTP/ACK de RunnerEvents, object storage y autoscaling. La lectura completa de logs consume memoria proporcional al log del Pod. Una referencia a Secret no demuestra que su token tenga permisos mínimos: configurarlos en el proveedor.
 
 Guías: [Docker](../guides/docker-agent-runner.md), [Kubernetes](../guides/kubernetes.md).
+
+### Salida de acciones remotas
+
+Los workers de acciones emiten `repository_action_output` para stdout/stderr del agente, separado de `repository_action_result.report`. Cada fragmento identifica `analyze` o `correct`, canal y texto, con esquema estricto y límite de 16.000 caracteres. El control plane valida el payload antes de persistirlo en los eventos ordenados existentes; su replay conserva la deduplicación por execution/secuencia. No se añade una tabla ni un Protocol. Se comparó importar el historial como tareas con proyectar los eventos propios de acciones; se conserva la segunda opción para respetar su semántica y evitar duplicar estado.
+
+`RepositoryActions` proyecta detalle/logs de sus ejecuciones en el visor compartido. Las rutas HTTP de consulta despachan a esa proyección cuando el identificador pertenece a una acción remota. El resultado se lee desde `RepositoryActionStore` y los logs desde `RunStore`, incluidos tras limpiar el runtime. Las acciones antiguas sin eventos de salida conservan su informe pero no recuperan retroactivamente esos logs. Actualizar control plane y runners juntos para admitir el nuevo tipo de evento.
+
+Los agentes de `app.repository_action_runner` se componen con `externally_sandboxed=True`, igual que las reviews remotas. En Codex de solo lectura esto evita Bubblewrap anidado y usa el guard Landlock ya existente; no elimina la protección de escritura del repositorio ni la comparación del snapshot Git.
+
+El catálogo Git del control plane usa sus credenciales activas para descubrir ramas y fijar el SHA de admisión. No toma los valores ficticios `cluster-secret-reference` del entorno del runner Kubernetes: esas referencias solo sirven para seleccionar Secrets al construir el worker.

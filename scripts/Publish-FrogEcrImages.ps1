@@ -360,8 +360,8 @@ try {
             throw 'The control-plane Deployment JSON was invalid.'
         }
         $serverContainers = @($deployment.spec.template.spec.containers | Where-Object { $_.name -eq 'server' })
-        if ($serverContainers.Count -ne 1 -or $serverContainers[0].image -ne 'frog-control-plane:dev') {
-            throw 'Expected one control-plane server container with the image placeholder.'
+        if ($serverContainers.Count -ne 1 -or [string]::IsNullOrWhiteSpace($serverContainers[0].image)) {
+            throw 'Expected one control-plane server container with an image.'
         }
         $serverContainers[0].image = $controlPlaneImage
         $deployment.spec.template.spec | Add-Member `

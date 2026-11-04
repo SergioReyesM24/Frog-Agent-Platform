@@ -63,7 +63,6 @@ function PlatformApp() {
           {theme === "dark" ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
           <span>{theme === "dark" ? "Tema claro" : "Tema oscuro"}</span>
         </button>
-        <span className="platform-local"><span /> Entorno local</span>
       </div>
     </header>
     <aside className="platform-sidebar">

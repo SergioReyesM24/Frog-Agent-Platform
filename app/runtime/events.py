@@ -18,6 +18,8 @@ RunnerEventType = Literal[
     "review_progress",
     "repository_action_result",
     "repository_action_progress",
+    "repository_action_output",
+    "evaluation_screenshot",
 ]
 
 

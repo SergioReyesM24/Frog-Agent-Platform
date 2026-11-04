@@ -20,5 +20,6 @@ COPY frontend/src ./frontend/src
 COPY prompts ./prompts
 COPY workflows ./workflows
 COPY config.example.json ./config.example.json
+COPY scripts/prepare_alpha_candidate.py ./scripts/prepare_alpha_candidate.py
 
 CMD ["python", "-m", "pytest", "-q"]

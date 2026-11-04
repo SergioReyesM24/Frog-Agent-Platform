@@ -133,12 +133,14 @@ def test_import_is_explicit_and_replay_preserves_later_ui_edits(tmp_path):
         product.close()
 
 
-def test_native_api_credential_is_editable_and_external_secret_reference_is_explicit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("credential_name", ["FROG_NATIVE_API_TOKEN", "FROG_DEPLOYMENT_PREVIEW_TOKEN"])
+def test_native_api_credential_is_editable_and_external_secret_reference_is_explicit(tmp_path, monkeypatch, credential_name):
     monkeypatch.setenv("EXTERNAL_TOKEN", "deployment-value")
     product = ProductConfiguration(tmp_path / "config.json")
     try:
-        product.save({}, {"FROG_NATIVE_API_TOKEN": "native-client-token"})
-        assert product.secret("FROG_NATIVE_API_TOKEN") == "native-client-token"
+        product.save({}, {credential_name: "native-client-token"})
+        assert product.secret(credential_name) == "native-client-token"
+        assert "native-client-token" not in str(product.store.get_product_configuration())
         assert product.secret("EXTERNAL_TOKEN") is None
         product.save({"external_credentials": ["EXTERNAL_TOKEN"]}, {})
         assert product.secret("EXTERNAL_TOKEN") == "deployment-value"

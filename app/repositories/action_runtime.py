@@ -6,6 +6,7 @@ import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from app.evaluations.models import EvaluationInput
 
 RepositoryActionType = Literal[
     "code-review",
@@ -15,7 +16,20 @@ RepositoryActionType = Literal[
     "flaky-tests",
     "ci-optimization",
     "corrections",
+    "change-evaluation",
 ] | Annotated[str, StringConstraints(pattern=r"^custom-[0-9a-f]{32}$")]
+
+REPOSITORY_ACTION_OUTPUT_LIMIT = 16_000
+
+
+class RepositoryActionOutput(BaseModel):
+    """Bounded agent output, separate from the worker's final report."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    step_id: Literal["analyze", "correct"]
+    stream: Literal["stdout", "stderr"]
+    text: str = Field(max_length=REPOSITORY_ACTION_OUTPUT_LIMIT)
 
 
 class RepositoryActionExecutionSpec(BaseModel):
@@ -39,9 +53,16 @@ class RepositoryActionExecutionSpec(BaseModel):
     test_command: list[str] = Field(min_length=1)
     repository_test_settings: dict[str, Any] = Field(default_factory=dict)
     agent_provider: str = Field(min_length=1)
+    evaluation: EvaluationInput | None = None
 
     @model_validator(mode="after")
     def validate_action_shape(self) -> RepositoryActionExecutionSpec:
+        if (self.action == "change-evaluation") != (self.evaluation is not None):
+            raise ValueError("Evaluation actions require frozen evaluation inputs")
+        if self.evaluation is not None and self.evaluation.environment.ci is not None:
+            raise ValueError("Resolve the CI deployment before admitting a worker")
+        if self.evaluation is not None and self.evaluation.head_sha != self.base_sha:
+            raise ValueError("Evaluation revision must match the pinned repository revision")
         if self.action == "corrections":
             if not self.base_sha or not self.parent_report:
                 raise ValueError("Repository corrections require a pinned report and base SHA")

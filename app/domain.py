@@ -77,3 +77,10 @@ class AgentResult:
     parsed_output: Any | None = None
     error: str | None = None
     session_id: str | None = None
+
+    # None preserves plain-text backends; an empty response never falls back to logs.
+    final_response: str | None = None
+
+    @property
+    def response_text(self) -> str:
+        return self.stdout if self.final_response is None else self.final_response

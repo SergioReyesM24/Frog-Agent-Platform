@@ -297,14 +297,18 @@ def create_app(
     setup_path: Path | None = None,
     setup_mode: bool = False,
     repository_actions=None,
+    change_evaluations=None,
     repository_catalog: Sequence[Mapping[str, Any]] | None = None,
     conversations=None,
     native_tasks: NativeTasks | None = None,
+    task_runtime_backend: str | None = None,
 ) -> FastAPI:
     """Compose the provider-neutral local API around explicit capabilities."""
     workers = tuple(workers) + (
         (repository_actions,) if repository_actions is not None else ()
     )
+    if change_evaluations is not None:
+        workers += (change_evaluations,)
     if conversations is not None:
         workers += (conversations,)
         from app.web.conversations import conversation_router
@@ -368,7 +372,8 @@ def create_app(
     from app.web.documentation import documentation_router
 
     app.include_router(documentation_router(setup_available=setup_path is not None,
-                                           native_enabled=native_tasks is not None))
+                                           native_enabled=native_tasks is not None,
+                                           task_runtime_backend=task_runtime_backend))
     if setup_path is not None:
         app.state.configuration_path = setup_path.resolve()
     if store is not None:
@@ -385,6 +390,8 @@ def create_app(
 
         app.include_router(native_tasks_router(native_tasks))
     from app.web.repository_actions import repository_actions_router
+    from app.web.change_evaluations import change_evaluations_router
+    app.include_router(change_evaluations_router(change_evaluations))
 
     app.include_router(
         repository_actions_router(
@@ -586,6 +593,10 @@ def create_app(
     @app.get("/frog/executions/{execution_id}", summary="Consultar una ejecución")
     @app.get("/api/executions/{execution_id}")
     def get_execution(execution_id: str, request: Request) -> dict[str, Any]:
+        if repository_actions is not None:
+            action = repository_actions.execution_detail(execution_id)
+            if action is not None:
+                return action
         if store is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         history = store.get_task_execution_history(execution_id)
@@ -640,6 +651,10 @@ def create_app(
     @app.get("/frog/executions/{execution_id}/logs", summary="Consultar logs")
     @app.get("/api/executions/{execution_id}/logs")
     def get_execution_logs(execution_id: str, request: Request) -> dict[str, Any]:
+        if repository_actions is not None:
+            logs = repository_actions.execution_logs(execution_id)
+            if logs is not None:
+                return logs
         if store is None:
             raise HTTPException(status_code=404, detail="Execution not found")
         execution = store.get_task_execution(execution_id)

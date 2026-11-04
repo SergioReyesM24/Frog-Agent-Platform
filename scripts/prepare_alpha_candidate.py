@@ -16,11 +16,14 @@ ROOT_FILES = {
     "Dockerfile", "Dockerfile.runner", "Dockerfile.control-plane", "requirements.txt",
     "requirements-control-plane.txt", "requirements-docker.lock", "mypy.ini",
     "config.example.json", "config.native-api.example.json",
+    "scripts/prepare_alpha_candidate.py", "scripts/check_release.py",
 }
-DIRECTORIES = ("app/", "tests/", "typings/", "prompts/", "workflows/", "frontend/", "licenses/", "deploy/kubernetes/")
+DIRECTORIES = ("app/", "tests/", "typings/", "prompts/", "workflows/", "frontend/", "licenses/", "deploy/kubernetes/", "deploy/runners/")
 GUIDES = {"docs/guides/alpha-quickstart.md", "docs/guides/product-configuration.md", "docs/architecture/product-configuration.md", "docs/guides/repository-actions.md"}
 PUBLIC_GUIDES = {"docs/public/native-tasks-api.md": "docs/guides/native-tasks-api.md",
-                 "docs/public/kubernetes.md": "docs/guides/kubernetes.md"}
+                 "docs/public/kubernetes.md": "docs/guides/kubernetes.md",
+                 "docs/public/change-evaluations.md": "docs/guides/change-evaluations.md",
+                 "docs/public/real-environments.md": "docs/guides/real-environments.md"}
 
 
 def main():
@@ -37,7 +40,11 @@ def main():
 
     revision = git("rev-parse", "HEAD").decode().strip()
     paths = git("ls-tree", "-r", "--name-only", "HEAD").decode().splitlines()
-    selected = [p for p in paths if p in ROOT_FILES or p in GUIDES or p in PUBLIC_GUIDES or p.startswith(DIRECTORIES)]
+    # A clean public checkout already has curated guides at their destination.
+    # Re-export those when the private-source counterpart is absent.
+    already_public = {target for source, target in PUBLIC_GUIDES.items() if source not in paths}
+    selected = [p for p in paths if p in ROOT_FILES or p in GUIDES or p in PUBLIC_GUIDES
+                or p in already_public or p.startswith(DIRECTORIES)]
     destination.mkdir(parents=True)
     manifest = {}
     for name in selected:
@@ -59,7 +66,10 @@ def main():
         "Read docs/guides/alpha-quickstart.md and docs/guides/product-configuration.md. "
         "The validated first-install host is Docker Desktop on Windows with Linux containers.\n\n"
         "Native tasks, workflows, tests and configured forge publication use existing adapters. "
-        "Controlled demo evaluation is informational. No autonomous planning or automatic merges, "
+        "PR evaluations can run manually or automatically after Frog publishes a native task PR, "
+        "using operator-configured deployments and optional retained browser screenshots. "
+        "See docs/guides/change-evaluations.md. The CI/operator owns deployment. "
+        "Evaluation is informational. No autonomous planning or automatic merges, "
         "HA, enterprise SSO or universal stack support is promised.\n\n"
         "This export deliberately excludes private history, operational configuration, cloud infrastructure "
         "and pilot evidence. Public guides are curated separately from historical private reports. "

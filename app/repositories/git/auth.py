@@ -14,6 +14,14 @@ from app.runtime.environment import repository_command_environment
 from app.runtime.redaction import redactions
 
 
+def git_author_environment(name: str, email: str) -> dict[str, str]:
+    """Use an explicit bot identity without reading the host's global Git config."""
+    if any(not value.strip() or "\n" in value or "\r" in value for value in (name, email)):
+        raise ValueError("Docker Git author name and email must be nonempty single lines")
+    return {"GIT_AUTHOR_NAME": name, "GIT_COMMITTER_NAME": name,
+            "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email}
+
+
 @dataclass(frozen=True)
 class GitCredentials:
     username: str

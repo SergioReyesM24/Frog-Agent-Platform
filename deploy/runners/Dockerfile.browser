@@ -1,0 +1,12 @@
+# Operator-selected image, compatible with the deployed Frog runner source.
+# Browser tools are available to the agent through Python in its shell.
+ARG RUNNER_IMAGE
+FROM ${RUNNER_IMAGE}
+
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers
+RUN /opt/runner-venv/bin/python -m pip install --no-cache-dir playwright==1.64.1 \
+    && /opt/runner-venv/bin/python -m playwright install --with-deps chromium \
+    && chmod -R a+rX /opt/playwright-browsers \
+    && rm -rf /var/lib/apt/lists/*
+USER runner:runner

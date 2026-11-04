@@ -135,3 +135,28 @@ describe("Repository analysis cards", () => {
     expect(links.some(href => href?.startsWith("/runs?execution_id=execution-43&"))).toBe(true);
   });
 });
+
+
+describe("Execution detail presentation", () => {
+  it("keeps technical metadata collapsed and loads logs on demand", async () => {
+    window.history.replaceState(null, "", "/runs?execution_id=analysis-1");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url === "/api/executions/analysis-1" ? {execution_id: "analysis-1", title: "Análisis de seguridad", repository: "api", current_agent: "codex", execution_status: "SUCCESS", runtime_id: "internal-runtime", started_at: "2026-10-30T10:00:00Z", finished_at: "2026-10-30T10:01:00Z"}
+        : url.endsWith("/logs") ? {execution_id: "analysis-1", steps: [{step_id: "analyze", status: "SUCCESS", stdout: "Checking repository", stderr: "Process diagnostic"}]}
+        : url === "/api/runs" ? {current: [], recent: []}
+        : url === "/api/health" ? {status: "ok"} : [];
+      return {ok: true, json: async () => body};
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<RunsPage />);
+    await screen.findByRole("heading", {name: "Análisis de seguridad"});
+    expect(screen.getByText("Detalles técnicos y pasos").closest("details")?.open).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/logs"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", {name: "Mostrar logs"}));
+    await screen.findByText("Checking repository");
+    expect(screen.getByText("Diagnóstico del proceso").closest("details")?.open).toBe(false);
+    fireEvent.click(screen.getByRole("button", {name: "Ocultar logs"}));
+    expect(screen.queryByText("Checking repository")).toBeNull();
+  });
+});

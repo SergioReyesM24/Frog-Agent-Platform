@@ -13,8 +13,9 @@ def test_react_board_projects_runs_to_status_lanes_and_groups_without_duplicates
     assert "workflow_history" in source
     assert "function laneFor" in source
     assert '"NEEDS_EVIDENCE", "CANCELLED", "INTERRUPTED"' in source
-    assert 'aria-label="Agrupar ejecuciones"' in source
-    assert 'onClick={() => { setView("grouped")' in source
+    assert '<SearchSelect label="Agrupar por" value={view}' in source
+    assert '{value: "grouped", label: "Ticket o PR"}' in source
+    assert 'setView(next); updateUrl(activity, repository, next);' in source
 
 
 def test_react_board_keeps_live_work_visible_after_execution_finishes():

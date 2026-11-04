@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -465,3 +466,25 @@ def test_recovery_without_any_job_or_persisted_runtime_id_interrupts_attempt(job
     assert row["status"] == "INTERRUPTED" and row["runtime_cleaned_at"]
     assert jobs.batch.creates == 0
     store.close()
+
+
+def test_native_preflight_uses_secret_references_without_server_credentials(execution_context, jobs, monkeypatch):
+    from app.runtime.kubernetes_jobs import SecretKeyReference
+    _item, spec, local = execution_context
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    spec = spec.model_copy(update={"repository_url": "https://example.test/repo.git",
+        "agent_provider": {"implementer": "codex_cli"}})
+    local = local.model_copy(update={"credential_source": "none"})
+    settings = KubernetesRunnerSettings(kubernetes=KubernetesJobSettings(secrets={
+        "OPENAI_API_KEY": SecretKeyReference(name="agent-secret", key="api-key"),
+    }))
+    runner = KubernetesAgentRunner({}, Path.cwd(), settings=settings, jobs=jobs)
+    request = runner.prepare_input(spec, local)
+    assert request.docker.credential_environment == ["OPENAI_API_KEY"]
+    assert "cluster-secret-reference" not in request.model_dump_json()
+    assert "agent-secret" not in request.model_dump_json()
+    assert jobs.batch.creates == 0
+    settings.environment.append("UNCONFIGURED_SECRET")
+    with pytest.raises(ValueError, match="Missing Kubernetes Secret references"):
+        runner.prepare_input(spec, local)
+    assert jobs.batch.creates == 0

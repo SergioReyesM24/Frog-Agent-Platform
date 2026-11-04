@@ -133,3 +133,16 @@ button:disabled { cursor: wait; opacity: .55; }
   .stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 380px) { dl { grid-template-columns: 1fr; } }
+
+.run-technical { margin-top: 16px; }
+.run-technical > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.run-technical[open] > summary { margin-bottom: 24px; color: var(--ink); }
+.run-overview dl { margin: 0; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); }
+.log-output { font-size: 12px; line-height: 1.8; }
+
+.repository-evaluation{overflow-wrap:anywhere;margin-block:1.5rem;padding:1.2rem;border:1px solid var(--border,#d7dce2);border-radius:12px;min-width:0}.repository-evaluation label{display:flex;flex-direction:column;gap:.4rem;margin-block:.8rem}.repository-evaluation input,.repository-evaluation select,.repository-evaluation textarea{font:inherit;padding:.65rem;border:1px solid #c7cdd6;border-radius:6px;max-width:100%;min-width:0}.repository-evaluation textarea{width:100%;box-sizing:border-box}.repository-evaluation-fields{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}.repository-evaluation-sha{overflow-wrap:anywhere}.repository-evaluation article{margin-top:1.5rem;min-width:0}
+
+.evaluation-captures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 18px; }
+.evaluation-captures figure { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.evaluation-captures img { width: 100%; max-height: 300px; object-fit: contain; border: 1px solid var(--line); border-radius: 6px; }
+.evaluation-captures figcaption { font-size: 12px; line-height: 1.6; }

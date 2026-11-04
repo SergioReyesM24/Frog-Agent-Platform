@@ -69,7 +69,13 @@ def service_setup(tmp_path, monkeypatch):
     store = RunStore(tmp_path / "native.sqlite")
     registry = RunRegistry()
     service = NativeTasks(configuration, config_root / "config.json", store, registry)
-    monkeypatch.setattr(service, "_runner", lambda: SimpleNamespace(validate=Mock()))
+    def prepared_input(execution, local):
+        import os
+        from app.runtime.task_input import RemoteTaskInput
+        from app.runtime.docker_runner import DockerRunnerSettings
+        return RemoteTaskInput(configuration, DockerRunnerSettings(), dict(os.environ)).prepare(execution, local)
+
+    monkeypatch.setattr(service, "_runner", lambda *args: SimpleNamespace(prepare_input=prepared_input))
 
     source_item, base_spec, local = protocol_execution_context.__wrapped__(tmp_path)
     workflow = Workflow(name="change", steps=base_spec.workflow.steps)
@@ -134,7 +140,8 @@ def test_board_uses_persisted_admissions_and_filters_scope_and_repository(servic
     service = service_setup.service
     from app.native_tasks import NativeTaskRequest
 
-    assert service.admission_options() == {"repositories": ["reports-service"], "workflows": ["change"]}
+    assert service.admission_options() == {"repositories": ["reports-service"], "workflows": ["change"],
+        "evaluation": {"reports-service": {"trigger": "manual", "environment": None}}}
     request = NativeTaskRequest(title="Board test", instructions="Implement safely", repository="reports-service", workflow="change")
     admission = service.submit(request, "board-test-key")
     cards = service.list_executions()
@@ -294,7 +301,7 @@ def test_dispatch_routes_queued_to_admission_and_running_to_resume_only(
     resumed = Mock(return_value=True)
     monkeypatch.setattr(native_tasks_module, "run_admitted_execution", admitted)
     monkeypatch.setattr(native_tasks_module, "resume_persisted_execution", resumed)
-    monkeypatch.setattr(setup.service, "_runner", lambda: object())
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: object())
     execution = setup.base_spec
     native_work_item = execution.work_item.model_copy(
         update={
@@ -312,6 +319,7 @@ def test_dispatch_routes_queued_to_admission_and_running_to_resume_only(
     )
     row = {
         "source": "native_api",
+        "runtime_backend": "docker",
         "connection_id": setup.service.scope,
         "spec": spec.model_dump(mode="json"),
         "runtime_policy": setup.docker_context.model_dump(mode="json"),
@@ -364,7 +372,7 @@ def test_restart_replay_dispatches_the_original_durable_execution(
     restarted = NativeTasks(
         setup.configuration, setup.config_path, setup.store, setup.registry
     )
-    monkeypatch.setattr(restarted, "_runner", lambda: object())
+    monkeypatch.setattr(restarted, "_runner", lambda *args: object())
     setup.configuration["repositories"]["reports-service"][
         "runner_image"
     ] = "frog/reports-runner:v2"
@@ -403,7 +411,7 @@ def test_async_worker_resumes_after_paused_observation_without_relaunch(
     from app import native_tasks as native_tasks_module
 
     admission = setup.service.submit(_request(), "worker-key")
-    monkeypatch.setattr(setup.service, "_runner", lambda: object())
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: object())
     calls = []
 
     def launch_then_pause(_runner, execution, _policy, store, **_kwargs):
@@ -472,7 +480,7 @@ def test_async_worker_retries_a_transient_pending_queue_read(
     monkeypatch.setattr(setup.store, "list_native_pending", list_with_transient_failure)
     monkeypatch.setattr(native_tasks_module, "run_admitted_execution", launch_and_stop)
     monkeypatch.setattr(native_tasks_module.asyncio, "sleep", no_delay)
-    monkeypatch.setattr(setup.service, "_runner", lambda: object())
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: object())
 
     asyncio.run(setup.service.run())
 
@@ -714,7 +722,7 @@ def test_dispatch_finds_and_cleans_orphaned_runtime_for_cancelled_attempt(
         def cleanup(self, runtime_id):
             calls.append(("cleanup", runtime_id))
 
-    monkeypatch.setattr(setup.service, "_runner", lambda: RecoveringRunner())
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: RecoveringRunner())
     row = next(
         row
         for row in setup.store.list_native_pending(setup.service.scope)
@@ -759,7 +767,7 @@ def test_dispatch_keeps_cancelled_orphan_pending_when_runtime_lookup_fails(
         def cleanup(self, _runtime_id):
             return None
 
-    monkeypatch.setattr(setup.service, "_runner", lambda: RecoveringRunner())
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: RecoveringRunner())
     row = next(
         row
         for row in setup.store.list_native_pending(setup.service.scope)
@@ -780,3 +788,48 @@ def test_dispatch_keeps_cancelled_orphan_pending_when_runtime_lookup_fails(
         "runtime_cleaned_at"
     ]
     assert setup.store.list_native_pending(setup.service.scope) == []
+
+
+def test_admission_and_retry_pin_kubernetes_backend(service_setup):
+    setup = service_setup
+    setup.configuration["agent_runner"]["backend"] = "kubernetes"
+    first = setup.service.submit(_request(), "kube-original")
+    assert setup.store.get_task_execution(first["execution_id"])["runtime_backend"] == "kubernetes"
+    _finish_attempt(setup.store, first["execution_id"])
+    second = setup.service.retry(first["task_id"], "kube-retry")
+    assert setup.store.get_task_execution(second["execution_id"])["runtime_backend"] == "kubernetes"
+    assert setup.service.submit(_request(), "kube-original")["execution_id"] == first["execution_id"]
+
+
+def test_recovery_rejects_backend_change_before_constructing_runtime(service_setup):
+    from app.native_tasks import NativeTaskUnavailable
+    setup = service_setup
+    with pytest.raises(NativeTaskUnavailable, match="Restore the admitted runtime"):
+        NativeTasks._runner(setup.service, "kubernetes")
+
+
+def test_automatic_evaluation_requires_and_freezes_criteria_before_git(service_setup, monkeypatch):
+    from app.native_tasks import NativeTaskRequestError
+    setup = service_setup
+    setup.configuration["repositories"]["reports-service"]["evaluation"] = {
+        "automation": {"trigger": "pull_request", "environment": "preview"},
+        "environments": {"preview": {"url": "http://preview.test"}}}
+    with pytest.raises(NativeTaskRequestError, match="criterios"):
+        setup.service.submit(_request(), "missing-criteria")
+    request = _request().model_copy(update={"acceptance_criteria": ["El usuario ve el recibo"]})
+    admitted = setup.service.submit(request, "fixed-criteria")
+    original = setup.store.get_task_execution(admitted["execution_id"])["spec"]["work_item"]["source_metadata"]["evaluation"]
+    assert original["trigger"] == "pull_request"
+    assert original["criteria"][0]["description"] == "El usuario ve el recibo"
+    _finish_attempt(setup.store, admitted["execution_id"])
+    setup.configuration["repositories"]["reports-service"]["evaluation"]["automation"] = {"trigger": "manual"}
+    retry = setup.service.retry(admitted["task_id"], "retry-fixed-criteria")
+    assert setup.store.get_task_execution(retry["execution_id"])["spec"]["work_item"]["source_metadata"]["evaluation"] == original
+
+
+def test_empty_criteria_preserve_legacy_request_hash():
+    import hashlib, json
+    request = _request()
+    old_body = {key: value for key, value in request.model_dump().items() if key != "acceptance_criteria"}
+    expected = hashlib.sha256(json.dumps(old_body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert NativeTasks._request_hash(request) == expected

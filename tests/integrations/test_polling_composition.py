@@ -201,7 +201,8 @@ def test_native_only_server_composes_native_tasks_without_tracker_credentials(
         patch("app.__main__.create_agent_runner"),
         patch("app.reviews.docker.DockerReviewRunner"),
         patch("app.runtime.recovery.RuntimeRecoveryWorker"),
-        patch("app.repositories.actions.RepositoryActions"),
+        patch("app.repositories.actions.RepositoryActions") as build_actions,
+        patch("app.evaluations.service.ChangeEvaluations") as build_evaluations,
         patch("app.native_tasks.NativeTasks", return_value=native_tasks) as build_native,
         patch("app.agents.conversations.AgentConversations"),
         patch("app.web.composition.create_composed_app") as create_app,
@@ -217,6 +218,8 @@ def test_native_only_server_composes_native_tasks_without_tracker_credentials(
         registry,
     )
     assert create_app.call_args.kwargs["native_tasks"] is native_tasks
+    build_evaluations.assert_called_once_with(build_actions.return_value)
+    assert create_app.call_args.kwargs["change_evaluations"] is build_evaluations.return_value
     assert create_app.call_args.args[0] is None
 
 

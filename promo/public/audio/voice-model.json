@@ -1,0 +1,9 @@
+{
+  "model": "es_ES-davefx-medium",
+  "speaker": "davefx",
+  "speakerId": 0,
+  "sha256": "6658b03b1a6c316ee4c265a9896abc1393353c2d9e1bca7d66c2c442e222a917",
+  "source": "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/",
+  "pronunciationPhonemes": "p\u02c8ul rikw\u02c8ests",
+  "license": "Dataset: CC0; see VOICE-LICENSE.md"
+}

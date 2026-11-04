@@ -13,6 +13,7 @@ from app.repositories.action_runtime import (
     DockerRepositoryActionContext,
     DockerRepositoryActionRequest,
     RepositoryActionExecutionSpec,
+    RepositoryActionOutput,
     RepositoryActionWorkerResult,
     validate_repository_action_environment_name,
 )
@@ -196,6 +197,9 @@ class RemoteRepositoryActionRunner:
             )
             self._cleanup_finished(spec.execution_id)
             raise
+        finally:
+            if channel.screenshots is not None:
+                channel.screenshots.close()
         if outcome.state == "MISSING":
             if spec.action == "corrections":
                 return self._retry_missing_correction(spec, cancel_event, on_change)
@@ -216,7 +220,8 @@ class RemoteRepositoryActionRunner:
                     attempt=spec.attempt,
                     status="FAILED",
                     base_sha=spec.base_sha,
-                    error=channel.error or outcome.error or "Worker exited without a successful result",
+                    error=channel.error or (result.error if result is not None else None)
+                    or outcome.error or "Worker exited without a successful result",
                 )
         self._finish(spec.execution_id, result)
         return result
@@ -316,6 +321,7 @@ class RemoteRepositoryActionRunner:
             test_command=list(repository.test_command),
             repository_test_settings=test_settings,
             agent_provider=provider,
+            evaluation=job.get("evaluation"),
         )
 
     def _credential_names(self, repository, role, action):
@@ -394,6 +400,8 @@ class RemoteRepositoryActionRunner:
                 publication = settings.get("pull_request") if isinstance(settings, Mapping) else None
                 if isinstance(publication, Mapping) and isinstance(publication.get("token_env"), str):
                     names.add(publication["token_env"])
+        from app.evaluations.deployments import ci_credential_names
+        names.update(ci_credential_names(self._configuration))
         return names
 
     def _agent_settings(self):
@@ -457,6 +465,11 @@ class RemoteRepositoryActionRunner:
                 result[key] = source[key]
         if action == "corrections" and "repository_runtime" in source:
             result["repository_runtime"] = source["repository_runtime"]
+        if action == "corrections":
+            runner = source.get("agent_runner", {})
+            result["agent_runner"] = {
+                key: runner[key] for key in ("git_author_name", "git_author_email") if key in runner
+            }
         return result
 
 
@@ -472,6 +485,8 @@ class RepositoryActionResultChannel:
         self._sequence = 0
         self.result: RepositoryActionWorkerResult | None = None
         self.error: str | None = None
+        from app.evaluations.evidence import ScreenshotStore
+        self.screenshots = ScreenshotStore(store.database_url) if spec.evaluation and spec.evaluation.environment.evidence.enabled else None
 
     def receive(self, stream, chunk):
         if stream != "stdout":
@@ -489,6 +504,28 @@ class RepositoryActionResultChannel:
                 continue
             if event.sequence != self._sequence + 1:
                 raise ObservationPaused("Repository action event sequence has a gap")
+            if event.type == "repository_action_output":
+                try:
+                    RepositoryActionOutput.model_validate(event.payload)
+                except ValueError as error:
+                    raise ObservationPaused("Repository action output is invalid") from error
+            if event.type == "evaluation_screenshot":
+                # Image bytes never enter durable event/log JSON. Import first; a
+                # crash before the metadata event is safe to replay by content ID.
+                try:
+                    if self.screenshots is None:
+                        raise ValueError("Capturas no habilitadas en esta ejecución")
+                    metadata = self.screenshots.save(self._spec.action_id, self._spec.execution_id,
+                        self._spec.evaluation, event.payload)
+                    metadata.pop("expired", None)
+                except ValueError:
+                    import hashlib
+                    import json
+                    self.error = "El worker devolvió una captura no válida"
+                    metadata = {"rejected": True, "payload_hash": hashlib.sha256(json.dumps(event.payload, sort_keys=True).encode()).hexdigest()}
+                except Exception as error:
+                    raise ObservationPaused("La captura no pudo persistirse") from error
+                event = event.model_copy(update={"payload": metadata})
             try:
                 self._store.persist_repository_action_event(self._spec.execution_id, event)
             except Exception as error:
@@ -514,11 +551,25 @@ class RepositoryActionResultChannel:
                 if candidate.status == "SUCCESS" and self._spec.action != "corrections" and candidate.branch_pushed:
                     self.error = "Repository analysis unexpectedly pushed a branch"
                     continue
+                if candidate.status == "SUCCESS" and self._spec.evaluation is not None:
+                    from app.evaluations.models import parse_result
+                    try:
+                        functional_result = parse_result(candidate.report, self._spec.evaluation)
+                        if self.screenshots is not None:
+                            self.screenshots.require_criteria(self._spec.action_id, functional_result.evidence_criteria)
+                    except ValueError:
+                        self.error = "Invalid functional evaluation result"
+                        continue
                 self.result = candidate
             elif event.type == "repository_action_progress":
                 change = event.payload.get("change")
                 if isinstance(change, dict) and self._on_change:
                     self._on_change(change)
+            elif event.type == "repository_action_output":
+                # Already validated and persisted in sequence above. It is not a report.
+                continue
+            elif event.type == "evaluation_screenshot":
+                continue
             else:
                 self.error = "Repository action worker emitted an unsupported event"
         if len(self._buffer) > 1_000_000:

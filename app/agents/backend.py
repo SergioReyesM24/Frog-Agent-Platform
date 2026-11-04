@@ -244,6 +244,7 @@ class CodexCliBackend:
             ),
             exit_code=result.exit_code,
             stdout=stdout,
+            final_response=stream_output.final_response,
             stderr=result.stderr,
             raw_output="\n".join(
                 output for output in (stdout, result.stderr) if output
@@ -332,6 +333,7 @@ class ClaudeCodeBackend:
             ),
             exit_code=result.exit_code,
             stdout=stdout,
+            final_response=stream_output.final_response,
             stderr=result.stderr,
             raw_output="\n".join(
                 output for output in (result.stdout, result.stderr) if output
@@ -355,6 +357,7 @@ class _CodexStreamOutput:
         self._on_activity = on_activity
         self._buffer = ""
         self._output: list[str] = []
+        self.final_response = ""
         self.session_id: str | None = None
 
     def __call__(self, stream: str, chunk: str) -> None:
@@ -428,6 +431,7 @@ class _CodexStreamOutput:
                 and item.get("type") == "agent_message"
                 and isinstance(item.get("text"), str)
             ):
+                self.final_response = item["text"]
                 self._emit(item["text"])
 
     def _emit(self, text: str) -> None:
@@ -449,6 +453,7 @@ class _ClaudeStreamOutput:
         self._on_output = on_output
         self._buffer = ""
         self._output: list[str] = []
+        self.final_response = ""
         self._assistant_text_streamed = False
         self._assistant_text: list[str] = []
         self._final_message: str | None = None
@@ -471,6 +476,7 @@ class _ClaudeStreamOutput:
         if self._buffer:
             self._consume(self._buffer)
             self._buffer = ""
+        self.final_response = self._final_message if self._final_message is not None else "".join(self._assistant_text)
         if not self._assistant_text_streamed:
             final_message = self._final_message or "".join(self._assistant_text)
             if not final_message and raw_stdout:
@@ -526,12 +532,12 @@ class _ClaudeStreamOutput:
         content = message.get("content")
         if not isinstance(content, list):
             return
+        self._assistant_text = []
         for block in content:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "text" and isinstance(block.get("text"), str):
-                if not self._assistant_text_streamed:
-                    self._assistant_text.append(block["text"])
+                self._assistant_text.append(block["text"])
             elif block.get("type") == "tool_use":
                 self._tool_use(block)
 

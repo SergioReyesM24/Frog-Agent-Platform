@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { TaskLauncher } from "./TaskLauncher";
+import { TaskEvaluationPanel } from "./TaskEvaluationPanel";
 import { SearchSelect } from "./SearchControls";
 import { ArrowUpRight, LoaderCircle, RefreshCw } from "lucide-react";
 
@@ -364,7 +365,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
 
   return <>
     <a className="back" href={`/runs${backQuery.size ? `?${backQuery}` : ""}`}>← Volver a ejecuciones</a>
-    <div className="detail-head"><h2>{id || "Detalle"}</h2><Badge status={overallStatus(run)} />
+    <div className="detail-head"><h2>{run.display_name || run.workflow_name || run.title || id || "Detalle"}</h2><Badge status={overallStatus(run)} />
       {run.agent_session_id && run.runtime_backend !== "local" && <a className="pr-link" href={`/runs?session_id=${encodeURIComponent(run.agent_session_id)}`}>Continue conversation ↗</a>}
       {externalUrl && <a className="pr-link" href={externalUrl} target="_blank" rel="noopener noreferrer">{run.external_link_label || "Ver tarea"}</a>}
       {activeAgent && <button className="cancel-button" type="button" disabled={run.cancellation_requested} onClick={async () => {
@@ -373,15 +374,17 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
       }}>{run.cancellation_requested ? "Cancelando…" : "Cancelar agente"}</button>}
     </div>
     {run.source === "repository_action" && <a className="pr-link" href={`/repositories?${new URLSearchParams({ repository: run.repository, job: id })}`}>Ver informe y acciones del repositorio ↗</a>}
-    <p className="muted detail-message" role="status" aria-live="polite">{message}</p>
-    <section className="panel">
-      <dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || "—"}</dd></div>)}</dl>
+    {message && <p className="muted detail-message" role="status" aria-live="polite">{message}</p>}
+    <section className="panel run-overview"><dl>{[["Repositorio", run.repository], ["Agente", agentLabel(run)], ["Inicio", run.started_at ? dateLabel(run.started_at) : null], ["Duración", run.started_at ? elapsed(run) : null], ["Rama", run.branch || run.base_branch]].filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>
+    <details className="panel run-technical"><summary>Detalles técnicos y pasos</summary>
+      <dl>{fields.filter(([, value]) => value && value !== "—").map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || "—"}</dd></div>)}</dl>
       <div className="stages" aria-label="Pasos del workflow">{(steps.length ? steps.map(step => [
         `${step.workflow_name ? `${step.workflow_name} · ` : ""}${step.id || step.step_id} (${step.type || step.step_type})`,
         [step.status, step.backend, step.exit_code == null ? null : `exit ${step.exit_code}`, step.duration == null ? elapsed(step) : `${Math.floor(step.duration)}s`].filter(Boolean).join(" · "),
       ]) : [["Agente", run.current_agent], ["Tests", run.tests_status]]).concat([["Commit", run.commit_sha ? "Registrado" : null], ["Push", run.push_status]]).map(([label, value], index) => <div className="stage" key={`${label}-${index}`}><span>{label}</span><strong>{value || "—"}</strong></div>)}</div>
-    </section>
+    </details>
     {(run.error || run.error_detail) && <section className="panel error">{[run.error ? safeSummary(run.error) : null, run.error_detail].filter(Boolean).join("\n")}</section>}
+    {run.source === "native_api" && runId && <TaskEvaluationPanel key={runId} executionId={runId} />}
     {retention && <section className="panel">
       <div className="section-heading"><h2>Workspace retenido</h2><span className="meta">{retention.pinned ? "Fijado; no se eliminará automáticamente" : retention.active ? "Hay una terminal abierta; la limpieza esperará" : `Se eliminará en ${Math.ceil(retention.seconds_remaining / 3600)} h`}</span></div>
       <p className="muted">Último uso: {dateLabel(retention.last_used_at)}</p>
@@ -391,11 +394,11 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
       </div>
     </section>}
     {!!run.changed_files?.length && <section className="panel"><h2>Archivos modificados</h2><ul className="files">{run.changed_files.map((path: string) => <li key={path}>{path}</li>)}</ul></section>}
-    {!!events.length && <section className="panel"><h2>Actividad del workflow</h2><ol className="timeline">{events.map((event: Run, index: number) => <li key={`${event.timestamp || event.created_at}-${index}`}><time>{dateLabel(event.timestamp || event.created_at)}</time><span>{safeSummary(event.message)}</span></li>)}</ol></section>}
-    {runId && <section className="panel"><div className="section-heading"><h2>Logs de ejecución</h2><button className="logs-button" type="button" disabled={logsLoading} onClick={() => setLogsRequested(true)}>{logsLoading ? "Cargando…" : logsRequested ? "Actualizar logs" : "Mostrar logs"}</button></div>
+    {!!events.length && <details className="panel run-technical"><summary>Actividad del workflow</summary><ol className="timeline">{events.map((event: Run, index: number) => <li key={`${event.timestamp || event.created_at}-${index}`}><time>{dateLabel(event.timestamp || event.created_at)}</time><span>{safeSummary(event.message)}</span></li>)}</ol></details>}
+    {runId && <section className="panel"><div className="section-heading"><h2>Logs de ejecución</h2><button className="logs-button" type="button" disabled={logsLoading} onClick={() => setLogsRequested(value => !value)}>{logsLoading ? "Cargando…" : logsRequested ? "Ocultar logs" : "Mostrar logs"}</button></div>
       <p className="muted">Muestra la ejecución completa y se actualiza automáticamente mientras sigue activa.</p>
-      {logsRequested && <div className="logs-list">{logs.length ? logs.map((step, index) => <details className="log-step" key={`${step.workflow_run_id || ""}:${step.step_id}:${step.attempt}`} open={step.status === "RUNNING"}><summary>{[step.workflow_name, `${step.step_id} (${step.step_type})`, step.backend, step.role, `intento ${step.attempt}`, step.status, step.exit_code == null ? null : `exit ${step.exit_code}`].filter(Boolean).join(" · ")}</summary>
-        <div className="log-stream"><h3>Salida</h3><pre className="log-output">{step.stdout || "(sin salida capturada)"}</pre></div><div className="log-stream"><h3>Logs del proceso</h3><pre className="log-output">{step.stderr || "(sin salida capturada)"}</pre></div></details>) : <p className="muted">Todavía no hay pasos con logs guardados.</p>}</div>}
+      {logsRequested && <div className="logs-list">{logs.length ? logs.map(step => <details className="log-step" key={`${step.workflow_run_id || ""}:${step.step_id}:${step.attempt}`} open={step.status === "RUNNING" || logs.length === 1}><summary>{[step.step_id, step.backend, step.status].filter(Boolean).join(" · ")}</summary>
+        <div className="log-stream"><pre className="log-output" tabIndex={0} aria-label="Actividad del agente">{step.stdout || "Sin actividad capturada."}</pre></div>{step.stderr && <details className="log-stream"><summary>Diagnóstico del proceso</summary><pre className="log-output" tabIndex={0}>{step.stderr}</pre></details>}</details>) : <p className="muted">Todavía no hay pasos con logs guardados.</p>}</div>}
     </section>}
   </>;
 }

@@ -1084,8 +1084,8 @@ def run_admitted_execution(
     """Launch and supervise a durable native execution that is already admitted."""
     if execution.work_item.source != "native_api":
         raise ValueError("Admitted execution must belong to a native task")
-    if runner.runtime_backend != "docker":
-        raise ValueError("Native task execution currently requires the Docker runtime")
+    if runner.runtime_backend not in {"docker", "kubernetes"}:
+        raise ValueError("Native task execution requires a remote task runtime")
 
     row = store.get_task_execution(execution.execution_id)
     if row is None:
@@ -1100,7 +1100,7 @@ def run_admitted_execution(
         or row["connection_id"] != identity.connection_id
         or row["work_item_id"] != identity.external_id
         or row["attempt"] != execution.attempt
-        or row["runtime_backend"] not in {None, "docker"}
+        or row["runtime_backend"] != runner.runtime_backend
         or AgentExecutionSpec.model_validate_json(json.dumps(row["spec"])) != execution
     ):
         raise ValueError("Admitted execution does not match its durable queued record")
@@ -1122,8 +1122,8 @@ def run_admitted_execution(
     queued = store.get_task_execution(execution.execution_id)
     if queued is not None and queued["status"] == "CANCELLED":
         return False
-    if queued is None or queued["status"] != "QUEUED" or queued["runtime_backend"] != "docker":
-        raise ValueError("Native execution is no longer queued for the Docker runtime")
+    if queued is None or queued["status"] != "QUEUED" or queued["runtime_backend"] != runner.runtime_backend:
+        raise ValueError("Native execution is no longer queued for the admitted runtime")
     session_id = store.ensure_agent_conversation(execution.execution_id)
     LOGGER.info(
         "Task conversation session_id=%s execution_id=%s runtime_backend=%s",

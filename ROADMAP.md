@@ -1,6 +1,6 @@
 # Roadmap de Frog Agent Platform
 
-Última revisión: **26 de octubre de 2026**. Documento de trabajo vivo.
+Última revisión: **31 de octubre de 2026**. Documento de trabajo vivo.
 
 Objetivo: convertir Frog en una plataforma que ejecuta cambios mediante agentes, los valida y reúne evidencia para revisarlos, aprovechando las herramientas y la infraestructura de cada organización.
 
@@ -164,6 +164,18 @@ La alpha no necesita esperar a evaluaciones, EKS o todos los lenguajes: deberá 
 
 Progresión preferida: HTTP/API determinista → navegador/Playwright cuando haga falta UI → baseline/candidate → LLM judge calibrado → agente evaluador solo si aporta valor adicional. No obliga a añadir etapas sin utilidad para el caso real. Las evaluaciones comienzan informativas; su uso bloqueante requiere medir errores de clasificación.
 
+**Ampliación acordada, 31/10/2026:** el caso conversacional requiere un agente
+que utilice el front y sus componentes interactivos desde un navegador en
+Kubernetes. [Diseño y políticas](docs/architecture/browser-evaluation.md): separar
+disparador, disponibilidad del entorno y aprobación; evaluar el SHA desplegado;
+conservar evidencias y permitir correcciones acotadas. El cierre histórico de H4
+para la demo HTTP no acredita esta capacidad. La implementación y aceptación del
+nuevo recorrido se siguen en LC-01–09 bajo H6. La primera [entrada manual desde
+el front](docs/guides/change-evaluations.md), del 01/11, incorpora PR/SHA, criterios
+inmutables, entorno listo, resultado funcional tipado e historial. El despliegue
+y la corrección automática sobre la misma PR siguen pendientes; no se habilita
+aprobación automática.
+
 - [x] **H4-01** Elegir una suite pequeña de aceptación del piloto con métricas, datos permitidos y resultado esperado definidos antes de evaluar al agente.
 - [x] **H4-02** Ejecutar un primer evaluador determinista como comando aislado: HTTP o navegador según el producto. Guardar suite/versiones, revisión, entorno, intento y resultado durable. No crear un framework de evaluadores.
 - [x] **H4-03** Guardar evidencias útiles y redactadas: assertions, logs acotados y, cuando aporten valor, trazas/capturas. Definir límites de tamaño, acceso y retención.
@@ -217,6 +229,46 @@ Evidencia de H5-12–17: [configuración persistente y pruebas locales](docs/val
 
 Pregunta de producto: **¿mejora Frog suficientemente el proceso real como para que una empresa quiera operarlo?** La aceptación técnica es necesaria; el piloto debe medir también utilidad, carga operativa y coste.
 
+**Laboratorio propio autorizado, 30/10/2026:** usar el EKS existente `frog-dev`,
+perfil `frog-dev`, región `eu-west-1`, con una aplicación privada independiente
+`SergioReyesM24/frog-orders-lab`. Recorrido: análisis y corrección con agente real →
+PR en borrador → imagen por SHA/digest → baseline/candidate → aceptación HTTP
+informativa y detección de regresión controlada. [Guía](docs/guides/orders-laboratory.md)
+y [decisión de alcance](docs/architecture/orders-laboratory.md). Este laboratorio
+extiende H3/H4 a EKS; no cierra por sí solo el piloto empresarial H6 ni incorpora
+auto-merge, evaluación genérica o SSO. La skill de infraestructura conserva su
+responsabilidad separada de crear/destruir el clúster.
+
+**Aceptación del laboratorio, 31/10/2026:** [recorrido real completado](docs/validation/orders-laboratory-2026-10-31.md):
+PR #1 mediante runner Docker y PR #2 mediante Job EKS con Codex/Azure; imágenes
+por commit/digest, baseline 7/9 → candidato 9/9 → regresión controlada 4/9,
+informes y comentarios informativos idempotentes. Se recuperaron configuración e
+historial SQL tras recrear EKS. Los disparadores de despliegue/evaluación siguen
+siendo comandos explícitos; H6 empresarial permanece abierto.
+
+**Siguiente laboratorio solicitado, 31/10/2026:** crear la propia aplicación
+mediante Frog en Kubernetes: chat conversacional con componentes visuales
+pulsables, modelo Azure si se configura y token de prueba enviado automáticamente
+por el front al backend. Después, crear un ticket de cambio de negocio, obtener
+su PR mediante Frog, desplegarla y evaluarla mediante un agente con navegador
+dentro de Kubernetes. [Plan LC-01–09](docs/guides/conversational-laboratory.md),
+pendiente de implementación/aceptación. Incorporar después el bucle acotado sobre
+la misma PR; propuesta inicial: tres ciclos totales, contando el inicial. Mantener
+criterios fijos, límites durables y fallos de infraestructura separados. La
+aprobación dependerá de la política del cliente; el primer ensayo conserva
+revisión humana. SSO/API Gateway corporativos y auto-merge quedan fuera. Esta
+prioridad amplía el laboratorio propio sin declarar cerrado H6 empresarial.
+
+**Avance real, 31/10/2026:** [laboratorio conversacional ejecutado](docs/validation/conversational-laboratory-2026-10-31.md):
+Frog generó la aplicación en EKS y produjo las correcciones del ticket; otro Job
+con Codex/Azure y Chromium evaluó el front, el token automático, los componentes
+y la regla de negocio. Commit final `e72d6ccb4a50e7ab5a732ab83a88fcc97a96f22e`,
+21 unittest PASS en Linux/Windows e informe favorable para CHAT-01–08 y HUMAN-01/02,
+con intentos incompletos y límites conservados. LC-01–07 cuentan con este recorrido;
+**LC-08 y parte de LC-09 siguen abiertos**: coordinación del operador, sin
+disparadores, contador de ciclos o recovery automáticos de evaluación dentro de
+Frog. No habilita aprobación automática ni cierra el piloto empresarial.
+
 - [ ] **H6-01** Acordar repositorios autorizados, alcance de cambios, red, datos permitidos, responsables y aprobación humana. No inferir acceso corporativo por disponer de un adaptador.
 - [ ] **H6-02** Medir baseline y objetivos sobre tickets comparables: tiempo ticket → PR aceptable, porcentaje de PRs aceptadas sin intervención correctiva, número y tiempo de interacciones humanas, tiempo de review, coste por PR aceptada, tasa de errores y regresiones detectadas/escapadas. Definir qué cuenta como aceptación e intervención, denominadores y tamaño del lote; incluir fallos y reintentos en los costes. Separar aprobación humana obligatoria de correcciones al trabajo del agente.
 - [ ] **H6-03** Ejecutar un lote pequeño de tickets reales con revisión humana; registrar fallos, cancelaciones y casos no soportados, además de éxitos.
@@ -225,6 +277,23 @@ Pregunta de producto: **¿mejora Frog suficientemente el proceso real como para 
 - [ ] **H6-06** Revisar resultados y decidir siguiente inversión: otro proveedor, otro stack, fiabilidad, evaluaciones o gobernanza. Documentar condiciones para ampliar o detener el piloto.
 
 **Cierre:** utilidad y costes observados, aceptación del responsable y prioridades basadas en uso real.
+
+### Evaluación integrada — acuerdo del 03/11/2026
+
+Prioridad de implementación, conservando H6 y LC-08/09 abiertos hasta su aceptación:
+
+- [ ] **EV-01 — Tarea, PR y criterios unidos.** Guardar el objetivo y criterios originales antes de ejecutar, conservarlos en retries y mostrar desde la tarea su PR y evaluación. Primera entrada: tareas nativas; Jira/Linear se incorporarán con sus metadatos reales, sin inferir criterios desde el código del implementador.
+- [ ] **EV-02 — Evaluación automática configurable por repositorio.** Modo manual por defecto y opción de solicitar evaluación al publicar una PR de Frog. Esperar al SHA desplegado sin intervención; recuperación e idempotencia. Comenzar con el entorno fijo existente. Evaluación automática no implica aprobación ni merge.
+  Avance 03/11: EV-01/02 implementados para tareas nativas y aceptados con GitHub, Codex/Azure, navegador y Compose/Docker reales: PR #9, evaluación automática PASS, criterios originales, recuperación de la misma admisión/plazo tras restart y replays sin otro agente. [Aceptación y límites](docs/validation/automatic-evaluation-2026-11-03.md). La extensión EKS permanece sin acreditar con este código porque el clúster está retirado; EV-01/02 no se marcan cerrados para todos los runtimes. La preparación anterior a la admisión reintenta fallos de forge; su deadline y diagnóstico durable se completarán con EV-06.
+
+- [ ] **EV-03 — Despliegues efímeros por PR.** Configuración por repositorio desde un formulario: disparador, URL fija, vinculación manual autorizada o notificación autenticada del CI con PR, SHA y URL. Validar destinos permitidos, caducidad, identidad de imagen y cambios de revisión. El CI conserva el despliegue; no exigir que cada cliente modifique Frog ni crear un framework genérico. El endpoint `/deployment` es una restricción de la primera integración, no un requisito universal definitivo.
+  Avance 04/11: formulario por repositorio, credencial exclusiva del CI, plantillas de URL, recibos durables con PR/SHA/digest/caducidad, espera recuperable y sustitución de despliegues implementados. Aceptación real en Compose/Docker con tarea nativa → PR #10 → espera del CI → URL `/pr/10` sin `/deployment` → otro agente con Chromium → PASS. Reinicio sin duplicados y sustitución con informe histórico sin vigencia comprobados. [Aceptación y límites](docs/validation/ci-deployments-2026-11-04.md). El CI declara la identidad de la imagen; no hay verificación independiente de su contenido. Quedan pendientes la aceptación EKS, los eventos de actualizaciones externas de PR y una vinculación manual de recibos independiente del modo de URL fija; el hito global permanece abierto.
+- [ ] **EV-04 — Evidencia visual durable.** Capturas/trazas con acceso, límites, redacción y retención, además del informe y logs actuales.
+  Avance 04/11: primera entrega de PNG por criterio, helper con máscaras, importación idempotente por el canal del runner, almacenamiento SQL acotado, galería autenticada, ampliación/descarga y caducidad implementados. Docker real: PASS de dos criterios con cuatro capturas y control negativo FAIL con cuatro capturas; imágenes conservadas tras cleanup/reinicio. Windows local: navegador bloqueado por el sandbox de solo lectura, informe INCONCLUSIVE conservado sin imágenes. [Aceptación y límites](docs/validation/visual-evidence-2026-11-04.md). Permanecen pendientes trazas ZIP/HAR, almacenamiento de objetos y aceptación de PostgreSQL/EKS; el hito completo sigue abierto.
+- [ ] **EV-05 — Bucle correctivo (LC-08).** Misma PR y criterios, tres ciclos totales (inicial y dos correcciones), redespliegue y reevaluación, presupuestos separados para infraestructura y agente.
+- [ ] **EV-06 — Aceptación completa (LC-09).** Éxito, incumplimiento, agotamiento, cancelación, reinicio y HEAD obsoleto sin duplicados ni pérdida de evidencia. SSO/API Gateway empresarial y aprobación automática requieren aceptación específica posterior.
+
+La creación de tareas nativas en Kubernetes quedó acreditada el 02/11 ([informe](docs/validation/native-tasks-kubernetes-2026-11-02.md)). EKS se retiró después por petición del propietario. Implementar sin mantenerlo activo y declarar por separado cualquier aceptación EKS pendiente.
 
 ## H7 — Backlog de gobernanza y escala, DIFERIDO
 

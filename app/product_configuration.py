@@ -33,7 +33,7 @@ from app.version import RUNNER_IMAGE
 def _editable_credential_name(name: object) -> bool:
     return (isinstance(name, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name) is not None
             and name not in BOOTSTRAP_ENV_NAMES
-            and (not name.startswith("FROG_") or name.startswith("FROG_NATIVE_API_")))
+            and (not name.startswith("FROG_") or name.startswith(("FROG_NATIVE_API_", "FROG_DEPLOYMENT_"))))
 
 
 def _configured(configuration: Mapping[str, Any]) -> bool:
@@ -282,6 +282,15 @@ class ProductConfiguration:
                                                if key not in {"backend", "kubernetes"}}).validate_environment_names()
         elif backend != "local":
             raise ValueError("Unsupported task runtime")
+        from app.evaluations.models import evaluation_automation
+        for repository_name in configuration.get("repositories", {}):
+            evaluation_automation(configuration, repository_name)
+        from app.evaluations.deployments import validate_ci_credentials
+        from app.evaluations.models import EvaluationEnvironment
+        for repository_settings in configuration.get("repositories", {}).values():
+            for target in repository_settings.get("evaluation", {}).get("environments", {}).values():
+                EvaluationEnvironment.model_validate(target)
+        validate_ci_credentials(configuration, environment)
         if "native_api" in configuration:
             NativeTasks(configuration, self.config_path, self.store, RunRegistry(), environment=environment)
 

@@ -1,0 +1,32 @@
+[
+  {
+    "from": 42,
+    "durationInFrames": 250,
+    "text": "Frog es una plataforma de agentes autónomos. Conecta tickets de Jira, Linear o tu sistema de tíqueting mediante API."
+  },
+  {
+    "from": 315,
+    "durationInFrames": 330,
+    "text": "A partir de cada ticket, Frog pone a trabajar agentes como Códex o Clod para implementar las tareas sobre tus repositorios."
+  },
+  {
+    "from": 675,
+    "durationInFrames": 330,
+    "text": "Revisa automáticamente las pul rikuésts de los repositorios configurados, también las de tu equipo, y devuelve hallazgos para mejorar el código."
+  },
+  {
+    "from": 1035,
+    "durationInFrames": 330,
+    "text": "También puede evaluar sus propios cambios en la aplicación: navega, comprueba los criterios del ticket y entrega un informe con evidencias."
+  },
+  {
+    "from": 1395,
+    "durationInFrames": 260,
+    "text": "Desde una interfaz sencilla, analiza tus repositorios cuando quieras para detectar código muerto o posibles bugs."
+  },
+  {
+    "from": 1660,
+    "durationInFrames": 125,
+    "text": "Frog. Automatiza parte de tu flujo de desarrollo."
+  }
+]

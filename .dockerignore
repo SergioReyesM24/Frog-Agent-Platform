@@ -16,6 +16,8 @@
 !frontend/
 !frontend/src/
 !frontend/src/**
+!scripts/
+!scripts/prepare_alpha_candidate.py
 **/__pycache__/
 **/*.pyc
 **/.pytest_cache/

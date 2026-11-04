@@ -92,6 +92,35 @@ class CorrectionPublisher:
             self.auth = (credentials.username, credentials.token)
             self.headers = {"Accept": "application/json"}
 
+    def fetch_snapshot(self, number: int):
+        """Read a PR using the same configured destination as publication."""
+        from app.reviews.contracts import PullRequestIdentity
+
+        if self.provider == "github":
+            from app.integrations.forges.github.review import GitHubReviewProvider
+
+            token = self.headers["Authorization"].removeprefix("Bearer ")
+            with GitHubReviewProvider(
+                self.owner, self.repository, token, base_url=self.api_url,
+                transport=self.transport,
+            ) as source:
+                identity = PullRequestIdentity(
+                    "github_pr", source.connection_id,
+                    f"{self.owner}/{self.repository}", str(number),
+                )
+                return source.fetch_snapshot(identity)
+        from app.integrations.forges.bitbucket.client import BitbucketClient
+        from app.integrations.forges.bitbucket.forge import BitbucketReviewSource
+
+        if self.auth is None:
+            raise ValueError("Faltan credenciales de Bitbucket")
+        client = BitbucketClient(self.api_url, BitbucketCredentials(*self.auth))
+        identity = PullRequestIdentity(
+            "bitbucket_pr", client.base_url,
+            f"{self.owner}/{self.repository}", str(number),
+        )
+        return BitbucketReviewSource(client).fetch_snapshot(identity)
+
     def publish(self, branch: str, base: str, title: str, description: str) -> str:
         owner, repository = quote(self.owner, safe=""), quote(self.repository, safe="")
         if self.provider == "github":

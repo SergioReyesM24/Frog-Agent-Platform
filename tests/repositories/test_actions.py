@@ -76,7 +76,7 @@ def actions(tmp_path, monkeypatch):
             ):
                 (request.cwd / "example.txt").write_text("fixed\n", encoding="utf-8")
             text = "# Informe\n\nDefecto comprobado en example.txt:1."
-            return AgentResult(True, 0, text, "", text)
+            return AgentResult(True, 0, "Agent progress and tool logs", "diagnostics", "raw logs", final_response=text)
 
     class Profile:
         agent_test_command = ("test",)
@@ -131,6 +131,7 @@ def test_analysis_is_read_only_and_corrections_are_explicit_tested_and_idempoten
     fix = service.job(fix["id"])
     assert fix["status"] == "SUCCESS", fix["error"]
     assert fix["pr_url"] == "https://example.test/pull/1"
+
     assert fix["branch"].startswith("codex/")
     assert git(state.remote, "show", fix["branch"] + ":example.txt") == "fixed"
     assert git(state.remote, "show", "main:example.txt") == "bug"
@@ -145,6 +146,28 @@ def test_analysis_is_read_only_and_corrections_are_explicit_tested_and_idempoten
         "tests",
         "publish",
     ]
+
+
+def test_evaluation_admission_keeps_branch_separate_from_pinned_sha(actions):
+    from app.evaluations.models import EvaluationInput
+
+    service, state = actions
+    sha = git(state.remote, "rev-parse", "refs/heads/main")
+    frozen = EvaluationInput.model_validate({
+        "environment": {"url": "http://application:8080", "agent": "investigator"},
+        "branch": "main", "head_sha": sha,
+        "criteria": [{"id": "A", "description": "Real browser criterion"}],
+    })
+    first = service.enqueue_evaluation("a" * 32, "service", frozen, "Return evaluation JSON")
+    second = service.enqueue_evaluation("a" * 32, "service", frozen, "Return evaluation JSON")
+    assert first["id"] == second["id"]
+    assert first["base_branch"] == "main"
+    assert first["base_sha"] == sha
+    assert first["evaluation"] == frozen.model_dump()
+    with pytest.raises(ValueError, match="desde una PR"):
+        service.enqueue_analysis("service", "change-evaluation")
+    with pytest.raises(ValueError, match="análisis completado"):
+        service.enqueue_corrections(first["id"])
 
 
 def test_failed_tests_prevent_push_and_pr_publication(actions):
@@ -705,3 +728,54 @@ def test_corrections_use_fixed_defaults_and_reject_template_edits(actions):
     # Existing admitted work remains a snapshot even if legacy rows still exist.
     assert reopened.job(correction["id"])["prompt"] == correction["prompt"]
     reopened.action_store.close()
+
+
+def test_remote_action_logs_remain_accessible_after_runtime_cleanup(actions):
+    from app.runtime.events import RunnerEvent
+    from app.web.server import create_app
+
+    service, _ = actions
+    job = service.enqueue_analysis("service", "code-review")
+    execution_id = "repository-action-log-test"
+    job["runtime_execution_id"] = execution_id
+    service.action_store.save_action(job)
+    service.store.create_repository_action_execution(execution_id, job["id"], 1, {
+        "agent": job["agent"], "agent_provider": "codex_cli", "base_sha": job["base_sha"],
+    })
+    for sequence, (stream, text) in enumerate([("stdout", "Inspecting"), ("stderr", "diagnostic"), ("stdout", " completed")], 1):
+        service.store.persist_repository_action_event(execution_id, RunnerEvent(
+            execution_id=execution_id, sequence=sequence, type="repository_action_output",
+            payload={"step_id": "analyze", "stream": stream, "text": text},
+        ))
+    service.store.finish_repository_action_execution(execution_id, "SUCCESS")
+    service.store.mark_repository_action_runtime_cleaned(execution_id)
+    client = TestClient(create_app(service.registry, service.store, repository_actions=service))
+    card = client.get("/api/runs").json()["current"][0]
+    assert card["execution_id"] == execution_id
+    detail = client.get(f"/api/executions/{execution_id}")
+    assert detail.status_code == 200
+    assert detail.json()["external_id"] == job["id"]
+    logs = client.get(f"/api/executions/{execution_id}/logs").json()
+    assert logs["steps"][0]["stdout"] == "Inspecting completed"
+    assert logs["steps"][0]["stderr"] == "diagnostic"
+    assert service.job(job["id"])["report"] is None
+    job.update(status="FAILED", error="Publication failed")
+    service.action_store.save_action(job)
+    detail = client.get(f"/api/executions/{execution_id}").json()
+    assert detail["execution_status"] == "FAILED"
+    assert detail["error"] == "Publication failed"
+
+
+def test_control_plane_git_uses_credentials_instead_of_runner_secret_references(actions, monkeypatch):
+    service, _ = actions
+    config = json.loads(service.config_path.read_text(encoding="utf-8"))
+    config["repositories"]["service"]["credentials"] = {"username_env": "CONTROL_GIT_USERNAME", "password_env": "CONTROL_GIT_TOKEN"}
+    service.config_path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setenv("CONTROL_GIT_USERNAME", "actual-control-plane-user")
+    monkeypatch.setenv("CONTROL_GIT_TOKEN", "actual-control-plane-token")
+    remote = SimpleNamespace(environment={"CONTROL_GIT_USERNAME": "cluster-secret-reference", "CONTROL_GIT_TOKEN": "cluster-secret-reference"})
+    remote_service = RepositoryActions(service.config_path, service.store, RunRegistry(), remote_runner=remote)
+    for catalog in [remote_service.catalog, remote_service.validate_configuration_change(config)]:
+        credentials = catalog.repository("service").git.git_credentials
+        assert credentials.username == "actual-control-plane-user"
+        assert credentials.password == "actual-control-plane-token"

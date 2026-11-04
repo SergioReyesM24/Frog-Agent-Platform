@@ -146,3 +146,19 @@ If you add or modify a `Protocol`, include:
 - why an existing protocol or concrete implementation was insufficient.
 
 Also report tests executed and remaining risks.
+
+## Real execution and user acceptance
+
+- Before starting or validating local, Docker, Kubernetes or AWS/EKS, read [the environment runbook](docs/guides/real-environments.md) and the relevant architecture/operating guide linked there.
+- Validate every behavioral change through the affected real execution path. Use the actual application, persistence, Git repository, configured agent/model and selected runtime. For UI changes, exercise the real service in a browser as an external user, including desktop/mobile, loading/errors, report readability and log access.
+- Unit tests, mocks, fake agents, intercepted HTTP responses and synthetic fixtures remain useful regression checks, but do not satisfy real acceptance. Never present them as real agent, provider or deployment validation.
+- For runtime or deployment changes, validate each affected supported backend (local, Docker, Kubernetes/EKS). If access, credentials, network or infrastructure prevents a run, state exactly which environment/path remains unverified; do not mark the work fully validated or silently substitute a fake.
+- Rebuild affected runner/control-plane images before testing remote execution. Record the source commit plus dirty-tree status and immutable image identity, so an old image cannot appear to validate new code.
+- Reuse authorized test repositories and configured credentials. Keep test configuration/state isolated from the operator installation; disable unrelated pollers in the test installation. Never print credential values or commit operational configuration, databases, keys, kubeconfigs or raw private logs.
+- Honor environment/deployment authorization already given in the conversation; do not request it again. Confirm the intended AWS profile, region and cluster from current state before mutating resources. Use a dedicated kubeconfig and explicit context; preserve the global Kubernetes context.
+- Do not delete shared data/infrastructure or stop unrelated workloads to make a test pass. Clean up only resources created for the test, after durable results have been imported. Preserve diagnostic evidence on failure.
+- Keep a dated acceptance record in `docs/validation/`: actual commands/versions, backend, repository/SHA, run IDs, image identity, observed result, user-visible friction, cleanup and remaining gaps. Keep sensitive evidence under ignored `docs_local/` and publish only sanitized findings.
+
+## AWS region
+
+All AWS operations for this repository must use `eu-west-1`. Pass the region explicitly (and use the authorized `frog-dev` profile for the dev environment). Do not deploy or create test resources in another region unless the user explicitly changes this instruction.

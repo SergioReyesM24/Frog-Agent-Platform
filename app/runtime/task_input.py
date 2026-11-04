@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agents.codex_cli import CodexCliSettings
 from app.agents.policy import CONVERSATION_AGENT_ROLE
 from app.configuration import BOOTSTRAP_ENV_NAMES
+from app.repositories.git.auth import git_author_environment
 from app.runtime.agent_runner import (
     DEFAULT_AGENT_RUNNER_IMAGE,
     AgentExecutionSpec,
@@ -61,13 +62,7 @@ class RemoteTaskSettings(BaseModel):
             self.ticket_environment, "agent_runner.ticket_environment"
         )
         validate_agent_runner_image(self.image)
-        if any(
-            not value.strip() or "\n" in value or "\r" in value
-            for value in (self.git_author_name, self.git_author_email)
-        ):
-            raise ValueError(
-                "Docker Git author name and email must be nonempty single lines"
-            )
+        git_author_environment(self.git_author_name, self.git_author_email)
 
 
 class RemoteTaskInput:
@@ -123,6 +118,8 @@ class RemoteTaskInput:
         database_env = self._configuration.get("database_url_env")
         if isinstance(database_env, str):
             protected.add(database_env)
+        from app.evaluations.deployments import ci_credential_names
+        protected.update(ci_credential_names(self._configuration))
         forwarded = set(credentials + self._settings.environment + self._settings.ticket_environment)
         if forwarded & protected:
             raise ValueError("Docker runner cannot receive control-plane credentials: "

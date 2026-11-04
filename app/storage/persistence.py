@@ -531,7 +531,10 @@ def _insert_native_execution(
     attempt: int,
     base_commit_sha: str,
     spec: Mapping[str, Any],
+    runtime_backend: str,
 ) -> None:
+    if runtime_backend not in {"docker", "kubernetes"}:
+        raise ValueError("Native tasks require a remote runtime backend")
     connection.execute(
         insert(_task_executions).values(
             execution_id=execution_id,
@@ -543,7 +546,7 @@ def _insert_native_execution(
             base_commit_sha=base_commit_sha,
             spec=dict(spec),
             status="QUEUED",
-            runtime_backend="docker",
+            runtime_backend=runtime_backend,
             created_at=_now(),
         )
     )
@@ -1929,6 +1932,8 @@ class RunStore:
         work_item: WorkItem,
         spec: Mapping[str, Any],
         runtime_policy: Mapping[str, Any],
+        *,
+        runtime_backend: str = "docker",
     ) -> NativeTaskAdmission:
         """Atomically persist a native task, its first attempt, and request key."""
         scope, key_hash = self._native_request_key_hash(scope, idempotency_key)
@@ -1958,6 +1963,7 @@ class RunStore:
                     attempt=1,
                     base_commit_sha=base_commit_sha,
                     spec=spec,
+                    runtime_backend=runtime_backend,
                 )
                 _insert_native_task_request(
                     connection,
@@ -1988,6 +1994,8 @@ class RunStore:
         execution_id: str,
         spec: Mapping[str, Any],
         runtime_policy: Mapping[str, Any],
+        *,
+        runtime_backend: str = "docker",
     ) -> NativeTaskAdmission:
         """Atomically admit the next attempt for a completed native task."""
         scope, key_hash = self._native_request_key_hash(scope, idempotency_key)
@@ -2059,6 +2067,7 @@ class RunStore:
                     attempt=spec_attempt,
                     base_commit_sha=base_commit_sha,
                     spec=spec,
+                    runtime_backend=runtime_backend,
                 )
                 _insert_native_task_request(
                     connection,
@@ -2811,6 +2820,17 @@ class RunStore:
                 )
                 .order_by(_task_executions.c.created_at, _task_executions.c.attempt)
             ).mappings()
+            return [dict(row) for row in rows]
+
+    def published_native_evaluation_tasks(self, after: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        """Scan immutable opt-in task plans without coupling task cleanup to evaluation."""
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(_task_executions).where(
+                _task_executions.c.source == "native_api",
+                _task_executions.c.status == "SUCCESS",
+                _task_executions.c.execution_id > after,
+                _task_executions.c.spec["work_item"]["source_metadata"]["evaluation"]["trigger"].as_string() == "pull_request",
+            ).order_by(_task_executions.c.execution_id).limit(limit)).mappings()
             return [dict(row) for row in rows]
 
     def create_review_execution(

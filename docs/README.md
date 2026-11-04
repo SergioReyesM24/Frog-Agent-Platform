@@ -13,10 +13,14 @@
 - [Contrato y diseño de tareas nativas por API](architecture/native-tasks-api.md).
 - [H3: observación durable de la demo y verificación de SHA](architecture/demo-environments.md).
 - [H4: evaluación HTTP, resultados y publicación informativa](architecture/demo-evaluation.md).
+- [Evaluación de PRs con agente y navegador: diseño y políticas acordadas](architecture/browser-evaluation.md).
+- [Laboratorio de pedidos en EKS: cambios, despliegues y evaluación](guides/orders-laboratory.md).
 - [Estado del desacoplamiento y criterios de aceptación](architecture/estado-desacoplamiento.md).
 - [Auditoría original](architecture/auditoria-arquitectura-2026-10-09.md).
 
 ## Guías
+
+- [Arranque local, Docker y AWS/EKS y aceptación con ejecuciones reales](guides/real-environments.md).
 
 - [Instalación alpha con Compose sin .env](guides/alpha-quickstart.md).
 - [Administración, migración y backups de configuración](guides/product-configuration.md).
@@ -25,6 +29,9 @@
 - [Crear tareas y ejecutar agentes mediante la API propia](guides/native-tasks-api.md).
 - [Reproducir H3 con una demo local controlada](guides/demo-environments.md).
 - [Evaluar y comparar revisiones de la demo](guides/demo-evaluation.md).
+- [Evaluación desde el front: configuración por repositorio, automatización, avisos del CI e historial](guides/change-evaluations.md).
+- [Aceptación real de capturas durables por criterio, máscaras y caducidad](validation/visual-evidence-2026-11-04.md).
+- [Plan del laboratorio conversacional completo en Kubernetes](guides/conversational-laboratory.md).
 
 - [Matriz de soporte: recorridos reales, simulados y pendientes](guides/support-matrix.md).
 - [Añadir un adaptador: contratos, composición y reintentos](guides/adding-an-adapter.md).
@@ -37,6 +44,9 @@
 - [Linear](guides/linear.md).
 
 ## Validación
+
+- [Laboratorio conversacional en Kubernetes: ejecución en curso del 31/10](validation/conversational-laboratory-2026-10-31.md).
+- [Aceptación real de informes y logs en local, Docker, Compose y EKS](validation/real-environments-and-reports-2026-10-30.md).
 
 - [H5: configuración persistente, Compose/PostgreSQL/kind y candidata limpia](validation/h5-local-2026-10-26.md).
 

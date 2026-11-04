@@ -32,6 +32,23 @@ it("searches configured repositories and loads the selected repository's actions
   await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/runs?repository=web"))).toBe(true));
 });
 
+it("keeps one configuration panel when evaluation and action history refresh together", async()=>{
+  vi.stubGlobal("fetch",vi.fn(async(input:string)=>({ok:true,json:async()=>
+    input.includes("/change-evaluations/options") ? {environments:[]} :
+    input.includes("/change-evaluations") || input.includes("/runs") ? [] :
+    input.includes("/branches") ? [{name:"main",sha:"a".repeat(40)}] :
+    {available:true,templates:[],agents:[],repositories:[{name:"app",base_branch:"main",actions:[]}]}})));
+  render(<RepositoriesPage/>);
+  fireEvent.click(await screen.findByRole("button",{name:"Evaluar cambio"}));
+  await screen.findByText(/todavía no tiene entornos/);
+  for(let i=0;i<3;i++){
+    fireEvent.click(within(screen.getByRole("region",{name:"Historial de acciones"})).getByRole("button",{name:"Actualizar"}));
+    await waitFor(()=>expect(screen.getAllByRole("region",{name:"Configuración de evaluación del repositorio"})).toHaveLength(1));
+  }
+  fireEvent.click(screen.getByRole("button",{name:"Cerrar evaluación"}));
+  expect(screen.getAllByRole("button",{name:"Configurar evaluación"})).toHaveLength(1);
+});
+
 it.each(["button", "backdrop", "escape"])("closes a linked report with %s without reopening it", async method => {
   window.history.replaceState(null, "", "/repositories?repository=api&job=dead-code-job&keep=filter");
   vi.stubGlobal("URL", class extends URL {
@@ -41,11 +58,12 @@ it.each(["button", "backdrop", "escape"])("closes a linked report with %s withou
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); }});
   Object.defineProperty(HTMLDialogElement.prototype, "close", {configurable: true, value: function (this: HTMLDialogElement) { this.removeAttribute("open"); this.dispatchEvent(new Event("close")); }});
   vi.stubGlobal("fetch", vi.fn(async (input: string) => ({ok: true, json: async () => input.endsWith("/runs/dead-code-job")
-    ? {id: "dead-code-job", repository: "api", title: "Código muerto", status: "SUCCESS", action: "dead-code", report: "# Informe", base_branch: "main"}
+    ? {id: "dead-code-job", repository: "api", title: "Código muerto", status: "SUCCESS", action: "dead-code", report: "# Informe", base_branch: "main", runtime_execution_id: "remote-execution"}
     : input.includes("/branches") ? [{name: "main", sha: "a".repeat(40)}] : input.includes("/runs") ? [] : {available: true, templates: [], agents: [], repositories: [{name: "api", base_branch: "main", actions: []}]},
   })));
   render(<RepositoriesPage />);
   const dialog = await screen.findByRole("dialog");
+  expect(screen.getByRole("link", {name: "Ver ejecución y logs"}).getAttribute("href")).toContain("execution_id=remote-execution");
   vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue({ left: 100, right: 700, top: 100, bottom: 600 } as DOMRect);
   // Clicking the report's own padding must not dismiss it.
   fireEvent.click(dialog, {clientX: 150, clientY: 150});

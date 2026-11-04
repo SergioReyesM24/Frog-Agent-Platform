@@ -389,6 +389,26 @@ class AgentBackendTest(unittest.IsolatedAsyncioTestCase):
             claude_output.session_id, "123e4567-e89b-12d3-a456-426614174001"
         )
 
+    def test_reports_are_separate_from_streamed_logs(self):
+        codex = _CodexStreamOutput(None)
+        codex("stdout", '{"type":"item.completed","item":{"type":"agent_message","text":"Progress"}}\n')
+        codex("stdout", '{"type":"item.completed","item":{"type":"agent_message","text":"# Report"}}')
+        self.assertIn("Progress", codex.finish(""))
+        self.assertEqual(codex.final_response, "# Report")
+        claude = _ClaudeStreamOutput(None)
+        claude("stdout", '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Progress"}}}\n')
+        claude("stdout", '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Bash"}]}}\n')
+        claude("stdout", '{"type":"result","result":"# Report"}')
+        logs = claude.finish("")
+        self.assertIn("Progress", logs)
+        self.assertIn("Bash", logs)
+        self.assertEqual(claude.final_response, "# Report")
+
+    def test_empty_final_response_does_not_fall_back_to_logs(self):
+        result = AgentResult(True, 0, "progress", "diagnostics", "raw", final_response="")
+        self.assertEqual(result.response_text, "")
+        self.assertEqual(AgentResult(True, 0, "plain answer", "", "").response_text, "plain answer")
+
     def test_codex_activity_parser_skips_unhashable_item_types(self):
         activities = []
         output = _CodexStreamOutput(None, activities.append)

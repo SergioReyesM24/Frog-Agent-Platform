@@ -27,7 +27,11 @@ from app.domain import RunIdentity, WorkItem
 from app.integrations.trackers.jira.agent_planning import jira_agent_planner
 from app.integrations.trackers.jira.client import JiraClient
 from app.integrations.trackers.jira.task_reporting import JiraTaskReporter
-from app.repositories.git.auth import GitCredentials, configured_git_credentials
+from app.repositories.git.auth import (
+    GitCredentials,
+    configured_git_credentials,
+    git_author_environment,
+)
 from app.repositories.git.workspace import GitWorkspace
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import (
@@ -493,12 +497,7 @@ def execute_input(
     environment = os.environ.copy()
     if isinstance(local, DockerRunnerContext):
         os.environ.update(
-            {
-                "GIT_AUTHOR_NAME": local.git_author_name,
-                "GIT_COMMITTER_NAME": local.git_author_name,
-                "GIT_AUTHOR_EMAIL": local.git_author_email,
-                "GIT_COMMITTER_EMAIL": local.git_author_email,
-            }
+            git_author_environment(local.git_author_name, local.git_author_email)
         )
         missing = [
             name

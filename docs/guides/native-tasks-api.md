@@ -1,12 +1,14 @@
 # Tareas y ejecuciones mediante la API propia
 
-La API nativa permite crear una tarea y admitir su primera ejecución usando los agentes, repositorios y workflows configurados en Frog. No requiere Jira ni Linear. El alcance inicial usa Docker, un único cliente/scope y una réplica del servidor. La configuración de agentes y el tablero de ticketing quedan fuera de esta API.
+La API nativa permite crear una tarea y admitir su primera ejecución usando los agentes, repositorios y workflows configurados en Frog. No requiere Jira ni Linear. La entrada admite Docker y Kubernetes, un único cliente/scope y una réplica del servidor. La configuración de agentes y el tablero de ticketing quedan fuera de esta API.
 
 ## Preparar el servidor
 
 La instalación incluye **Documentación** en `/docs`, con ejemplos, límites, autenticación y el esquema JSON correspondiente al código instalado. Muestra revisión Git (o revisión embebida de la candidata), versión del contrato y hash del documento. No necesita un servicio de documentación externo. Con la API habilitada ofrece OpenAPI descargable.
 
 Desde **Ejecuciones → Nueva tarea**, selecciona repositorio/workflow y envía título e instrucciones. El Kanban reutiliza la sesión autenticada de Frog, sin pedir tokens. Si falta o caduca la sesión, el acceso existente permite volver al Kanban tras identificarse. Las escrituras con cookie exigen mismo origen y conservan scope/allowlists; las herramientas externas siguen usando bearer nativo. `GET /frog/tasks` y `GET /frog/tasks/options` sirven las tarjetas y opciones autorizadas. Ante respuesta incierta, reintenta sin cambiar el formulario para conservar la clave idempotente; tras recargar, comprueba el tablero antes de crear otra tarea.
+
+El tablero distingue la entrada de tareas desactivada de un runtime no compatible. Con ejecución local muestra el motivo y enlaza a Repositorios. Con Kubernetes/EKS, habilita `native_api` y las rutas nativas para usar el mismo formulario; cada intento ejecuta un Job. El enlace «Ver requisitos de activación» abre directamente el apartado «Antes de empezar» de `/docs#native-task-setup`. La configuración se realiza en **Credenciales y configuración avanzada → Ajustes avanzados → Configuración JSON**, sin un apartado independiente llamado «API».
 
 Para instalaciones nuevas, usar primero el [quickstart Compose](alpha-quickstart.md): configurar agentes/repositorio en `/setup`, guardar `FROG_NATIVE_API_TOKEN` en el panel de credenciales y añadir los campos `native_api`/routing desde el JSON avanzado. Omitir los campos de arranque `database_path` y `server` del ejemplo y seleccionar la imagen versionada `frog-agent-runner:0.1.0-alpha.1`. Pulsar Aplicar en la UI para activar sin reiniciar, esperando al trabajo actual. No se necesita `.env`. El procedimiento siguiente conserva la instalación manual/legacy y sus ejemplos; no superponer sus archivos sobre una instalación administrada.
 
@@ -27,7 +29,7 @@ La configuración de autorización está en dos sitios que representan reglas di
 - `native_api.repositories`: alias de repositorio accesibles para este cliente.
 - `routing.by_source_and_type.native_api`: alias de workflow publicados. El ejemplo acepta `change`; una petición nunca hereda `routing.default` ni acepta una ruta de archivo.
 
-El servidor falla al arrancar si la configuración nativa carece de token, scope o repositorios permitidos, o selecciona un backend distinto de Docker. Omitir `native_api` deshabilita las rutas de creación.
+El servidor falla al arrancar si la configuración nativa carece de token, scope o repositorios permitidos, o selecciona un backend distinto de Docker o Kubernetes. Omitir `native_api` deshabilita las rutas de creación.
 
 Arranca el servidor en una red controlada, con un listener accesible desde los contenedores:
 
@@ -102,3 +104,10 @@ Este POST no acepta cambios de título, instrucciones ni configuración: body va
 | `503` | Admisión detenida o preflight no disponible |
 
 Consulta la [matriz de soporte](support-matrix.md) para distinguir pruebas sintéticas, Docker real y evidencia de proveedores reales. El [contrato de arquitectura](../architecture/native-tasks-api.md) documenta persistencia, idempotencia y recuperación.
+
+
+## Instalaciones Kubernetes/EKS
+
+Mantén el bloque `agent_runner` Kubernetes existente; no lo sustituyas por el bloque Docker del ejemplo. Consulta [Kubernetes](kubernetes.md) para namespace, conectividad, imagen y referencias a Secrets. Añade `native_api` y `routing.by_source_and_type.native_api`, guarda el token nativo en las credenciales del control plane y aplica. Git y el agente reciben solo sus Secrets del namespace de runners. El token nativo permanece en el control plane.
+
+Desde Ejecuciones, «Nueva tarea» admite y persiste el intento antes de crear el Job. Los logs y resultados sobreviven a su limpieza. El dispatcher adopta el mismo Job tras reiniciar; no crea reemplazos de una ejecución RUNNING. La cancelación usa ese Job. Cada intento fija su backend en SQL; si cambia el backend global con trabajo pendiente, restablece su configuración para recuperarlo antes de migrar.

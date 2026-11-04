@@ -410,7 +410,10 @@ def test_sse_heartbeat_does_not_rebuild_history(ready_session, monkeypatch):
         return False
 
     async def consume():
-        response = await endpoint(sid, SimpleNamespace(is_disconnected=no_wait))
+        response = await endpoint(sid, SimpleNamespace(
+            is_disconnected=no_wait,
+            app=SimpleNamespace(state=SimpleNamespace(configuration_retiring=False)),
+        ))
         stream = response.body_iterator
         assert "event: conversation" in await anext(stream)
         calls = service.snapshot.call_count

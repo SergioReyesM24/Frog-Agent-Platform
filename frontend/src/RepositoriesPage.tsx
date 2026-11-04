@@ -1,5 +1,7 @@
 import { AnalysisTypeEditor, type AnalysisDefinition } from "./AnalysisTypeEditor";
 import { MarkdownReport } from "./MarkdownReport";
+import { RepositoryEvaluationSettings } from "./RepositoryEvaluationSettings";
+import { ChangeEvaluationPanel } from "./ChangeEvaluationPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { SearchSelect } from "./SearchControls";
@@ -31,7 +33,8 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
 
 function monitorLink(job: Job) {
   const query = new URLSearchParams();
-  if (job.execution_id) query.set("execution_id", job.execution_id);
+  const executionId = job.runtime_execution_id || job.execution_id;
+  if (executionId) query.set("execution_id", executionId);
   else { query.set("issue", job.id); if (job.workflow_run_id != null) query.set("run_id", String(job.workflow_run_id)); }
   query.set("source", "repository_action"); query.set("connection_id", job.repository); query.set("repository", job.repository);
   return `/runs?${query}`;
@@ -73,6 +76,7 @@ function RepositoryPage() {
     return () => {active = false;};
   }, [repositoryName, branchRefresh]);
   const [selectedReport, setSelectedReport] = useState<Job | null>(null);
+  const [evaluationPr, setEvaluationPr] = useState<string | null>(null);
   const [reportMessage, setReportMessage] = useState("");
   const [correcting, setCorrecting] = useState(false);
   const [downloadUrl, setDownloadUrl] = useState("");
@@ -208,6 +212,9 @@ function RepositoryPage() {
           {branchError && <p role="alert" className="api-feedback">{branchError}</p>}
           {!branchLoading && !branchError && !branches.length && <p className="repository-muted">No hay ramas accesibles en este repositorio.</p>}
           <section aria-labelledby="actions-title"><div className="repository-section-heading"><div><h2 id="actions-title">Acciones del repositorio</h2><p className="repository-muted">Cada análisis genera un informe sobre el SHA de la rama seleccionada. Las correcciones se solicitan después.</p></div><button type="button" className="repository-button" onClick={() => openTypeEditor({title: "", prompt: "", agent: catalog.agents[0] || "", timeout_minutes: 30})}>Nuevo tipo de análisis</button></div><div className="repository-action-grid">{(repository?.actions || []).filter(action => action.id !== "corrections").map((action, index) => <article className="repository-action-card" key={action.id}><span>0{index + 1} / ANALIZAR</span><h3>{action.title}</h3><p className="repository-muted">{descriptions[action.id] || "Analiza este repositorio con el agente configurado."}</p><small>{action.agent} · {action.timeout_minutes} min máximo</small><button className="repository-button" type="button" disabled={saving || branchLoading || !branch} onClick={() => void launch(action.id)}>Ejecutar análisis <ArrowUpRight size={13} /></button><div className="repository-type-controls"><button className="repository-button secondary" type="button" onClick={() => openTypeEditor(catalog.templates.find(item => item.id === action.id) || action)}>Editar</button>{action.custom ? <button className="repository-button secondary" type="button" aria-label={`Eliminar tipo ${action.title}`} onClick={() => openTypeEditor(action, true)}>Eliminar</button> : <small>Incluido en Frog</small>}</div></article>)}</div></section>
+          <section><button type="button" className="repository-button" onClick={() => setEvaluationPr("")}>Evaluar cambio</button></section>
+          <RepositoryEvaluationSettings key={`settings:${repositoryName}`} repository={repositoryName} />
+          {evaluationPr !== null && <ChangeEvaluationPanel key={`evaluation:${repositoryName}:${evaluationPr}`} repository={repositoryName} initialPr={evaluationPr} close={() => setEvaluationPr(null)} />}
           <section aria-labelledby="history-title"><div className="repository-section-heading"><div><h2 id="history-title">Historial de acciones</h2><p className="repository-muted">Informes, correcciones y PRs de este repositorio.</p></div><button type="button" className="repository-button secondary" onClick={() => void loadJobs(repositoryName)}><RefreshCw size={13} /> Actualizar</button></div>
             {jobMessage ? <p className="repository-notice">{jobMessage}</p> : <div>{jobs.map(job => <div className="repository-history-row" key={job.id}><div className="repository-history-copy"><strong>{job.title}</strong><small>{new Date(job.created_at).toLocaleString("es-ES")} · {job.agent}{job.error ? ` · ${job.error}` : ""}</small></div><span className="repository-status" data-status={job.status}>{job.status}</span><a className="repository-button secondary" href={monitorLink(job)}>Ver ejecución</a><button className="repository-button secondary" type="button" onClick={() => void openReport(job.id)}>Ver informe</button></div>)}</div>}
           </section>
@@ -238,8 +245,8 @@ function RepositoryPage() {
       {selectedReport && <><div className="repository-section-heading"><div><p className="eyebrow">INFORME DEL REPOSITORIO</p><h2 id="report-title">{selectedReport.title} · {selectedReport.repository}</h2></div><button type="button" className="repository-button secondary" onClick={closeReport}>Cerrar</button></div>
         <p className="repository-muted">{selectedReport.status} · Rama {selectedReport.base_branch} · Revisión {selectedReport.base_sha || "por resolver"}</p>
         <div id="report-text">{selectedReport.report || selectedReport.error ? <MarkdownReport value={selectedReport.report || selectedReport.error || ""} /> : <p>El informe estará disponible cuando finalice la ejecución. Puedes seguir el progreso en los logs.</p>}</div>
-        <div className="repository-report-actions"><a className="repository-button secondary" href={downloadUrl || undefined} download={`${selectedReport.action}-${selectedReport.id}.md`}>Descargar .md</a><a className="repository-button secondary" href={monitorLink(selectedReport)}>Ver ejecución y logs</a>{selectedReport.pr_url && <a className="repository-button secondary" href={selectedReport.pr_url} target="_blank" rel="noopener noreferrer">Ver PR ↗</a>}
-          {selectedReport.action !== "corrections" && <button type="button" className="repository-button" disabled={selectedReport.status !== "SUCCESS" || !selectedReport.report || !repository?.can_create_pr || correcting} onClick={() => void enqueueCorrections()}>{correcting ? "Encolando…" : "Generar PR con correcciones"}</button>}</div>
+        <div className="repository-report-actions">{selectedReport.pr_url && <button type="button" className="repository-button" onClick={() => {const number = selectedReport.pr_url?.match(/(?:pull|pull-requests)\/(\d+)/)?.[1] || ""; closeReport(); setEvaluationPr(number);}}>Evaluar este cambio</button>}<a className="repository-button secondary" href={downloadUrl || undefined} download={`${selectedReport.action}-${selectedReport.id}.md`}>Descargar .md</a><a className="repository-button secondary" href={monitorLink(selectedReport)}>Ver ejecución y logs</a>{selectedReport.pr_url && <a className="repository-button secondary" href={selectedReport.pr_url} target="_blank" rel="noopener noreferrer">Ver PR ↗</a>}
+          {! ["corrections", "change-evaluation"].includes(selectedReport.action) && <button type="button" className="repository-button" disabled={selectedReport.status !== "SUCCESS" || !selectedReport.report || !repository?.can_create_pr || correcting} onClick={() => void enqueueCorrections()}>{correcting ? "Encolando…" : "Generar PR con correcciones"}</button>}</div>
         <p className="repository-muted">{repository?.publication_error || "La generación de PR ejecuta las correcciones y las pruebas en una rama aislada. GitHub recibe una PR en borrador; Bitbucket, una PR abierta para revisión."}</p><p id="report-message" role="status">{reportMessage}</p>
       </>}
     </dialog>

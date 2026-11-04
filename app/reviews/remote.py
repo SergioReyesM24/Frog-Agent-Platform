@@ -271,6 +271,8 @@ class RemoteReviewRunner:
                 publication = repository.get("pull_request") if isinstance(repository, Mapping) else None
                 if isinstance(publication, Mapping) and isinstance(publication.get("token_env"), str):
                     names.add(publication["token_env"])
+        from app.evaluations.deployments import ci_credential_names
+        names.update(ci_credential_names(self._configuration))
         return names
 
     def _worker_configuration(self) -> dict[str, Any]:

@@ -26,6 +26,11 @@ Abre un informe completado y pulsa **Generar PR con correcciones**. Esta es una 
 
 Las ramas generadas usan el prefijo `codex/`. El publicador crea PRs en borrador en GitHub y PRs abiertas para revisión en Bitbucket Data Center. No realiza merges. Los reintentos de publicación buscan la PR existente por rama y evitan repetir el trabajo del agente si la rama ya se publicó.
 
+En Docker/Kubernetes, la autoría de los commits se toma de
+`agent_runner.git_author_name` y `agent_runner.git_author_email`, igual que en las
+tareas remotas. Los valores predeterminados identifican a Frog Agent. No depende
+del usuario Git configurado en el host ni de un `.gitconfig` montado en el worker.
+
 GitHub público se reconoce por el remoto. Para GitHub Enterprise o un servidor con un destino distinto puede declararse en la entrada del repositorio:
 
 ```json
@@ -55,3 +60,9 @@ Contratos de publicación: [GitHub Pull Requests](https://docs.github.com/en/res
 ## Monitorización
 
 El Kanban permite filtrar por repositorio y por **Análisis de repositorios**, además de PRs y tickets. Las identidades `owner/repository` de los proveedores se relacionan con el nombre del catálogo cuando la correspondencia es única. Desde el detalle de una acción se puede volver al informe y consultar sus logs.
+
+El informe de Codex y Claude se obtiene de su respuesta final, separado del progreso y del diagnóstico del proceso. Sin respuesta final no se genera un informe a partir de los logs. Los comandos CLI adicionales conservan stdout como respuesta de texto. Los informes históricos ya guardados no se reescriben.
+
+El detalle de ejecución muestra el contexto esencial primero. Los identificadores internos y los pasos se consultan en **Detalles técnicos y pasos**; la actividad del workflow también es desplegable. Los logs se abren bajo demanda y el diagnóstico del proceso permanece plegado.
+
+Las acciones Docker/Kubernetes nuevas envían la salida del agente como eventos validados y permiten abrir su ejecución/logs desde el informe y el Kanban. Los logs persistidos siguen disponibles tras el cleanup del container/Job. Los runtimes anteriores a este soporte no permiten recuperar esa salida retroactivamente.

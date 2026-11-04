@@ -19,7 +19,7 @@ from . import test_runner_protocol
 execution_context = test_runner_protocol.execution_context
 
 
-def _native_admission(store, spec, local):
+def _native_admission(store, spec, local, backend="docker"):
     source_item = spec.work_item.to_work_item(
         local.workspace_root / spec.work_item.external_id,
         repository=spec.repository,
@@ -43,7 +43,8 @@ def _native_admission(store, spec, local):
         native_spec.execution_id,
         source_item,
         native_spec.model_dump(mode="json"),
-        {"backend": "docker"},
+        {"backend": backend},
+        runtime_backend=backend,
     )
     return native_spec, source_item
 
@@ -58,7 +59,7 @@ def _docker_context():
     )
 
 
-class ReportingDockerRuntime:
+class ReportingRemoteRuntime:
     runtime_backend = "docker"
 
     def __init__(self, store, spec, *, report=True, on_launch=None):
@@ -67,7 +68,9 @@ class ReportingDockerRuntime:
         self.report = report
         self.on_launch = on_launch
         self.actions = []
-        self.handle = RuntimeHandle("docker", "container-1", {"event_token": "token"})
+        execution = store.get_task_execution(spec.execution_id)
+        self.runtime_backend = execution["runtime_backend"] if execution else "docker"
+        self.handle = RuntimeHandle(self.runtime_backend, "container-1", {"event_token": "token"})
         self.launched_execution = None
         self.launched_context = None
 
@@ -79,7 +82,7 @@ class ReportingDockerRuntime:
     def launch(self, execution, context):
         row = self.store.get_task_execution(execution.execution_id)
         assert row["status"] == "QUEUED"
-        assert row["runtime_backend"] == "docker"
+        assert row["runtime_backend"] == self.runtime_backend
         self.actions.append("launch")
         self.launched_execution = execution
         self.launched_context = context
@@ -153,13 +156,14 @@ def test_from_work_item_rejects_unsupported_source(execution_context):
         WorkItemInput.from_work_item(item)
 
 
+@pytest.mark.parametrize("backend", ["docker", "kubernetes"])
 def test_admitted_native_execution_reuses_durable_rows_and_supervision(
-    tmp_path, execution_context
+    tmp_path, execution_context, backend
 ):
     _item, spec, local = execution_context
     store = RunStore(tmp_path / "native.db")
-    native_spec, native_item = _native_admission(store, spec, local)
-    runtime = ReportingDockerRuntime(store, native_spec)
+    native_spec, native_item = _native_admission(store, spec, local, backend)
+    runtime = ReportingRemoteRuntime(store, native_spec)
     context = _docker_context()
 
     assert run_admitted_execution(runtime, native_spec, context, store)
@@ -193,7 +197,7 @@ def test_admitted_execution_requires_matching_queued_docker_spec(
     _item, spec, local = execution_context
     store = RunStore(tmp_path / "native.db")
     native_spec, _native_item = _native_admission(store, spec, local)
-    runtime = ReportingDockerRuntime(store, native_spec, report=False)
+    runtime = ReportingRemoteRuntime(store, native_spec, report=False)
     forged = native_spec.model_copy(update={"attempt": 2})
 
     with pytest.raises(ValueError, match="durable queued record"):
@@ -209,7 +213,7 @@ def test_admitted_execution_rejects_wrong_durable_backend_or_status(
     _item, spec, local = execution_context
     store = RunStore(tmp_path / "native.db")
     native_spec, _native_item = _native_admission(store, spec, local)
-    runtime = ReportingDockerRuntime(store, native_spec, report=False)
+    runtime = ReportingRemoteRuntime(store, native_spec, report=False)
     if change == "backend":
         store.update_task_execution_runtime(native_spec.execution_id, "kubernetes")
     else:
@@ -231,7 +235,7 @@ def test_admitted_execution_skips_runtime_when_already_cancelled(
     _item, spec, local = execution_context
     store = RunStore(tmp_path / "native.db")
     native_spec, _native_item = _native_admission(store, spec, local)
-    runtime = ReportingDockerRuntime(store, native_spec)
+    runtime = ReportingRemoteRuntime(store, native_spec)
     assert store.cancel_queued_native_execution("client-a", native_spec.execution_id)
 
     assert not run_admitted_execution(runtime, native_spec, _docker_context(), store)
@@ -241,19 +245,20 @@ def test_admitted_execution_skips_runtime_when_already_cancelled(
     store.close()
 
 
+@pytest.mark.parametrize("backend", ["docker", "kubernetes"])
 def test_cancellation_winning_after_launch_cleans_unattached_runtime(
-    tmp_path, execution_context
+    tmp_path, execution_context, backend
 ):
     _item, spec, local = execution_context
     store = RunStore(tmp_path / "native.db")
-    native_spec, _native_item = _native_admission(store, spec, local)
+    native_spec, _native_item = _native_admission(store, spec, local, backend)
 
     def cancel_queued_execution():
         assert store.cancel_queued_native_execution(
             "client-a", native_spec.execution_id
         )
 
-    runtime = ReportingDockerRuntime(
+    runtime = ReportingRemoteRuntime(
         store, native_spec, report=False, on_launch=cancel_queued_execution
     )
 
@@ -277,7 +282,7 @@ def test_tracker_reports_still_require_a_reporter(
         update={"work_item": spec.work_item.model_copy(update={"source": source})}
     )
     store = RunStore(tmp_path / f"{source}.db")
-    runtime = ReportingDockerRuntime(store, spec)
+    runtime = ReportingRemoteRuntime(store, spec)
 
     with pytest.raises(ObservationPaused, match="TaskReporter"):
         run_persisted_execution(runtime, spec, local, store)
@@ -288,16 +293,17 @@ def test_tracker_reports_still_require_a_reporter(
     store.close()
 
 
+@pytest.mark.parametrize("backend", ["docker", "kubernetes"])
 def test_resume_admitted_running_execution_only_observes(
-    tmp_path, execution_context
+    tmp_path, execution_context, backend
 ):
     _item, spec, local = execution_context
     store = RunStore(tmp_path / "native.db")
-    native_spec, _native_item = _native_admission(store, spec, local)
-    runtime = ReportingDockerRuntime(store, native_spec, report=False)
+    native_spec, _native_item = _native_admission(store, spec, local, backend)
+    runtime = ReportingRemoteRuntime(store, native_spec, report=False)
     store.attach_task_runtime(
         native_spec.execution_id,
-        "docker",
+        backend,
         runtime.handle.runtime_id,
         runtime.handle.metadata,
     )

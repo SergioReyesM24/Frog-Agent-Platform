@@ -14,11 +14,11 @@ afterEach(() => {
 });
 afterEach(() => {cleanup(); vi.unstubAllGlobals();});
 
-it("uses the Frog session without a token form and reuses its key after an uncertain admission", async () => {
+it.each(["docker", "kubernetes"])("uses the Frog session and retries uncertain admission with the same key on %s", async (runtime) => {
   const onAccessChange = vi.fn(), onCreated = vi.fn();
   let unavailable = true;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/api/documentation/native-tasks") return {ok: true, json: async () => ({native_enabled: true})};
+    if (url === "/api/documentation/native-tasks") return {ok: true, json: async () => ({native_enabled: true, task_runtime_backend: runtime})};
     if (url === "/api/tasks/options") return {ok: true, json: async () => ({repositories: ["api"], workflows: ["change"]})};
     return {ok: !unavailable, status: unavailable ? 503 : 202, json: async () => ({task_id: "nt_1", execution_id: "ex_1", status: "QUEUED"})};
   }));
@@ -60,9 +60,22 @@ it("uses the Frog session without a token form and reuses its key after an uncer
 it("explains disabled native admission without offering an unconfigured launch", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => ({ok: true, json: async () => ({native_enabled: false})})));
   render(<TaskLauncher onAccessChange={vi.fn()} onCreated={vi.fn()} />);
-  await screen.findByText(/La API nativa no está configurada/);
-  expect((screen.getByRole("button", {name: "Nueva tarea"}) as HTMLButtonElement).disabled).toBe(true);
+  await screen.findByText(/La creación de tareas desde el tablero está desactivada/);
+  expect(screen.queryByRole("button", {name: "Nueva tarea"})).toBeNull();
+  expect(screen.getByRole("link", {name: /Ver requisitos de activación/}).getAttribute("href")).toBe("/docs#native-task-setup");
+  expect(screen.queryByRole("link", {name: /Configurar API/})).toBeNull();
   expect(screen.queryByRole("button", {name: "Lanzar tarea"})).toBeNull();
+});
+
+it("explains disabled Kubernetes admission without claiming runtime incompatibility", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => ({ok: true, json: async () => ({native_enabled: false, task_runtime_backend: "kubernetes"})})));
+  render(<TaskLauncher onAccessChange={vi.fn()} onCreated={vi.fn()} />);
+  await screen.findByText("La creación de tareas desde el tablero está desactivada");
+  expect(screen.getByText(/requiere Docker o Kubernetes/)).toBeTruthy();
+  expect(screen.getByRole("link", {name: /Ir a Repositorios/}).getAttribute("href")).toBe("/repositories");
+  expect(screen.queryByRole("link", {name: /Configurar API/})).toBeNull();
+  expect(screen.queryByText("Pendiente de configurar")).toBeNull();
+  expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
 });
 
 it("offers the existing Frog login when its session is absent without asking for an API token", async () => {

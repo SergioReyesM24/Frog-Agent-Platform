@@ -4,7 +4,7 @@ import { ApiReference, CopyCode } from "./ApiReference";
 import { MarkdownReport } from "./MarkdownReport";
 
 type Schema = {properties?: Record<string, {type?: string; minLength?: number; maxLength?: number}>; required?: string[]};
-type Documentation = {contract_version: string; repository: {revision: string | null; modified: boolean | null}; document_sha256: string; markdown: string; request_schema: Schema; native_enabled: boolean};
+type Documentation = {contract_version: string; repository: {revision: string | null; modified: boolean | null}; document_sha256: string; markdown: string; request_schema: Schema; native_enabled: boolean; task_runtime_backend?: string | null};
 
 export function DocumentationPage() {
   const [document, setDocument] = useState<Documentation | null>(null);
@@ -19,9 +19,13 @@ export function DocumentationPage() {
     }).then(setDocument).catch(reason => { if (!controller.signal.aborted) setError(reason.message); });
     return () => controller.abort();
   }, []);
+  useEffect(() => {
+    if (!document || !window.location.hash) return;
+    window.document.getElementById(window.location.hash.slice(1))?.scrollIntoView?.({block: "start"});
+  }, [document]);
   const introduction = document?.markdown.split(/^## /m)[0].replace(/^# .+\r?\n/, "").trim() || "";
   const sections = (document?.markdown.split(/^## /m).slice(1) || []).map((text, index) => ({
-    id: `guide-${index + 1}`, title: text.split("\n")[0].trim(), markdown: `## ${text}`,
+    id: text.split("\n")[0].trim() === "Antes de empezar" ? "native-task-setup" : `guide-${index + 1}`, title: text.split("\n")[0].trim(), markdown: `## ${text}`,
   }));
   async function copySchema() {
     try { await navigator.clipboard.writeText(JSON.stringify(document?.request_schema, null, 2)); setCopyMessage("Copiado"); }
@@ -39,7 +43,7 @@ export function DocumentationPage() {
     {!document && !error && <p role="status">Cargando documentación…</p>}
     {document && <div className="api-docs-layout">
       <aside className="api-docs-index"><nav aria-label="En esta guía"><p>EN ESTA GUÍA</p><a href="#overview"><span>01</span>Introducción</a>{sections.map((section, index) => <a href={`#${section.id}`} key={section.id}><span>{String(index + 2).padStart(2, "0")}</span>{section.title}</a>)}{document.native_enabled && <a href="#endpoint-reference"><span>↗</span>Endpoints</a>}<a href="#request-schema"><span>{String(sections.length + 2).padStart(2, "0")}</span>Referencia del body</a></nav>
-        <div className="api-docs-export"><FileCode2 size={20} /><strong>Trabaja con el contrato</strong><p>Esquema y rutas de esta versión.</p>{document.native_enabled ? <a href="/api/documentation/native-tasks/openapi.json" download="frog-native-tasks-openapi.json">Descargar OpenAPI <ArrowDownToLine size={14} /></a> : <><span className="api-disabled-label">API pendiente de activar</span><a href="/setup">Configurar API <ArrowUpRight size={14} /></a></>}</div>
+        <div className="api-docs-export"><FileCode2 size={20} /><strong>Trabaja con el contrato</strong><p>Esquema y rutas de esta versión.</p>{document.native_enabled ? <a href="/api/documentation/native-tasks/openapi.json" download="frog-native-tasks-openapi.json">Descargar OpenAPI <ArrowDownToLine size={14} /></a> : <><span className="api-disabled-label">{document.task_runtime_backend === "local" ? "Creación de tareas no disponible en ejecución local" : "Creación de tareas desactivada"}</span><a href="#native-task-setup">Ver requisitos de activación <ArrowUpRight size={14} /></a></>}</div>
       </aside>
       <div className="api-docs-content">
         <section id="overview" className="api-docs-section api-docs-intro"><span className="api-section-label">INTRODUCCIÓN</span><h2>Una tarea. Un workflow. Tus agentes.</h2><MarkdownReport value={introduction} /><div className="api-endpoint-lead"><span>POST</span><code>/frog/tasks</code><small>Crear tarea y primera ejecución</small></div></section>

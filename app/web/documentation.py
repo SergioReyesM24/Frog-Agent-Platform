@@ -46,7 +46,8 @@ def repository_version() -> dict:
     return {"revision": None, "source": "unavailable", "modified": None}
 
 
-def documentation_router(*, setup_available: bool, native_enabled: bool) -> APIRouter:
+def documentation_router(*, setup_available: bool, native_enabled: bool,
+                         task_runtime_backend: str | None = None) -> APIRouter:
     router = APIRouter()
 
     @router.get("/docs", include_in_schema=False)
@@ -60,7 +61,8 @@ def documentation_router(*, setup_available: bool, native_enabled: bool) -> APIR
         digest = hashlib.sha256((markdown + json.dumps(schema, sort_keys=True)).encode()).hexdigest()
         return {"contract_version": CONTRACT_VERSION, "repository": repository_version(),
                 "document_sha256": digest, "markdown": markdown, "request_schema": schema,
-                "native_enabled": native_enabled}
+                "native_enabled": native_enabled,
+                "task_runtime_backend": task_runtime_backend}
 
     @router.get("/api/documentation/native-tasks/openapi.json", include_in_schema=False)
     def openapi(request: Request):

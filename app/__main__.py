@@ -533,6 +533,7 @@ def _compose_server(config_path: Path, repository_name: str | None, config: dict
     ) and not config.get("repositories"):
         raise ValueError("Configure at least one repository or polling source")
     repository_actions = None
+    change_evaluations = None
     if config.get("repositories"):
         action_backend = agent_settings.get("backend", "local")
         remote_action_runner = None
@@ -601,6 +602,8 @@ def _compose_server(config_path: Path, repository_name: str | None, config: dict
             registry,
             remote_runner=remote_action_runner,
         )
+        from app.evaluations.service import ChangeEvaluations
+        change_evaluations = ChangeEvaluations(repository_actions)
     repository_catalog = [
         {
             "name": name,
@@ -624,11 +627,13 @@ def _compose_server(config_path: Path, repository_name: str | None, config: dict
         workspace_retention=workspace_retention,
         setup_path=config_path.resolve(),
         repository_actions=repository_actions,
+        change_evaluations=change_evaluations,
         repository_catalog=repository_catalog,
         runtime_recovery_worker=runtime_recovery_worker,
         review_recovery_worker=review_recovery_worker,
         conversations=conversations,
         native_tasks=native_tasks,
+        task_runtime_backend=agent_settings.get("backend", "local"),
     )
 
     def validate_drained_configuration():

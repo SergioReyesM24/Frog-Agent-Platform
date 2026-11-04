@@ -8,7 +8,11 @@ La página muestra la revisión Git de la instalación o la revisión embebida e
 
 ## Antes de empezar
 
-El operador debe configurar `native_api` con un token propio, un scope y los repositorios permitidos; publicar aliases de workflow en `routing.by_source_and_type.native_api`; y aplicar la configuración. La API nativa requiere el runtime Docker y una imagen con las herramientas y CLI del workflow. La interfaz puede abrirse sin Docker, pero este recorrido no ejecuta tareas con runtime local.
+**Disponibilidad:** «Nueva tarea» y esta API admiten Docker y Kubernetes/EKS. El servidor selecciona el runtime; el usuario elige repositorio y workflow. La ejecución local sigue fuera de esta entrada. En EKS se crea un Job por intento y el resultado y los logs se conservan en Frog después de limpiar el Job.
+
+En una instalación administrada, los ajustes se encuentran en **Configuración → Credenciales y configuración avanzada → Ajustes avanzados → Configuración JSON**; no existe un apartado independiente llamado «API». El bloque `native_api` define `token_env`, `scope` y `repositories`; `routing.by_source_and_type.native_api` publica los workflows permitidos. La credencial nativa para clientes externos se guarda en ese panel de credenciales como `FROG_NATIVE_API_TOKEN`, separada de la credencial administrativa. Guarda los cambios y pulsa **Aplicar cambios**. Los repositorios, workflows y la imagen del runner deben estar preparados antes de habilitar la entrada.
+
+El operador debe configurar `native_api` con un token propio, un scope y los repositorios permitidos; publicar aliases de workflow en `routing.by_source_and_type.native_api`; y aplicar la configuración. La API nativa requiere Docker o Kubernetes y una imagen con las herramientas y CLI del workflow. La interfaz puede abrirse sin Docker, pero este recorrido no ejecuta tareas con runtime local.
 
 En el Kanban, abre **Nueva tarea**, selecciona repositorio/workflow y escribe título e instrucciones. Frog usa tu sesión de la plataforma: no tienes que copiar ni introducir un token de API. Si no hay sesión o ha caducado, inicia sesión en Frog y vuelve al Kanban. La aceptación pone la tarea en cola; no significa que haya terminado ni que se haya publicado una PR. El token nativo independiente se reserva a scripts e integraciones externas.
 
@@ -67,3 +71,37 @@ Estados de ejecución: `QUEUED`, `RUNNING`, `SUCCESS`, `FAILED`, `CANCELLED`, `I
 Durante Aplicar, Frog espera al trabajo actual conservando sus credenciales. Una admisión nueva puede recibir 503 con `Retry-After`; reintenta con la misma clave. Este contrato conserva el límite actual de un scope nativo y un proceso/réplica de control plane. Las tareas usan los mecanismos existentes de persistencia, recuperación y limpieza por identidad de runtime.
 
 El esquema JSON de creación se ofrece en esta página; cuando la API está habilitada se puede descargar su OpenAPI desde `/api/documentation/native-tasks/openapi.json`. La documentación y el esquema JSON siguen disponibles antes de configurar el servicio.
+
+
+### Kubernetes/EKS
+
+Conserva `agent_runner.backend: "kubernetes"`, su imagen, URL del control plane y bloque `kubernetes` de la instalación. Añade `native_api` y las rutas nativas como en Docker. Las credenciales de Git y del agente se referencian en `agent_runner.kubernetes.secrets`; no añadas el token nativo a esos Secrets ni a las variables del runner. El control plane mantiene una sola réplica. Tras un reinicio adopta el Job del mismo intento; cancelar desde Frog detiene ese Job. Un cambio de backend con intentos pendientes requiere restablecer su configuración original antes de recuperarlos.
+
+
+## Vincular una tarea nativa y evaluar automáticamente
+
+En Nueva tarea, añade **Criterios de aceptación**, uno por línea. La API nativa admite el campo opcional `acceptance_criteria`, una lista de hasta 30 textos (3000 caracteres por criterio, 15000 en total). Con criterios, título e instrucciones admiten hasta 12000 caracteres en conjunto para conservar el objetivo íntegro en el evaluador. La tarea guarda esos criterios antes de ejecutar; los retries los conservan junto a su política original.
+
+Configura por repositorio el bloque siguiente junto a los entornos existentes:
+
+```json
+"evaluation": {
+  "automation": {"trigger": "pull_request", "environment": "candidate"},
+  "environments": {
+    "candidate": {
+      "url": "https://preview.example.test",
+      "agent": "investigator",
+      "timeout_minutes": 15,
+      "readiness_timeout_seconds": 300
+    }
+  }
+}
+```
+
+`trigger: "manual"` es el valor predeterminado. En ese modo, el detalle de la tarea permite elegir un entorno y pulsar **Evaluar esta tarea**, reutilizando el objetivo y los criterios guardados. Con `pull_request` los criterios son obligatorios: al terminar correctamente y publicar la PR, Frog solicita la evaluación automáticamente. La tarea muestra la PR, espera del entorno, estado y resultado funcional. No es necesario volver a escribir sus requisitos.
+
+Esta entrega usa una URL fija y el contrato `/deployment` existente. El CI o el operador siguen desplegando el SHA de la PR; Frog lo espera y verifica. No construye ni despliega la aplicación automáticamente, no recibe URLs arbitrarias de la tarea ni crea entornos por PR. La notificación de CI y los destinos efímeros quedan en EV-03 del roadmap.
+
+El worker reconcilia publicaciones durables con una identidad de evaluación por ejecución: los reenvíos/reinicios adoptan la evaluación existente y no retienen el pod implementador. Los fallos de acceso a la PR antes de admitir la evaluación se registran y reintentan; la tarea conserva su SUCCESS y muestra que la preparación está pendiente. El plazo de disponibilidad del entorno empieza al admitir la evaluación y se conserva después del reinicio. El nuevo mecanismo cubre tareas nativas; no infiere criterios de Jira/Linear ni evalúa automáticamente cambios externos posteriores en la PR. Un nuevo intento explícito conserva los criterios y puede tener su propia evaluación.
+
+API administrativa para el detalle integrado: `GET /api/change-evaluations/tasks/{execution_id}` y `POST` sobre la misma ruta con `?environment=candidate` para el modo manual. El body no permite sustituir criterios; las llamadas requieren la autorización administrativa existente. No se autoriza aprobar ni fusionar la PR.

@@ -39,6 +39,11 @@ class KubernetesAgentRunner:
             raise ValueError("Missing Kubernetes Secret references: " + ", ".join(sorted(missing)))
         return names
 
+    def prepare_input(self, execution, local):
+        """Validate Secret references without reading their values."""
+        self.validate(execution, local)
+        return self._input.prepare(execution, local)
+
     def launch(self, execution, local):
         self.validate(execution, local)
         existing = self.find(execution)

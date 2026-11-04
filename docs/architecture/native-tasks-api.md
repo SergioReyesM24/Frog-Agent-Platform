@@ -14,7 +14,7 @@ El cliente crea una tarea y solicita su primera ejecución en una sola operació
 
 La entrada es `native_api`, no una identidad Jira, Linear o de otra fuente externa. No se incluye configuración/creación de agentes, gestión de credenciales, edición de tareas sin ejecutar, cola administrable ni un tablero de ticketing completo.
 
-El primer alcance usa Docker y una CLI ya cubierta por la matriz de soporte. El cliente no escoge runtime ni CLI. Docker conserva runtimes con identidad determinista que el control plane puede encontrar y adoptar tras reiniciar.
+La entrada admite Docker y Kubernetes y una CLI ya cubierta por la matriz de soporte. El cliente no escoge runtime ni CLI. Docker conserva runtimes con identidad determinista que el control plane puede encontrar y adoptar tras reiniciar.
 
 ## Operación de admisión
 
@@ -79,7 +79,7 @@ Al repetir una solicitud:
 
 La única tabla nueva de este flujo es esa asociación de idempotencia; no copia título, estado, resultado ni historial. La fuente de esos datos continúa siendo `WorkItem` y `task_executions`. La asociación conserva los IDs tras terminar; en el alcance inicial no tiene expiración automática, para que un retry tardío no pueda duplicar trabajo.
 
-Antes de admitir una clave nueva, la petición autentica y valida el body, resuelve el alias de repositorio y la clave de workflow, carga el YAML configurado y prepara el `AgentExecutionSpec` completo: workflow, agentes, repositorio, perfil/runtime de pruebas, rama, SHAs iniciales y credenciales permitidas para bootstrap. Se valida contra `DockerAgentRunner` y la configuración local necesaria para prepararlo. Esta preparación puede consultar Git para fijar el baseline. No crea un container ni ejecuta el agente. Un duplicate exacto se reconoce por su clave y huella antes de repetir este preflight. Un runtime Docker temporalmente inaccesible después del `202` deja la ejecución en cola para retry; no invalida el spec durable.
+Antes de admitir una clave nueva, la petición autentica y valida el body, resuelve el alias de repositorio y la clave de workflow, carga el YAML configurado y prepara el `AgentExecutionSpec` completo: workflow, agentes, repositorio, perfil/runtime de pruebas, rama, SHAs iniciales y credenciales permitidas para bootstrap. El adaptador seleccionado prepara el bootstrap portable: Docker valida el entorno del servidor y Kubernetes valida referencias a Secrets sin leer sus valores. Esta preparación puede consultar Git para fijar el baseline. No crea un container ni ejecuta el agente. Un duplicate exacto se reconoce por su clave y huella antes de repetir este preflight. Un runtime remoto temporalmente inaccesible después del `202` deja la ejecución en cola para retry; no invalida el spec durable.
 
 `RunStore` ya ofrece `save_work_item`, `create_task_execution`, estado `QUEUED`, history y recovery. Sus métodos actuales confirman por separado; `run_persisted_execution()` persiste el spec y continúa supervisando/lanzando en la misma llamada. La implementación añade a `RunStore` una operación cohesiva, específica de admisión nativa, que inserta mediante los mismos campos existentes el registro de idempotencia, el `WorkItem` y el spec completo del primer attempt en una transacción. El lanzamiento del registro ya admitido usa un helper concreto de `app.runtime.agent_runner` que comparte la supervisión de `run_persisted_execution()` y no vuelve a insertar el work item ni el attempt. No se crea un spec stub que se complete después.
 
@@ -136,3 +136,10 @@ El cliente recibe resultado y progreso, no stdin/PTY, aprobación interactiva, g
 | Crear tarea, luego lanzar ejecución | Permite tareas inactivas y elegir cuándo ejecutarlas | Introduce estados de tarea sin ejecución, dos claves/operaciones y reglas de carrera/abandono que el MVP no necesita | Posponer hasta que exista ese caso de uso |
 
 El cambio se mantiene en la API web, composición y persistencia existentes. No hace falta un tracker universal ni un `Protocol` nuevo: `WorkItem`, `RunStore`, `AgentExecutionSpec`, `run_admitted_execution`, `RunRegistry` y el lifecycle de runtime ya describen las capacidades usadas por las fuentes actuales. El dispatcher y la admisión atómica son lógica concreta del control plane; la única tabla nueva conserva las claves idempotentes.
+
+
+## Ampliación Kubernetes (02/11/2026)
+
+Se reutilizan `create_agent_runner`, `RemoteTaskInput`, `KubernetesAgentRunner` y la supervisión/adopción existente; no hay otro dispatcher ni Protocol. Se comparó construir el input Kubernetes en el servicio nativo con delegarlo al adaptador: cada adaptador expone `prepare_input`, manteniendo allí la selección y validación de credenciales. Ambos devuelven el sobre portable histórico `DockerAgentRunnerRequest`; ese nombre no implica Docker.
+
+La admisión y el reintento fijan `runtime_backend` junto al spec en la misma transacción. El despacho comprueba que coincide con la configuración activa antes de lanzar o recuperar; no interpreta un runtime Docker como Job ni migra intentos existentes. Para recuperar después de cambiar de backend debe restablecerse su configuración. Kubernetes usa el Job determinista de tareas, referencias a Secrets y el canal de resultados existente. La cola, cancelación y reportes siguen siendo propiedad exclusiva del worker nativo. Se conserva una réplica del control plane.

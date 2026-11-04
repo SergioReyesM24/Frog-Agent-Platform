@@ -1,6 +1,7 @@
+import os
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -323,29 +324,35 @@ class _Agent:
     async def execute(self, request):
         if self.mutate or request.policy.access.value == "workspace_write":
             (request.cwd / "example.txt").write_text("fixed\n", encoding="utf-8")
+        if request.on_output is not None:
+            request.on_output("stdout", "Agent progress")
+            request.on_output("stderr", "diagnostics")
         text = "# Report\n\nVerified finding in example.txt:1."
-        return AgentResult(True, 0, text, "", text)
+        return AgentResult(True, 0, "Agent progress", "diagnostics", "raw logs", final_response=text)
 
 
 @pytest.mark.parametrize("action", ["code-review", "custom-" + "a" * 32])
 def test_worker_analysis_is_read_only_and_reports_the_resolved_revision(
-    tmp_path, remote_git, monkeypatch, action
+    tmp_path, remote_git, monkeypatch, action, capsys
 ):
     from app.repository_action_runner import execute_repository_action
     from app.runtime.events import RunnerEventEmitter
 
     remote, _ = remote_git
-    monkeypatch.setattr(
-        "app.repository_action_runner.create_configured_agents",
-        lambda *args, **kwargs: {"reviewer": _Agent()},
-    )
+    create_agents = Mock(return_value={"reviewer": _Agent()})
+    monkeypatch.setattr("app.repository_action_runner.create_configured_agents", create_agents)
     request = _worker_request(tmp_path, remote, action=action)
     result = execute_repository_action(
         request, tmp_path / "cancel", RunnerEventEmitter("event-token", request.execution.execution_id)
     )
     assert result.status == "SUCCESS"
+    assert create_agents.call_args.kwargs["externally_sandboxed"] is True
     assert result.base_sha == git(remote.parent, "--git-dir", str(remote), "rev-parse", "refs/heads/main")
     assert result.report.startswith("# Report")
+    frames = [line for line in capsys.readouterr().out.splitlines() if "repository_action_output" in line]
+    assert len(frames) == 2
+    assert "Agent progress" in frames[0]
+    assert "diagnostics" in frames[1]
     branches = subprocess.run(
         ["git", "--git-dir", str(remote), "branch", "--list"],
         check=True,
@@ -372,8 +379,9 @@ def test_worker_rejects_analysis_that_changes_the_worktree(tmp_path, remote_git,
     assert "modificó el worktree" in result.error
 
 
+@pytest.mark.parametrize("identity", [None, ("Orders Lab Bot", "orders-lab@example.test")])
 def test_worker_tests_commits_and_pushes_corrections_without_forge_credentials(
-    tmp_path, remote_git, monkeypatch
+    tmp_path, remote_git, monkeypatch, identity
 ):
     from app.repository_action_runner import execute_repository_action
     from app.runtime.events import RunnerEventEmitter
@@ -405,6 +413,14 @@ def test_worker_tests_commits_and_pushes_corrections_without_forge_credentials(
         action="corrections",
         base_sha=git(remote.parent, "--git-dir", str(remote), "rev-parse", "refs/heads/main"),
     )
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    if identity:
+        request.docker.configuration["agent_runner"] = {
+            "git_author_name": identity[0], "git_author_email": identity[1]
+        }
     result = execute_repository_action(
         request, tmp_path / "cancel", RunnerEventEmitter("event-token", request.execution.execution_id)
     )
@@ -412,6 +428,49 @@ def test_worker_tests_commits_and_pushes_corrections_without_forge_credentials(
     assert result.branch_pushed is True
     assert result.branch
     assert result.commit_sha == git(remote.parent, "--git-dir", str(remote), "rev-parse", f"refs/heads/{result.branch}")
+    expected = identity or ("Frog Agent", "frog-agent@users.noreply.github.com")
+    assert git(remote.parent, "--git-dir", str(remote), "show", "-s", "--format=%an|%ae|%cn|%ce", result.commit_sha) == "|".join((*expected, *expected))
+
+
+def test_correction_passes_only_configured_git_identity_from_runner_settings(tmp_path):
+    runner, store, _, _ = _runner(tmp_path, _ActionRuntime())
+    try:
+        runner._configuration["agent_runner"] = {
+            "git_author_name": "Orders Lab Bot", "git_author_email": "orders-lab@example.test",
+            "kubernetes": {"secrets": {"DATABASE_URL": "must-not-forward"}}, "image": "runner-image",
+        }
+        correction = runner._worker_configuration("service", "reviewer", "corrections")
+        assert correction["agent_runner"] == {
+            "git_author_name": "Orders Lab Bot", "git_author_email": "orders-lab@example.test"
+        }
+        assert "agent_runner" not in runner._worker_configuration("service", "reviewer", "code-review")
+    finally:
+        store.close()
+
+
+def test_failed_runtime_preserves_validated_worker_failure_reason(tmp_path, monkeypatch):
+    runtime = _ActionRuntime()
+    runner, store, job, repository = _runner(tmp_path, runtime)
+
+    def observe(handle, on_output, cancel_event=None):
+        spec = runtime.request.execution
+        payload = RepositoryActionWorkerResult(
+            execution_id=spec.execution_id, action_id=spec.action_id, attempt=spec.attempt,
+            status="FAILED", base_sha="a" * 40, error="Git author identity is not configured",
+        )
+        event = RunnerEvent(execution_id=spec.execution_id, sequence=1, type="repository_action_result", payload=payload.model_dump(mode="json"))
+        on_output("stdout", f"{EVENT_MARKER}event-token:{event.model_dump_json()}\n")
+        return RuntimeStatus("FAILED", 2, error="Kubernetes worker exited with code 2")
+
+    monkeypatch.setattr(runtime, "observe", observe)
+    try:
+        result = runner.run(job, None, repository)
+        assert result.status == "FAILED"
+        assert result.error == "Git author identity is not configured"
+        assert store.get_repository_action_execution(result.execution_id)["result"]["error"] == result.error
+        assert runtime.cleanups == 1
+    finally:
+        store.close()
 
 
 def test_worker_adopts_a_pushed_correction_branch_after_runtime_loss(
@@ -457,3 +516,24 @@ def test_worker_adopts_a_pushed_correction_branch_after_runtime_loss(
     assert recovered.branch_pushed is True
     assert "Recovered" in recovered.report
 
+
+
+@pytest.mark.parametrize("payload", [
+    {"step_id": "analyze", "stream": "invalid", "text": "log"},
+    {"step_id": "analyze", "stream": "stdout", "text": "x" * 16001},
+    {"step_id": "analyze", "stream": "stdout", "text": "log", "report": "fake"},
+])
+def test_remote_output_is_validated_before_persistence(tmp_path, payload):
+    from app.repositories.remote_action import RepositoryActionResultChannel
+
+    runner, store, job, repository = _runner(tmp_path, _ActionRuntime())
+    try:
+        spec = runner._spec(job, None, repository, 1)
+        store.create_repository_action_execution(spec.execution_id, spec.action_id, 1, spec.model_dump(mode="json"))
+        channel = RepositoryActionResultChannel(store, "event-token", spec)
+        event = RunnerEvent(execution_id=spec.execution_id, sequence=1, type="repository_action_output", payload=payload)
+        with pytest.raises(ObservationPaused, match="output is invalid"):
+            channel.receive("stdout", f"{EVENT_MARKER}event-token:{event.model_dump_json()}\n")
+        assert store.repository_action_execution_events(spec.execution_id) == []
+    finally:
+        store.close()

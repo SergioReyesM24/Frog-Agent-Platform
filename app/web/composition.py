@@ -140,11 +140,13 @@ def create_composed_app(
     workspace_retention: Any | None = None,
     setup_path=None,
     repository_actions=None,
+    change_evaluations=None,
     repository_catalog=None,
     runtime_recovery_worker=None,
     review_recovery_worker=None,
     conversations=None,
     native_tasks=None,
+    task_runtime_backend=None,
 ):
     """Build the current product composition while keeping server core generic."""
     workers = tuple(
@@ -214,7 +216,9 @@ def create_composed_app(
         default_scope=default_scope,
         setup_path=setup_path,
         repository_actions=repository_actions,
+        change_evaluations=change_evaluations,
         repository_catalog=repository_catalog,
         conversations=conversations,
         native_tasks=native_tasks,
+        task_runtime_backend=task_runtime_backend,
     )

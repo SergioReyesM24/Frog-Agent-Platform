@@ -33,6 +33,15 @@ def test_openapi_only_describes_installed_public_native_routes():
     assert "client-secret" not in json.dumps(value)
 
 
+def test_documentation_reports_the_selected_runtime_without_enabling_native_admission():
+    client = TestClient(create_app(task_runtime_backend="kubernetes"))
+    value = client.get("/api/documentation/native-tasks").json()
+    assert value["task_runtime_backend"] == "kubernetes"
+    assert value["native_enabled"] is False
+    assert "Credenciales y configuración avanzada" in value["markdown"]
+    assert "Kubernetes/EKS" in value["markdown"]
+
+
 def test_export_identity_survives_without_git_and_unknown_is_explicit(tmp_path, monkeypatch):
     monkeypatch.setattr(documentation, "PROJECT_ROOT", tmp_path)
     documentation.repository_version.cache_clear()
