@@ -24,6 +24,12 @@ El token de administración es independiente del token de la API nativa. Permite
 
 ## Secretos externos
 
+En Proyectos y repositorios → Jira, «Rama base por tipo de incidencia» permite añadir, editar y retirar reglas por nombre exacto del tipo. Son globales para todos los proyectos Jira de la instalación. Cada regla modifica `routing.by_source_and_type.jira.<tipo>.base_branch` y conserva el workflow existente; un tipo nuevo hereda el workflow predeterminado. Sin regla se usa la rama del repositorio asociado. Guardar conserva un borrador; Aplicar cambios activa las reglas para trabajo posterior. Los tipos duplicados y los campos vacíos se rechazan antes de guardar.
+
+Un override que solo contiene `base_branch` hereda el workflow predeterminado resuelto por `WorkflowRouter`; si no hay `routing.default` explícito, utiliza el workflow incluido con Frog. No necesita copiar archivos a la carpeta de configuración. Las rutas con `workflow` explícito conservan la validación de ruta relativa dentro de esa carpeta. La admisión nativa sigue exigiendo un alias publicado explícitamente: no admite aliases ausentes mediante el default.
+
+Con runtime local, Codex/OpenAI y Claude con el endpoint oficial pueden usar una sesión del CLI ya autenticada si no se introduce ni se conserva una API key. Una clave introducida o guardada tiene prioridad. Azure, gateways Anthropic y runtimes Docker/Kubernetes mantienen la verificación de API key.
+
 `external_credentials: ["OPENAI_API_KEY"]` declara explícitamente una credencial que el despliegue suministra por entorno/Secret. No se copia su valor a BD. Un mismo nombre no puede tener valor administrado y referencia externa a la vez. El resto de las variables antiguas de producto no se superponen silenciosamente. Los runners reciben solo las referencias permitidas por sus contratos actuales.
 
 ## Importación explícita

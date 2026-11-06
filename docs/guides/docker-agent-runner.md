@@ -174,3 +174,7 @@ Remove-Item Env:FROG_AGENT_RUNNER_IMAGE
 ```
 
 Necesita un daemon Docker Linux, `git` en el host y que el contenedor pueda alcanzar el host mediante `host.docker.internal`.
+
+## Índices Python privados
+
+`python_package_indexes` admite una lista global y overrides completos por repositorio. Las URLs HTTPS no contienen autenticación; usuario y contraseña se guardan por separado en el panel cifrado y se referencian mediante nombres `PIP_`, `UV_`, `JFROG_` o `ARTIFACTORY_`. Docker selecciona automáticamente las referencias declaradas para tareas y correcciones; no agregarlas a `agent_runner.environment` ni a `ticket_environment`. Solo la preparación recibe esas credenciales: los agentes y tests conservan su entorno filtrado. Una referencia ausente impide lanzar el trabajo. Consulta [perfiles de pruebas](repository-test-profiles.md#private-python-indexes) para herencia, índices sin autenticación y comandos personalizados de pip.

@@ -80,3 +80,16 @@ Para desplegar este MVP en Amazon EKS con infraestructura reproducible, consulta
 ## Siguiente hito
 
 Antes de replicas > 1: claims transaccionales con owner/fencing, leases/renovación, recuperación tras expiración, admisión/polling coordinados, exclusión de supervisores/publicadores y pruebas split-brain. Deduplicación y ensure externos actuales ayudan con retries pero no sustituyen esa coordinación.
+
+## Índices Python privados
+
+Declara `python_package_indexes` en producto o en el repositorio y crea previamente el Secret del índice en el namespace del worker. Por ejemplo, `agent_runner.kubernetes.secrets` puede contener:
+
+```json
+{
+  "PIP_PRIVATE_USERNAME": {"name": "python-index", "key": "username"},
+  "PIP_PRIVATE_PASSWORD": {"name": "python-index", "key": "password"}
+}
+```
+
+Las entradas del índice usan esas dos referencias como `username_env` y `password_env`. El control plane selecciona únicamente las referencias requeridas y Kubernetes inyecta `secretKeyRef`; no se leen valores de Secrets ni se amplía RBAC. Una referencia requerida sin mapping impide admitir el worker. Agentes/tests no reciben credenciales de instalación y los análisis/reviews no reciben las nuevas referencias. Las correcciones conservan su selección de credenciales y configuración de runtime. Consulta [perfiles de pruebas](repository-test-profiles.md#private-python-indexes).

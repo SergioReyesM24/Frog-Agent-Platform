@@ -240,3 +240,42 @@ def test_invalid_agent_catalog_cannot_replace_last_valid_configuration(tmp_path,
         assert product.editable_configuration()["workspace_root"] == "valid"
     finally:
         product.close()
+
+
+def test_python_indexes_validate_references_and_encrypt_separate_credentials(tmp_path):
+    product = ProductConfiguration(tmp_path / "config.json")
+    try:
+        index = {
+            "url": "https://packages.example.test/simple",
+            "username_env": "ARTIFACTORY_USERNAME",
+            "password_env": "ARTIFACTORY_PASSWORD",
+        }
+        product.save(
+            {"python_package_indexes": [index]},
+            {
+                "ARTIFACTORY_USERNAME": "package-user",
+                "ARTIFACTORY_PASSWORD": "package-secret",
+            },
+        )
+        record = product.store.get_product_configuration()
+        assert "package-secret" not in json.dumps(record["configuration"])
+        assert b"package-secret" not in record["encrypted_secrets"]
+        assert product.secret("ARTIFACTORY_PASSWORD") == "package-secret"
+        with pytest.raises(ValueError):
+            product.save(
+                {
+                    "repositories": {
+                        "service": {
+                            "python_package_indexes": [
+                                {
+                                    "url": "https://user:secret@packages.example.test/simple"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {},
+            )
+        assert product.secret("ARTIFACTORY_PASSWORD") == "package-secret"
+    finally:
+        product.close()

@@ -62,7 +62,13 @@ export function TaskLauncher({onAccessChange, onCreated}: {onAccessChange: (valu
     try {
       const response = await fetch("/api/tasks", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json", "Idempotency-Key": admission.current.key}, body});
       if (response.status === 401) {setNeedsLogin(true); onAccessChange(false); throw new Error("Tu sesión ha caducado. Inicia sesión en Frog para continuar.");}
-      if (!response.ok) throw new Error(response.status === 503 ? "Admisión temporalmente no disponible. Reintenta cuando termine la activación; se conserva la clave." : `No se pudo admitir la tarea (HTTP ${response.status}). Revisa los datos o la conexión; se conserva la clave para reintentar.`);
+      if (!response.ok) {
+        let detail: unknown;
+        try { detail = (await response.json()).detail; } catch { /* A proxy may return a non-JSON error. */ }
+        throw new Error(typeof detail === "string" && detail.trim()
+          ? detail
+          : `No se pudo admitir la tarea (HTTP ${response.status}). Revisa la configuración o la conexión y reintenta; tus datos se conservan.`);
+      }
       const created: Admission = await response.json();
       setTitle(""); setInstructions(""); setCriteria(""); admission.current = null;
       setMessage("Tarea creada. Ya aparece en el tablero."); setOpen(false); onCreated(created);
@@ -70,11 +76,11 @@ export function TaskLauncher({onAccessChange, onCreated}: {onAccessChange: (valu
     finally { inFlight.current = false; setBusy(false); }
   }
   if (enabled === false) {
-    const unsupported = runtime === "local";
+    const unsupported = runtime !== null && !["local", "docker", "kubernetes"].includes(runtime);
     const environment = "ejecución local";
     return <section className="task-launcher" aria-label="Disponibilidad de creación de tareas">
       <p><strong>{unsupported ? `Nueva tarea no está disponible con ${environment}` : "La creación de tareas desde el tablero está desactivada"}</strong></p>
-      <p>{unsupported ? `Esta instalación utiliza ${environment}. La entrada de tareas de «Nueva tarea» admite Docker y Kubernetes.` : "Nueva tarea utiliza la API de tareas nativas, que todavía no se ha habilitado en esta instalación y requiere Docker o Kubernetes."} Las acciones de repositorio y la evaluación de PRs se utilizan desde Repositorios.</p>
+      <p>{unsupported ? `Esta instalación utiliza ${environment}. La entrada de tareas de «Nueva tarea» admite local, Docker y Kubernetes.` : "Nueva tarea utiliza la API de tareas nativas, que todavía no se ha habilitado en esta instalación. Admite runtime local, Docker y Kubernetes."} Las acciones de repositorio y la evaluación de PRs se utilizan desde Repositorios.</p>
       <div className="task-launcher-actions"><a className="task-configure" href="/repositories">Ir a Repositorios <ArrowUpRight size={13} /></a><a className="task-configure" href="/docs#native-task-setup">Ver requisitos de activación <ArrowUpRight size={13} /></a></div>
       {!unsupported && <details className="task-launcher-help"><summary>Cómo habilitar Nueva tarea <ChevronDown size={12} /></summary><p>Un administrador debe configurar la entrada de tareas y sus repositorios y workflows permitidos. En Configuración, abre «Credenciales y configuración avanzada» y después «Ajustes avanzados». La guía de activación indica los campos necesarios; no hay un apartado independiente llamado «API».</p></details>}
     </section>;

@@ -245,6 +245,11 @@ class ProductConfiguration:
                     reject_inline_credentials(item)
 
         reject_inline_credentials(configuration)
+        from app.testing.package_indexes import python_package_index_credentials
+
+        python_package_index_credentials(configuration)
+        for repository_name in configuration.get("repositories", {}):
+            python_package_index_credentials(configuration, repository_name)
         external = configuration.get("external_credentials", [])
         if not isinstance(external, list) or any(not _editable_credential_name(name) for name in external):
             raise ValueError("external_credentials must contain non-bootstrap credential references")

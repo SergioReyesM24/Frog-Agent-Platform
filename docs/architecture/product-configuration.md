@@ -36,6 +36,8 @@ La proyección del asistente resuelve las credenciales una vez por petición y r
 
 ## Importación, acceso y distribución
 
+La preparación de repositorios posee la validación y resolución de `python_package_indexes`, incluida la herencia global/override y la construcción de URLs autenticadas efímeras. El control plane valida las listas al guardar y conserva los valores de credenciales cifrados por separado. Los adaptadores de runtime transportan únicamente las referencias seleccionadas: Docker por entorno permitido y Kubernetes por `secretKeyRef`, sin leer Secrets ni ampliar RBAC. Solo preparación recibe los índices; agentes y tests conservan sus filtros. No hay nueva tabla ni Protocol y no se mezcla ejecución CLI con lifecycle del runtime.
+
 La importación es una operación explícita y repetible, con identidad/huella de origen: valida todo antes de confirmar, cifra credenciales y no borra archivos fuente. Repetirla no sobrescribe ediciones posteriores. Se retiran nombres reservados de arranque y se conservan referencias de Secrets externas. Solo tras verificar el estado se documenta cómo retirar credenciales de los archivos antiguos.
 
 La administración exige autenticación mínima antes de exponerla fuera de local y protección frente a escrituras de otro origen. La credencial administrativa es distinta de tokens de modelos, API nativa y runtime. No se imprime en logs ni se reenvía al runner. La clave local y credencial de arranque se generan una vez en archivos protegidos; en Kubernetes son Secrets del control plane. Copia de seguridad/restauración conserva datos y clave originales.

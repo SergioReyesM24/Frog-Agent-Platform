@@ -488,3 +488,46 @@ def test_native_preflight_uses_secret_references_without_server_credentials(exec
     with pytest.raises(ValueError, match="Missing Kubernetes Secret references"):
         runner.prepare_input(spec, local)
     assert jobs.batch.creates == 0
+
+
+def test_package_index_credentials_use_kubernetes_secrets(
+    jobs, tmp_path, execution_context
+):
+    names = ("ARTIFACTORY_USERNAME", "ARTIFACTORY_PASSWORD")
+    config = {
+        "python_package_indexes": [
+            {
+                "url": "https://packages.example.test/simple",
+                "username_env": names[0],
+                "password_env": names[1],
+            }
+        ]
+    }
+    settings = KubernetesRunnerSettings(
+        kubernetes=KubernetesJobSettings(
+            secrets={
+                name: {"name": "python-index", "key": name.lower()} for name in names
+            }
+        )
+    )
+    jobs.settings = settings.kubernetes
+    item, spec, local = execution_context
+    store, _ = prepare_store(tmp_path / "state.db", item, spec)
+    try:
+        runner = KubernetesAgentRunner(
+            config, tmp_path, settings=settings, jobs=jobs, input_store=store
+        )
+        runner.launch(spec, local)
+        rows = jobs.batch.body["spec"]["template"]["spec"]["containers"][0]["env"]
+        for name in names:
+            row = next(row for row in rows if row["name"] == name)
+            assert row["valueFrom"]["secretKeyRef"]["name"] == "python-index"
+            assert "value" not in row
+        assert "cluster-secret-reference" not in json.dumps(jobs.batch.body)
+        missing = KubernetesAgentRunner(
+            config, tmp_path, settings=KubernetesRunnerSettings(), jobs=jobs
+        )
+        with pytest.raises(ValueError, match="ARTIFACTORY_PASSWORD"):
+            missing.validate(spec, local)
+    finally:
+        store.close()

@@ -351,6 +351,9 @@ class RepositoryActions:
                 )
                 if job:
                     projection["display_name"] = job["title"]
+                    # Local analyses expose their report; their internal task
+                    # workflow is not a repository-action runtime execution.
+                    projection["execution_id"] = None
                     if job.get("runtime_execution_id") and self.store.get_repository_action_execution(job["runtime_execution_id"]):
                         projection["execution_id"] = job["runtime_execution_id"]
                         projection["execution_status"] = job["status"]

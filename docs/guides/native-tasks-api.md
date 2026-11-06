@@ -1,6 +1,6 @@
 # Tareas y ejecuciones mediante la API propia
 
-La API nativa permite crear una tarea y admitir su primera ejecución usando los agentes, repositorios y workflows configurados en Frog. No requiere Jira ni Linear. La entrada admite Docker y Kubernetes, un único cliente/scope y una réplica del servidor. La configuración de agentes y el tablero de ticketing quedan fuera de esta API.
+La API nativa permite crear una tarea y admitir su primera ejecución usando los agentes, repositorios y workflows configurados en Frog. No requiere Jira ni Linear. La entrada admite local, Docker y Kubernetes, un único cliente/scope y una réplica del servidor. La configuración de agentes y el tablero de ticketing quedan fuera de esta API.
 
 ## Preparar el servidor
 
@@ -8,7 +8,7 @@ La instalación incluye **Documentación** en `/docs`, con ejemplos, límites, a
 
 Desde **Ejecuciones → Nueva tarea**, selecciona repositorio/workflow y envía título e instrucciones. El Kanban reutiliza la sesión autenticada de Frog, sin pedir tokens. Si falta o caduca la sesión, el acceso existente permite volver al Kanban tras identificarse. Las escrituras con cookie exigen mismo origen y conservan scope/allowlists; las herramientas externas siguen usando bearer nativo. `GET /frog/tasks` y `GET /frog/tasks/options` sirven las tarjetas y opciones autorizadas. Ante respuesta incierta, reintenta sin cambiar el formulario para conservar la clave idempotente; tras recargar, comprueba el tablero antes de crear otra tarea.
 
-El tablero distingue la entrada de tareas desactivada de un runtime no compatible. Con ejecución local muestra el motivo y enlaza a Repositorios. Con Kubernetes/EKS, habilita `native_api` y las rutas nativas para usar el mismo formulario; cada intento ejecuta un Job. El enlace «Ver requisitos de activación» abre directamente el apartado «Antes de empezar» de `/docs#native-task-setup`. La configuración se realiza en **Credenciales y configuración avanzada → Ajustes avanzados → Configuración JSON**, sin un apartado independiente llamado «API».
+El tablero distingue la entrada de tareas desactivada de un runtime no compatible. Habilita `native_api` y las rutas nativas para usar el mismo formulario con local, Docker o Kubernetes/EKS. Local utiliza el CLI/modelo y las herramientas del host, sin imagen y sin trackers. Cada intento tiene un checkout aislado y continúa desde el SHA remoto fijado al admitirlo. Kubernetes crea un Job por intento. El enlace «Ver requisitos de activación» abre «Antes de empezar» de `/docs#native-task-setup`. La configuración se realiza en **Credenciales y configuración avanzada → Ajustes avanzados → Configuración JSON**.
 
 Para instalaciones nuevas, usar primero el [quickstart Compose](alpha-quickstart.md): configurar agentes/repositorio en `/setup`, guardar `FROG_NATIVE_API_TOKEN` en el panel de credenciales y añadir los campos `native_api`/routing desde el JSON avanzado. Omitir los campos de arranque `database_path` y `server` del ejemplo y seleccionar la imagen versionada `frog-agent-runner:0.1.0-alpha.1`. Pulsar Aplicar en la UI para activar sin reiniciar, esperando al trabajo actual. No se necesita `.env`. El procedimiento siguiente conserva la instalación manual/legacy y sus ejemplos; no superponer sus archivos sobre una instalación administrada.
 
@@ -29,7 +29,7 @@ La configuración de autorización está en dos sitios que representan reglas di
 - `native_api.repositories`: alias de repositorio accesibles para este cliente.
 - `routing.by_source_and_type.native_api`: alias de workflow publicados. El ejemplo acepta `change`; una petición nunca hereda `routing.default` ni acepta una ruta de archivo.
 
-El servidor falla al arrancar si la configuración nativa carece de token, scope o repositorios permitidos, o selecciona un backend distinto de Docker o Kubernetes. Omitir `native_api` deshabilita las rutas de creación.
+El servidor falla al arrancar si la configuración nativa carece de token, scope o repositorios permitidos, o selecciona un backend distinto de local, Docker o Kubernetes. Omitir `native_api` deshabilita las rutas de creación. Para local basta `agent_runner: {"backend": "local"}` y Git/CLI autenticado/herramientas de pruebas en el host; no añadir imagen ni opciones de Docker al bloque local. Codex/OpenAI puede usar su sesión local cuando no hay API key guardada.
 
 Arranca el servidor en una red controlada, con un listener accesible desde los contenedores:
 
@@ -80,6 +80,10 @@ Invoke-RestMethod "$base/frog/executions/$($task.execution_id)/cancel" -Method P
 ```
 
 Una ejecución en cola pasa a `CANCELLED`. Una ejecución observada devuelve `CANCELLING` y se cancela mediante el lifecycle del runtime; consulta hasta obtener el estado terminal. Una petición durante recuperación puede devolver `409`; vuelve a consultar y reinténtala. La limpieza de contenedores es recuperable tras reiniciar, incluida una cancelación que coincida con su creación.
+
+En local, la cola SQL sobrevive a un reinicio. Un intento que estaba `RUNNING` se cierra como `INTERRUPTED`; el hijo detecta la muerte de su propietario y cancela su trabajo. No se adopta un PID ni se relanza el intento automáticamente. El reintento explícito tiene otro identificador y checkout. Una cancelación que gana antes de reclamar la fila impide arrancar el agente. Docker/Kubernetes mantienen su recuperación por identidad durable del runtime.
+
+Si la rama base no existe, el preflight devuelve 422 con un `detail` seguro que identifica rama, repositorio y el ajuste a corregir, sin admitir una tarea. El override del workflow tiene prioridad sobre la rama del repositorio. Corrige y aplica la configuración y reintenta el mismo formulario con su clave idempotente. Guardar el catálogo conserva una rama base explícita. Un 503 también puede indicar preparación/acceso Git o runtime no disponible; solo una activación real pide esperar y conserva `Retry-After`. No se exponen stderr ni credenciales en la respuesta.
 
 Para otro intento, espera a que el último sea terminal y genera otra clave específica de retry:
 

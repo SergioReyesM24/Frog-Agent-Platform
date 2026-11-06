@@ -53,14 +53,14 @@ def repository_setup_environment(
         CONTROL_ENV_PREFIXES,
         _GIT_CREDENTIALS | (_secret_names(values) - package_credentials) | BOOTSTRAP_ENV_NAMES,
     )
-    package_index = environment.pop("PIP_INDEX_URL", None)
+    package_index = environment.get("PIP_INDEX_URL")
     if (
         package_index
         and not environment.get("UV_DEFAULT_INDEX")
         and not environment.get("UV_INDEX_URL")
     ):
         environment["UV_DEFAULT_INDEX"] = package_index
-    extra_indexes = environment.pop("PIP_EXTRA_INDEX_URL", None)
+    extra_indexes = environment.get("PIP_EXTRA_INDEX_URL")
     if extra_indexes and not environment.get("UV_EXTRA_INDEX_URL"):
         environment["UV_EXTRA_INDEX_URL"] = extra_indexes
     return environment

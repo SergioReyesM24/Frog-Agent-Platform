@@ -53,7 +53,7 @@ Get-Content docs_local/acceptance-local/data/admin-token | Set-Clipboard
 Invoke-RestMethod http://127.0.0.1:8091/api/health
 ```
 
-Abrir `http://127.0.0.1:8091/setup`. Configurar modelo, credenciales y repositorio real autorizado; guardar y aplicar. En ajustes avanzados, `agent_runner` y `review_runner` deben usar `{"backend":"local"}` para acreditar ejecución local. No añadir campos de Docker al bloque local. La API nativa requiere Docker o Kubernetes; usar acciones de repositorio para validar análisis local.
+Abrir `http://127.0.0.1:8091/setup`. Configurar modelo, credenciales y repositorio real autorizado; guardar y aplicar. En ajustes avanzados, `agent_runner` y `review_runner` deben usar `{"backend":"local"}` para acreditar ejecución local. No añadir campos de Docker al bloque local. La API nativa admite los tres runtimes; para probarla configurar `native_api` y sus rutas explícitas. Para análisis local usar las acciones de repositorio.
 
 Mantener `config.json` como identidad por defecto del CLI cuando se reutilizan workflows relativos a la raíz; `FROG_DATA_DIR` aísla los datos sin mover los workflows. Ver [administración](product-configuration.md) para importar una instalación legacy. Detener con Ctrl+C y conservar BD, clave y token juntos. Las variables de este apartado son propias de la consola de pruebas; retirarlas antes de arrancar la instalación habitual.
 

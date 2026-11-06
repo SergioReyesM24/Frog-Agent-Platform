@@ -14,7 +14,9 @@ El cliente crea una tarea y solicita su primera ejecución en una sola operació
 
 La entrada es `native_api`, no una identidad Jira, Linear o de otra fuente externa. No se incluye configuración/creación de agentes, gestión de credenciales, edición de tareas sin ejecutar, cola administrable ni un tablero de ticketing completo.
 
-La entrada admite Docker y Kubernetes y una CLI ya cubierta por la matriz de soporte. El cliente no escoge runtime ni CLI. Docker conserva runtimes con identidad determinista que el control plane puede encontrar y adoptar tras reiniciar.
+La entrada admite local, Docker y Kubernetes y una CLI ya cubierta por la matriz de soporte. El cliente no escoge runtime ni CLI. Docker conserva runtimes con identidad determinista que el control plane puede encontrar y adoptar tras reiniciar.
+
+Actualización 06/11/2026: local reutiliza `LocalAgentRunner`, la supervisión y el ejecutor aislado con reporting semántico. La admisión guarda `LocalRunnerContext` únicamente para el backend local; los remotos conservan su política portable. No hay otro runner ni Protocol. Cada intento local usa un checkout distinto identificado por execution_id bajo el workspace configurado y fija la continuidad Git remota como los workers efímeros. La cola local `QUEUED` sobrevive al arranque. Reclamar la transición a `RUNNING` es condicional y una cancelación anterior impide lanzar el hijo. Un intento local perdido se interrumpe y requiere retry explícito; el hijo vigila la vida de su propietario (handle de proceso en Windows, reparenting en POSIX). No se adoptan PIDs. El control plane conserva el resultado, logs, conversaciones y publicación idempotente. No se declara soporte multirréplica.
 
 ## Operación de admisión
 

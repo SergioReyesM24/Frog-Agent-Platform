@@ -14,7 +14,7 @@ afterEach(() => {
 });
 afterEach(() => {cleanup(); vi.unstubAllGlobals();});
 
-it.each(["docker", "kubernetes"])("uses the Frog session and retries uncertain admission with the same key on %s", async (runtime) => {
+it.each(["local", "docker", "kubernetes"])("uses the Frog session and retries uncertain admission with the same key on %s", async (runtime) => {
   const onAccessChange = vi.fn(), onCreated = vi.fn();
   let unavailable = true;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -31,7 +31,7 @@ it.each(["docker", "kubernetes"])("uses the Frog session and retries uncertain a
   fireEvent.change(screen.getByLabelText("Título de la tarea"), {target: {value: "Fix pagination"}});
   fireEvent.change(screen.getByLabelText("Instrucciones"), {target: {value: "Add tests"}});
   fireEvent.click(screen.getByRole("button", {name: "Lanzar tarea"}));
-  await screen.findByText(/Admisión temporalmente/);
+  await screen.findByText(/HTTP 503/);
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect((screen.getByLabelText("Título de la tarea") as HTMLInputElement).value).toBe("Fix pagination");
   fireEvent.click(screen.getByRole("button", {name: "Cancelar"}));
@@ -71,7 +71,7 @@ it("explains disabled Kubernetes admission without claiming runtime incompatibil
   vi.stubGlobal("fetch", vi.fn(async () => ({ok: true, json: async () => ({native_enabled: false, task_runtime_backend: "kubernetes"})})));
   render(<TaskLauncher onAccessChange={vi.fn()} onCreated={vi.fn()} />);
   await screen.findByText("La creación de tareas desde el tablero está desactivada");
-  expect(screen.getByText(/requiere Docker o Kubernetes/)).toBeTruthy();
+  expect(screen.getByText(/Admite runtime local, Docker y Kubernetes/)).toBeTruthy();
   expect(screen.getByRole("link", {name: /Ir a Repositorios/}).getAttribute("href")).toBe("/repositories");
   expect(screen.queryByRole("link", {name: /Configurar API/})).toBeNull();
   expect(screen.queryByText("Pendiente de configurar")).toBeNull();

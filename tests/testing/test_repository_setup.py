@@ -88,6 +88,7 @@ class PythonWorkspaceSetupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             runner.requests[1].env,
             {
+                "PIP_INDEX_URL": "https://index.invalid/simple",
                 "UV_DEFAULT_INDEX": "https://index.invalid/simple",
             },
         )
@@ -236,6 +237,7 @@ class PythonWorkspaceSetupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             runner.requests[1].args,
             [
+                "--system-certs",
                 "sync",
                 "--locked",
                 "--python",

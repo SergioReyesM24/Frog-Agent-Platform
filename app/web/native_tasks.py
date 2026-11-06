@@ -95,13 +95,18 @@ def raise_native_task_error(error: Exception) -> None:
     if isinstance(error, NativeTaskAccessError):
         raise HTTPException(status_code=403, detail="Task access denied") from error
     if isinstance(error, NativeTaskRequestError):
-        raise HTTPException(status_code=422, detail="Invalid native task request") from error
+        raise HTTPException(status_code=422, detail=str(error)) from error
     if isinstance(error, NativeTaskAttemptConflict):
         raise HTTPException(status_code=409, detail="Task attempt conflict") from error
     if isinstance(error, NativeTaskIdempotencyConflict):
-        raise HTTPException(status_code=409, detail="Idempotency key conflicts with another request") from error
+        raise HTTPException(
+            status_code=409, detail="Idempotency key conflicts with another request"
+        ) from error
     if isinstance(error, NativeTaskUnavailable):
-        raise HTTPException(status_code=503, detail="Native task service is unavailable") from error
+        raise HTTPException(
+            status_code=503,
+            detail="No se pudo preparar la tarea. Comprueba el acceso Git y la configuración del runtime antes de reintentar.",
+        ) from error
     if isinstance(error, LookupError):
         raise HTTPException(status_code=404, detail="Task not found") from error
     raise error

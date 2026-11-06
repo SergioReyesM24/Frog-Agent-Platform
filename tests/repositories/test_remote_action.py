@@ -537,3 +537,41 @@ def test_remote_output_is_validated_before_persistence(tmp_path, payload):
         assert store.repository_action_execution_events(spec.execution_id) == []
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(
+    "action,forwarded",
+    [("corrections", True), ("bug-search", False), ("code-review", False)],
+)
+def test_package_index_references_only_forwarded_for_corrections(
+    tmp_path, action, forwarded
+):
+    runtime = _ActionRuntime()
+    runner, store, job, repository = _runner(tmp_path, runtime)
+    try:
+        runner._configuration["python_package_indexes"] = [
+            {
+                "url": "https://packages.example.test/simple",
+                "username_env": "ARTIFACTORY_USERNAME",
+                "password_env": "ARTIFACTORY_PASSWORD",
+            }
+        ]
+        runner.environment.update(
+            ARTIFACTORY_USERNAME="package-user", ARTIFACTORY_PASSWORD="package-secret"
+        )
+        job["action"] = action
+        parent = None
+        if action == "corrections":
+            job["base_sha"] = "a" * 40
+            parent = {"report": "# Pinned findings"}
+        result = runner.run(job, parent, repository)
+        assert result.status == "SUCCESS"
+        assert (
+            "ARTIFACTORY_PASSWORD" in runtime.request.docker.credential_environment
+        ) is forwarded
+        assert (
+            "python_package_indexes" in runtime.request.docker.configuration
+        ) is forwarded
+        assert "package-secret" not in runtime.request.model_dump_json()
+    finally:
+        store.close()

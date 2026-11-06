@@ -185,6 +185,7 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                 "project_key": _first_jira_project(configuration),
                 "repository": _jira_repository(configuration),
                 "bindings": _jira_bindings(configuration),
+                "base_branch_rules": _jira_type_branches(configuration),
                 "jql": jira.get("jql", "project = PROJECT")
                 if isinstance(jira, dict)
                 else "project = PROJECT",
@@ -375,11 +376,12 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
                                                                         "model": body.get("claude_model") or None})
             except ValueError as error:
                 raise HTTPException(400, str(error)) from error
-        if managed_configuration(config_path) or (claude_settings is not None and (
-            body.get("api_key") or claude_settings.base_url != DEFAULT_ANTHROPIC_URL
+        key_name = "OPENAI_API_KEY" if name == "codex_cli" else "ANTHROPIC_API_KEY"
+        candidate_api_key = body.get("api_key") or _existing_env(config_path, key_name)
+        if candidate_api_key or remote or (claude_settings is not None and (
+            claude_settings.base_url != DEFAULT_ANTHROPIC_URL
         )):
-            key_name = "OPENAI_API_KEY" if name == "codex_cli" else "ANTHROPIC_API_KEY"
-            api_key = _required_secret(body.get("api_key") or _existing_env(config_path, key_name), "api_key")
+            api_key = _required_secret(candidate_api_key, "api_key")
             redactions.register_secret(api_key, purpose="model provider connection test")
             if name == "codex_cli":
                 endpoint = "https://api.openai.com/v1/models"
@@ -1036,6 +1038,9 @@ def create_setup_router(config_path: Path, repository_actions=None) -> APIRouter
             env_values.update({"JIRA_URL": jira_url, "JIRA_TOKEN": jira_token})
             if "jira_bindings" in body:
                 configuration["jira_projects"] = projects
+            if "jira_base_branch_rules" in body:
+                _apply_jira_type_branches(configuration, body["jira_base_branch_rules"])
+            configuration["jira"].pop("base_branch", None)
         else:
             configuration.pop("jira", None)
 
@@ -1520,6 +1525,48 @@ def _validate_jira_keys(projects: dict) -> None:
         raise HTTPException(400, str(error)) from error
 
 
+def _jira_type_branches(configuration: dict[str, Any]) -> list[dict[str, str]]:
+    routes = configuration.get("routing", {}).get("by_source_and_type", {}).get("jira", {})
+    return [
+        {"issue_type": name, "base_branch": route["base_branch"]}
+        for name, route in routes.items()
+        if isinstance(route, dict) and route.get("base_branch")
+    ]
+
+
+def _apply_jira_type_branches(configuration: dict[str, Any], value: Any) -> None:
+    """Edit only branch overrides; existing workflow choices remain authoritative."""
+    if not isinstance(value, list):
+        raise HTTPException(400, "Las reglas Jira deben ser una lista.")
+    branches = {}
+    for row in value:
+        if not isinstance(row, dict) or row.keys() != {"issue_type", "base_branch"}:
+            raise HTTPException(400, "Cada regla Jira necesita tipo y rama base.")
+        name = _required_text(row["issue_type"], "issue_type")
+        branch = _required_text(row["base_branch"], "base_branch")
+        if name in branches or branch.startswith("-"):
+            raise HTTPException(400, "Los tipos Jira no pueden repetirse y las ramas deben ser válidas.")
+        branches[name] = branch
+    if not branches and "routing" not in configuration:
+        return
+    routing = configuration.setdefault("routing", {})
+    routes = routing.setdefault("by_source_and_type", {}).setdefault("jira", {})
+    for name, route in list(routes.items()):
+        if isinstance(route, dict):
+            route.pop("base_branch", None)
+            if not route:
+                del routes[name]
+    for name, branch in branches.items():
+        previous = routes.get(name, {})
+        routes[name] = {**(previous if isinstance(previous, dict) else {"workflow": previous}), "base_branch": branch}
+    if not routes:
+        routing["by_source_and_type"].pop("jira")
+    if not routing["by_source_and_type"]:
+        routing.pop("by_source_and_type")
+    if not routing:
+        configuration.pop("routing")
+
+
 def _jira_bindings(configuration: dict[str, Any]) -> list[dict[str, str]]:
     bindings = []
     projects = configuration.get("jira_projects", {})
@@ -1797,7 +1844,7 @@ def _sync_forge_repository_catalog(
                 "forge_id": repository.external_id,
                 "local_path": local_path,
                 "url": repository.clone_url,
-                "base_branch": repository.default_branch,
+                "base_branch": current.get("base_branch") or repository.default_branch,
                 "credentials": credentials,
             }
 

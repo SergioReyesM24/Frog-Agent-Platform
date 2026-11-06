@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { ExecutionMap } from "./ExecutionMap";
+import { MarkdownReport } from "./MarkdownReport";
+import "./runs-views.css";
 import { TaskLauncher } from "./TaskLauncher";
 import { TaskEvaluationPanel } from "./TaskEvaluationPanel";
 import { SearchSelect } from "./SearchControls";
@@ -136,6 +139,8 @@ function requestUrl(run: Run, view: string, activity: Activity, repository: stri
     return undefined;
   }
   const query = new URLSearchParams();
+  const layout = new URLSearchParams(window.location.search).get("layout");
+  if (layout) query.set("layout", layout);
   if (run.execution_id) query.set("execution_id", run.execution_id);
   if (run.source) query.set("source", run.source);
   if (run.connection_id) query.set("connection_id", run.connection_id);
@@ -173,7 +178,7 @@ function overallStatus(run: Run) {
   return status && !["QUEUED", "RUNNING"].includes(status) ? status : run.status || run.workflow_status || status;
 }
 
-function groupExecutions(runs: RunSnapshot) {
+function groupExecutions(runs: RunSnapshot): Run[] {
   const groups = new Map<string, { run: Run; active: boolean }[]>();
   const seen = new Set<string>();
   for (const [run, active] of [...runs.current.map(run => [run, true] as const), ...runs.recent.map(run => [run, false] as const)]) {
@@ -297,6 +302,8 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
   const [logs, setLogs] = useState<Run[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
   const runId = run.execution_id;
+  const result = [...(run.reports || [])].reverse().find(entry => ["completed", "failed", "bug_completed", "investigation"].includes(entry.payload?.operation))?.payload;
+  const resultText = result?.report || result?.details || result?.review_summary || "";
   const id = run.external_id || run.issue_key;
   const detailQuery = new URLSearchParams();
   if (activity !== "all") detailQuery.set("activity", activity);
@@ -304,6 +311,8 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
   if (run.source) detailQuery.set("source", run.source);
   if (run.connection_id) detailQuery.set("connection_id", run.connection_id);
   const backQuery = new URLSearchParams();
+  const layout = new URLSearchParams(window.location.search).get("layout");
+  if (layout) backQuery.set("layout", layout);
   if (activity !== "all") backQuery.set("activity", activity);
   if (repository) backQuery.set("repository", repository);
   if (view === "grouped") backQuery.set("view", "grouped");
@@ -376,6 +385,7 @@ function RunDetail({ run, activity, repository, view, dateFilter, dateFrom, date
     {run.source === "repository_action" && <a className="pr-link" href={`/repositories?${new URLSearchParams({ repository: run.repository, job: id })}`}>Ver informe y acciones del repositorio ↗</a>}
     {message && <p className="muted detail-message" role="status" aria-live="polite">{message}</p>}
     <section className="panel run-overview"><dl>{[["Repositorio", run.repository], ["Agente", agentLabel(run)], ["Inicio", run.started_at ? dateLabel(run.started_at) : null], ["Duración", run.started_at ? elapsed(run) : null], ["Rama", run.branch || run.base_branch]].filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>
+    {resultText && <section className="panel"><h2>Resultado de la tarea</h2><MarkdownReport value={resultText} /><a className="repository-button secondary" href={`data:text/markdown;charset=utf-8,${encodeURIComponent(resultText)}`} download={`task-${runId}.md`}>Descargar resultado .md</a></section>}
     <details className="panel run-technical"><summary>Detalles técnicos y pasos</summary>
       <dl>{fields.filter(([, value]) => value && value !== "—").map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || "—"}</dd></div>)}</dl>
       <div className="stages" aria-label="Pasos del workflow">{(steps.length ? steps.map(step => [
@@ -408,6 +418,9 @@ function RunsPage() {
   const storedFilters = savedRunFilters();
   const filterValue = (key: string) => params.has(key) ? params.get(key) || "" : storedFilters.get(key) || "";
   const [executionId, setExecutionId] = useState(params.get("execution_id"));
+  const [layout, setLayout] = useState(() => ["list", "kanban"].includes(params.get("layout") || "") ? params.get("layout")! : "map");
+  const [catalogRepositories, setCatalogRepositories] = useState<string[]>([]);
+  const drawer = useRef<HTMLElement>(null);
   const [nativeAccess, setNativeAccess] = useState(false);
   const [nativeMessage, setNativeMessage] = useState("");
   const [activity, setActivity] = useState<Activity>(() => Object.prototype.hasOwnProperty.call(activities, filterValue("activity")) ? filterValue("activity") as Activity : "all");
@@ -428,7 +441,7 @@ function RunsPage() {
   const [refreshVersion, setRefreshVersion] = useState(0);
 
   function openExecution(event: MouseEvent<HTMLElement>) {
-    if (!nativeAccess || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const anchor = (event.target as Element).closest<HTMLAnchorElement>("a[href]");
     if (!anchor || anchor.origin !== window.location.origin || anchor.pathname !== "/runs") return;
     // Conversation routing belongs to PlatformApp, outside this execution detail view.
@@ -437,9 +450,35 @@ function RunsPage() {
     setExecutionId(new URL(anchor.href).searchParams.get("execution_id")); setDetail(null);
   }
   useEffect(() => {
-    const back = () => {setExecutionId(new URLSearchParams(window.location.search).get("execution_id")); setDetail(null);};
+    const back = () => {const query = new URLSearchParams(window.location.search); setExecutionId(query.get("execution_id")); setLayout(["list", "kanban"].includes(query.get("layout") || "") ? query.get("layout")! : "map"); setDetail(null);};
     window.addEventListener("popstate", back); return () => window.removeEventListener("popstate", back);
   }, []);
+  function closeDetail() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("execution_id");
+    window.history.pushState(null, "", url);
+    setExecutionId(null); setDetail(null);
+  }
+  useEffect(() => {
+    if (!executionId) return;
+    const outside = (event: PointerEvent) => {if (drawer.current && !drawer.current.contains(event.target as Node)) closeDetail();};
+    const escape = (event: KeyboardEvent) => {if (event.key === "Escape") closeDetail();};
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape);};
+  }, [executionId]);
+  useEffect(() => {
+    let stopped = false;
+    void jsonRequest<{repositories?: {name: string}[]}>("/api/repository-actions").then(result => {
+      if (!stopped) setCatalogRepositories((result.repositories || []).map(repository => repository.name));
+    }).catch(() => {});
+    return () => {stopped = true;};
+  }, []);
+  function changeLayout(next: string) {
+    setLayout(next);
+    const url = new URL(window.location.href); url.searchParams.set("layout", next);
+    window.history.replaceState(null, "", url);
+  }
   const launcher = <TaskLauncher onAccessChange={setNativeAccess} onCreated={() => setRefreshVersion(version => version + 1)} />;
 
   function updateUrl(nextActivity = activity, nextRepository = repository, nextView = view, nextDateFilter = dateFilter, nextDateFrom = dateFrom, nextDateTo = dateTo) {
@@ -508,12 +547,6 @@ function RunsPage() {
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [executionId, refreshVersion, nativeAccess]);
 
-  if (executionId) return <main className="shell run-detail-page" onClick={openExecution}>
-    <div className="monitor-heading"><div><span className="eyebrow">WORKSPACE / EJECUCIÓN</span><h1>Detalle de ejecución<span className="heading-accent">.</span></h1><p className="muted">Consulta los pasos, resultados y evidencias de esta tarea.</p></div><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
-    {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
-    {detail ? <RunDetail run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
-  </main>;
-
   const currentCount = filtered.current.length;
   const recentCount = filtered.recent.length;
   const workspacesFiltered = workspaces.filter(workspace => matchesActivity(workspace, activity) && (!repository || runRepository(workspace) === repository));
@@ -521,6 +554,11 @@ function RunsPage() {
   const laneRunItems = (lane: Lane) => laneEntries[lane].length ? laneEntries[lane].map((run, index) => <RunCard key={run.execution_id || run.workflow_run_id || `${run.issue_key}-${index}`} run={run} view={view} activity={activity} repository={repository} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} />) : <p className="empty">Sin ejecuciones en este estado</p>;
 
   return <main className="shell" onClick={openExecution}>
+    {executionId && <aside className="run-drawer" role="dialog" aria-label="Detalle de ejecución" ref={drawer}>
+      <button type="button" className="run-drawer-close" onClick={closeDetail} aria-label="Cerrar detalle">×</button>
+      <h2>Detalle de ejecución</h2>
+      {detail ? <RunDetail key={executionId} run={detail} activity={activity} repository={repository} view={view} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} onRefresh={detailBackRefresh} /> : <p className="muted" role="status">{detailMessage}</p>}
+    </aside>}
     <div className="compact-heading"><h1 className="eyebrow">WORKSPACE / EJECUCIONES</h1><span className={`connection ${health === "Servicio activo" ? "online" : "offline"}`}><span className="dot" />{health}</span></div>
     {launcher}{nativeMessage && <p role="status">{nativeMessage}</p>}
     <div className="activity-toolbar">
@@ -536,7 +574,10 @@ function RunsPage() {
     </div>
     <dl className="execution-summary" aria-label="Resumen de ejecuciones"><div><dt>En curso</dt><dd>{currentCount}</dd></div><div><dt>Recientes</dt><dd>{recentCount}</dd></div><div><dt>Última actualización</dt><dd>{updated}</dd></div></dl>
     <section aria-labelledby="board-title"><div className="section-heading board-heading"><div><h2 id="board-title">Tablero de agentes</h2><p className="meta">El estado de cada ejecución, de un vistazo.</p></div><span className="meta" role="status">{boardCount}{view === "grouped" ? (boardCount === 1 ? " elemento agrupado" : " elementos agrupados") : (boardCount === 1 ? " ejecución" : " ejecuciones")} · Historial reciente: hasta 20</span></div>
-      <div className="kanban-board" tabIndex={0} role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">{lanes.map(lane => <section className="kanban-column" data-lane={lane.id} key={lane.id}><div className="kanban-heading"><h3><span className="lane-dot" />{lane.title}</h3><span className="lane-count">{laneEntries[lane.id].length}</span></div><p className="kanban-description">{lane.description}</p><div className="runs" role="region" aria-label={`Tarjetas: ${lane.title}`} tabIndex={0}>{laneRunItems(lane.id)}</div></section>)}</div>
+      <div className="run-layout-switch" role="group" aria-label="Vista de ejecuciones">{[["map", "Mapa"], ["list", "Lista"], ["kanban", "Kanban"]].map(([value,label]) => <button type="button" key={value} aria-pressed={layout === value} onClick={() => changeLayout(value)}>{label}</button>)}</div>
+      {layout === "map" ? <ExecutionMap runs={[...boardRuns.current, ...boardRuns.recent]} repositories={repository ? [repository] : catalogRepositories} href={run => requestUrl(run, view, activity, repository, dateFilter, dateFrom, dateTo)} />
+        : layout === "list" ? <div className="run-list">{[...new Set([...boardRuns.current, ...boardRuns.recent].map(run => runRepository(run) || "Sin repositorio"))].sort().map(name => <section className="run-list-repository" key={name}><h3>{name}</h3><div className="runs">{[...boardRuns.current, ...boardRuns.recent].filter(run => (runRepository(run) || "Sin repositorio") === name).map((run, index) => <RunCard key={run.execution_id || `${run.workflow_run_id}-${index}`} run={run} view={view} activity={activity} repository={repository} dateFilter={dateFilter} dateFrom={dateFrom} dateTo={dateTo} />)}</div></section>)}</div>
+        : <div className="kanban-board" tabIndex={0} role="region" aria-label="Tablero de ejecuciones por estado; desplázate para ver todas las columnas">{lanes.map(lane => <section className="kanban-column" data-lane={lane.id} key={lane.id}><div className="kanban-heading"><h3><span className="lane-dot" />{lane.title}</h3><span className="lane-count">{laneEntries[lane.id].length}</span></div><p className="kanban-description">{lane.description}</p><div className="runs" role="region" aria-label={`Tarjetas: ${lane.title}`} tabIndex={0}>{laneRunItems(lane.id)}</div></section>)}</div>}
     </section>
     {!!workspacesFiltered.length && <section aria-labelledby="retained-title"><div className="section-heading"><h2 id="retained-title">Workspaces retenidos</h2><span className="meta">Sesiones que puedes reanudar</span></div><div className="runs">{workspacesFiltered.map(workspace => {
       const execution = executionForWorkspace(workspace, snapshot);

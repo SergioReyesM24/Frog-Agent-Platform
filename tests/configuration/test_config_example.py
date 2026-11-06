@@ -1,6 +1,6 @@
 import unittest
 
-from app.configuration import load_configuration
+from app.configuration import read_configuration_file
 from app.paths import PROJECT_ROOT
 from app.workflows.models import WorkflowLoader
 from app.workflows.router import WorkflowRouter
@@ -9,7 +9,7 @@ from app.workflows.router import WorkflowRouter
 class ExampleConfigTest(unittest.TestCase):
     def test_example_is_json_and_references_the_bundled_workflow(self):
         root = PROJECT_ROOT
-        config = load_configuration(root / "config.example.json")
+        config = read_configuration_file(root / "config.example.json")
 
         workflow = WorkflowLoader.load(root / config["routing"]["default"])
         bug_route = WorkflowRouter(root, config["routing"]).for_source_and_type(
@@ -18,7 +18,7 @@ class ExampleConfigTest(unittest.TestCase):
 
         self.assertNotIn("jira_projects", config)
         self.assertIn("bitbucket", config)
-        self.assertEqual(config["jira"]["base_branch"], "main")
+        self.assertNotIn("base_branch", config["jira"])
         self.assertEqual(
             bug_route.workflow_path,
             root / "workflows" / "bug-investigation.yaml",

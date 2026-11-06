@@ -69,6 +69,7 @@ describe("RunsPage filters", () => {
 
   it("makes each kanban card list independently accessible by keyboard", () => {
     render(<RunsPage />);
+    fireEvent.click(screen.getByRole("button", {name: "Kanban"}));
     const columns = screen.getAllByRole("region", {name: /^Tarjetas:/});
     expect(columns).toHaveLength(5);
     expect(columns.every(column => column.tabIndex === 0)).toBe(true);
@@ -100,6 +101,8 @@ describe("Repository analysis cards", () => {
     started_at: "2026-10-27T10:00:00Z", finished_at: "2026-10-27T10:01:00Z",
   };
   function snapshot(recent: Record<string, unknown>[]) {
+    const url = new URL(window.location.href); url.searchParams.set("layout", "kanban");
+    window.history.replaceState(null, "", url);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({ok: true, json: async () =>
       String(input) === "/api/health" ? {status: "ok"} : String(input) === "/api/runs" ? {current: [], recent} : [],
     })));
@@ -121,7 +124,7 @@ describe("Repository analysis cards", () => {
     const card = await screen.findByRole("link", {name: /Detección de código muerto/});
     const url = new URL(card.getAttribute("href")!, window.location.origin);
     expect(url.pathname).toBe("/runs");
-    expect(Object.fromEntries(url.searchParams)).toEqual({execution_id: "execution-42", source: "repository_action", connection_id: "service", activity: "audits", repository: "service"});
+    expect(Object.fromEntries(url.searchParams)).toEqual({layout: "kanban", execution_id: "execution-42", source: "repository_action", connection_id: "service", activity: "audits", repository: "service"});
   });
 
   it("opens each report or execution in grouped history", async () => {
@@ -132,12 +135,51 @@ describe("Repository analysis cards", () => {
     fireEvent.click(title.closest("summary")!);
     const links = screen.getAllByRole("link").map(link => link.getAttribute("href"));
     expect(links).toContain("/repositories?repository=service&job=dead-code-job");
-    expect(links.some(href => href?.startsWith("/runs?execution_id=execution-43&"))).toBe(true);
+    expect(links.some(href => href?.startsWith("/runs?") && new URL(href, window.location.origin).searchParams.get("execution_id") === "execution-43")).toBe(true);
   });
 });
 
 
 describe("Execution detail presentation", () => {
+  it("reads and exports the native semantic result separately from process logs", async () => {
+    window.history.replaceState(null, "", "/runs?execution_id=native-result");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({ok: true, json: async () => {
+      const url = String(input);
+      return url === "/api/runs" ? {current: [], recent: []}
+        : url === "/api/executions/native-result" ? {execution_id: "native-result", source: "native_api", execution_status: "SUCCESS", reports: [{sequence: 1, payload: {operation: "completed", report: "# Resultado\nCambio validado", commit: "a".repeat(40)}}]}
+        : url === "/api/health" ? {status: "ok"} : [];
+    }})));
+    render(<RunsPage />);
+    await screen.findByText("Cambio validado");
+    const download = screen.getByRole("link", {name: "Descargar resultado .md"});
+    expect(decodeURIComponent(download.getAttribute("href")!)).toContain("# Resultado\nCambio validado");
+    expect(download.getAttribute("download")).toBe("task-native-result.md");
+    expect(screen.getByRole("button", {name: "Mostrar logs"})).toBeTruthy();
+  });
+  it("opens map details without reframing and closes outside or with Escape", async () => {
+    const run = {execution_id: "map-attempt", repository: "service", title: "Map execution", source: "jira", status: "SUCCESS"};
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => ({ok: true, json: async () => {
+      const url = String(input);
+      return url === "/api/runs" ? {current: [], recent: [run]}
+        : url === "/api/executions/map-attempt" ? {...run, execution_status: "SUCCESS"}
+        : url === "/api/health" ? {status: "ok"} : [];
+    }})));
+    render(<RunsPage />);
+    fireEvent.click(await screen.findByRole("button", {name: "service 1 ejecuciones"}));
+    fireEvent.click(screen.getByRole("button", {name: "Ampliar mapa"}));
+    const camera = document.querySelector<HTMLElement>(".graph-scene")!.style.transform;
+    fireEvent.click(screen.getByRole("link", {name: /Map execution/}));
+    await screen.findByRole("dialog", {name: "Detalle de ejecución"});
+    expect(document.querySelector<HTMLElement>(".graph-scene")!.style.transform).toBe(camera);
+    fireEvent.pointerDown(screen.getByRole("heading", {name: "Tablero de agentes"}));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(new URLSearchParams(window.location.search).has("execution_id")).toBe(false);
+    fireEvent.click(screen.getByRole("link", {name: /Map execution/}));
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(document, {key: "Escape"});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelector<HTMLElement>(".graph-scene")!.style.transform).toBe(camera);
+  });
   it("keeps technical metadata collapsed and loads logs on demand", async () => {
     window.history.replaceState(null, "", "/runs?execution_id=analysis-1");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

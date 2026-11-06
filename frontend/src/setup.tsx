@@ -27,6 +27,7 @@ function IntegrationLogo({ provider }: { provider: Provider }) {
 }
 type CodexProvider = "openai" | "azure";
 type JiraBinding = { project_key: string; component: string; repository: string };
+type JiraTypeBranch = { issue_type: string; base_branch: string };
 type ForgeRepository = {
   id: string;
   external_id?: string;
@@ -67,6 +68,7 @@ type Options = {
   jira: {
     jql_mode?: "projects" | "custom";
     bindings?: JiraBinding[];
+    base_branch_rules?: JiraTypeBranch[];
     enabled: boolean;
     base_url: string;
     project_key: string;
@@ -137,6 +139,7 @@ const initialForm = {
   claudeBaseUrl: "https://api.anthropic.com",
   claudeModel: "",
   jiraBindings: [] as JiraBinding[],
+  jiraTypeBranches: [] as JiraTypeBranch[],
   apiKey: "",
   backend: "codex_cli" as Backend,
   codexProvider: "openai" as CodexProvider,
@@ -558,6 +561,7 @@ export function Setup() {
           jiraReadyLabel: data.jira.ready_label,
           jiraInterval: data.jira.poll_interval_seconds,
           jiraBindings: data.jira.bindings?.length ? data.jira.bindings : [{ project_key: data.jira.project_key, component: "", repository: data.jira.repository || data.repository.name }],
+          jiraTypeBranches: data.jira.base_branch_rules || [],
           bitbucketBaseUrl: data.bitbucket.base_url,
           bitbucketInterval: data.bitbucket.poll_interval_seconds,
           linearEndpoint: data.linear.endpoint,
@@ -876,6 +880,7 @@ export function Setup() {
       claude_base_url: form.claudeBaseUrl,
       claude_model: form.claudeModel,
       jira_bindings: form.jiraBindings,
+      jira_base_branch_rules: form.jiraTypeBranches,
       cli_authenticated: form.cliAuthenticated,
       jira_enabled: form.jiraEnabled,
       jira_verified: Boolean(checks.jira),
@@ -1098,7 +1103,7 @@ export function Setup() {
                         </span>
                         <span className="choice-copy">
                           <strong>{provider === "azure" ? "Azure OpenAI" : "OpenAI API"}</strong>
-                          <small>{provider === "azure" ? "Deployment y API key de Azure" : options.credential_storage === "database" ? "API key de OpenAI" : "Sesión del Codex CLI"}</small>
+                          <small>{provider === "azure" ? "Deployment y API key de Azure" : options.runtime_backend === "local" ? "Sesión del Codex CLI o API key" : "API key de OpenAI"}</small>
                         </span>
                       </button>
                     ))}
@@ -1144,7 +1149,7 @@ export function Setup() {
               {(options.credential_storage === "database" || form.backend === "claude_code") && !(form.backend === "codex_cli" && form.codexProvider === "azure") && <TextField
                 label={form.backend === "codex_cli" ? "API key de OpenAI" : "API key de Anthropic / gateway"}
                 value={form.apiKey} onChange={(value) => update("apiKey", value)} type="password"
-                placeholder={options.model_credentials?.[form.backend] ? "Credencial guardada; deja vacío para conservarla" : "Introduce la API key"}
+                placeholder={options.model_credentials?.[form.backend] ? "Credencial guardada; deja vacío para conservarla" : options.runtime_backend === "local" && (form.backend === "codex_cli" || !form.claudeBaseUrl || form.claudeBaseUrl === "https://api.anthropic.com") ? "Opcional con una sesión local del CLI" : "Introduce la API key"}
                 hint={options.credential_storage === "database" ? "Se guarda cifrada al terminar el asistente y no se vuelve a mostrar." : "Se conserva en el .env local al guardar. Déjala vacía para usar la autenticación ya configurada."}
               />}
               {form.backend === "codex_cli" && form.codexProvider === "openai" && <TextField
@@ -1534,6 +1539,18 @@ export function Setup() {
                     </details>)}
                   </div>
                   <button className="button secondary" onClick={() => update("jiraBindings", [...form.jiraBindings, { project_key: "", component: "", repository: "" }])}>Añadir asociación Jira</button>
+                  <section className="jira-type-rules" aria-label="Rama base por tipo de incidencia">
+                    <h3>Rama base por tipo de incidencia</h3>
+                    <p className="help-text">Sin una regla, se usa la rama base del repositorio asociado. Las reglas se aplican a todos los proyectos Jira con ese tipo y conservan su workflow.</p>
+                    {form.jiraTypeBranches.map((rule, index) => <div className="provider-panel" key={index}>
+                      <div className="field-grid">
+                        <TextField label={`Tipo Jira ${index + 1}`} value={rule.issue_type} onChange={value => update("jiraTypeBranches", form.jiraTypeBranches.map((row, position) => position === index ? {...row, issue_type: value} : row))} hint="Nombre exacto del tipo de incidencia." required />
+                        <TextField label={`Rama base Jira ${index + 1}`} value={rule.base_branch} onChange={value => update("jiraTypeBranches", form.jiraTypeBranches.map((row, position) => position === index ? {...row, base_branch: value} : row))} required />
+                      </div>
+                      <button className="button ghost" onClick={() => update("jiraTypeBranches", form.jiraTypeBranches.filter((_, position) => position !== index))}>Eliminar regla Jira {index + 1}</button>
+                    </div>)}
+                    <button className="button secondary" onClick={() => update("jiraTypeBranches", [...form.jiraTypeBranches, {issue_type: "", base_branch: ""}])}>Añadir regla de rama Jira</button>
+                  </section>
                 </div>
               )}
               {form.linearEnabled && (

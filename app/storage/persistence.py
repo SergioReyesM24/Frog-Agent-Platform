@@ -533,8 +533,8 @@ def _insert_native_execution(
     spec: Mapping[str, Any],
     runtime_backend: str,
 ) -> None:
-    if runtime_backend not in {"docker", "kubernetes"}:
-        raise ValueError("Native tasks require a remote runtime backend")
+    if runtime_backend not in {"local", "docker", "kubernetes"}:
+        raise ValueError("Unsupported native task runtime backend")
     connection.execute(
         insert(_task_executions).values(
             execution_id=execution_id,
@@ -3336,6 +3336,7 @@ class RunStore:
                 update(_task_executions)
                 .where(_task_executions.c.status.in_(("QUEUED", "RUNNING")))
                 .where((_task_executions.c.runtime_backend.not_in(("docker", "kubernetes"))) | _task_executions.c.runtime_backend.is_(None))
+                .where(~((_task_executions.c.source == "native_api") & (_task_executions.c.status == "QUEUED")))
                 .values(
                     status="INTERRUPTED",
                     error="Control process stopped before execution completed",

@@ -1,0 +1,155 @@
+.execution-map {
+  position: relative;
+  min-height: 620px;
+  height: 72dvh;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  isolation: isolate;
+}
+.execution-map[data-dragging="true"] {
+  cursor: grabbing;
+}
+.graph-scene {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+}
+.graph-lines {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.graph-connection {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+}
+.graph-node {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  gap: 5px;
+  width: 180px;
+  min-height: 74px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: center;
+  text-decoration: none;
+  transform: translate(-50%, -50%);
+  user-select: none;
+  overflow-wrap: anywhere;
+}
+.graph-node strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.graph-node small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.graph-node:is(a, button):hover {
+  border-color: var(--accent);
+  background: var(--surface-raised);
+}
+.graph-repository[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+.graph-root {
+  width: 110px;
+  min-height: 110px;
+  border-color: var(--accent);
+  border-radius: 50%;
+}
+.graph-root img {
+  width: 44px;
+  height: 44px;
+}
+.graph-controls {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 6px;
+}
+.graph-controls button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.graph-caption,
+.graph-legend {
+  position: absolute;
+  z-index: 1;
+  bottom: 10px;
+  margin: 0;
+  padding: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
+}
+.graph-caption {
+  left: 10px;
+}
+.graph-legend {
+  right: 10px;
+}
+.execution-map .graph-scene .graph-repository,
+.execution-map .graph-scene .graph-execution {
+  animation: graph-node-appear 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.execution-map .graph-scene .graph-connection {
+  animation: graph-connection-appear 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes graph-node-appear {
+  from {
+    opacity: 0;
+    translate: var(--graph-enter-x, 0px) var(--graph-enter-y, 0px);
+  }
+  to {
+    translate: 0 0;
+  }
+}
+@keyframes graph-connection-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (max-width: 760px) {
+  .execution-map {
+    min-height: 480px;
+  }
+  .graph-caption,
+  .graph-legend {
+    font-size: 10px;
+  }
+  .graph-caption {
+    bottom: 40px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .execution-map .graph-scene * {
+    animation: none;
+  }
+}
