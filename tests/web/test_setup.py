@@ -181,6 +181,7 @@ class SetupApiTest(unittest.TestCase):
 
         with (
             patch("app.web.setup.shutil.which", return_value="codex.exe"),
+            patch("app.web.setup._existing_env", return_value=""),
             patch("app.web.setup.subprocess.run", return_value=ProcessResult()) as run,
         ):
             response = self.client.post(

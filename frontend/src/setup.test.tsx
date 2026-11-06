@@ -9,7 +9,7 @@ const options = {
   workspace_root: "/workspaces", repository: repos[0], repositories: repos, selected_cli: "codex_cli",
   codex_cli: {provider: "openai", base_url: "", model: "", azure_credentials_configured: false},
   claude_code: {base_url: "https://api.anthropic.com"}, cli: {codex_cli: {installed: true}, claude_code: {installed: true}},
-  jira: {enabled: true, base_url: "https://jira.example", project_key: "APP", repository: "frontend", jql: "project in (APP, WEB)", ready_label: "agent-ready", poll_interval_seconds: 30, credentials_configured: true},
+  jira: {enabled: true, base_url: "https://jira.example", project_key: "APP", repository: "frontend", jql: "project in (APP, WEB)", ready_label: "agent-ready", poll_interval_seconds: 30, credentials_configured: true, base_branch_rules: [] as {issue_type: string; base_branch: string}[]},
   bitbucket: {enabled: false, base_url: "https://git.example", poll_interval_seconds: 60, credentials_configured: false, repositories: [], available_repositories: []},
   github: {enabled: false, api_url: "https://api.github.com", owner: "", repository: "", poll_interval_seconds: 60, credentials_configured: false, repositories: [], available_repositories: []},
   linear: {enabled: false, endpoint: "https://api.linear.app/graphql", team_id: "", project_id: "", repository: "", ready_label: "agent-ready", poll_interval_seconds: 30, credentials_configured: false}, capabilities: {},
@@ -102,6 +102,19 @@ describe("Setup configuration feedback", () => {
     fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
     await screen.findByText(/Configuración guardada/);
     expect(posted?.jira_bindings).toEqual([{project_key: "WEB", component: "", repository: "frontend"}]);
+  });
+  it("loads, edits, adds and removes Jira type branch rules through the form", async () => {
+    setupOptions = {...options, config_exists: true, jira: {...options.jira, base_branch_rules: [{issue_type: "Bug", base_branch: "develop"}]} };
+    render(<Setup />); await screen.findByText("Proyectos y repositorios");
+    expect((screen.getByLabelText(/Rama base Jira 1/) as HTMLInputElement).value).toBe("develop");
+    fireEvent.change(screen.getByLabelText(/Rama base Jira 1/), {target: {value: "release"}});
+    fireEvent.click(screen.getByRole("button", {name: "Añadir regla de rama Jira"}));
+    fireEvent.change(screen.getByLabelText(/Tipo Jira 2/), {target: {value: "Incidencia"}});
+    fireEvent.change(screen.getByLabelText(/Rama base Jira 2/), {target: {value: "develop"}});
+    fireEvent.click(screen.getByRole("button", {name: "Eliminar regla Jira 1"}));
+    fireEvent.click(screen.getByRole("button", {name: "Guardar configuración"}));
+    await screen.findByText(/Configuración guardada/);
+    expect(posted?.jira_base_branch_rules).toEqual([{issue_type: "Incidencia", base_branch: "develop"}]);
   });
   it("resumes observing an existing activation when the settings page is reopened", async () => {
     setupOptions = {...options, config_exists: true, credential_storage: "database"};

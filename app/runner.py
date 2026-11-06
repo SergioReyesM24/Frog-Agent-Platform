@@ -32,7 +32,7 @@ from app.repositories.git.auth import (
     configured_git_credentials,
     git_author_environment,
 )
-from app.repositories.git.workspace import GitWorkspace
+from app.repositories.git.workspace import GitError, GitWorkspace
 from app.run_registry import RunRegistry
 from app.runtime.agent_runner import (
     AgentExecutionSpec,
@@ -52,7 +52,12 @@ from app.runtime.reporting import EventTaskReporter
 from app.storage.persistence import RunStore, open_run_store
 from app.testing.configuration import create_repository_test_profile
 from app.workflows.engine import generic_agent_plan
-from app.workflows.tasks import TaskExecutionContext, TaskExecutionPlan, execute_task
+from app.workflows.tasks import (
+    TaskExecutionContext,
+    TaskExecutionPlan,
+    TaskWorkspaceRetention,
+    execute_task,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -177,6 +182,7 @@ class _CancellationFileWatcher:
         self._path = path
         self._registry = registry
         self._identity = identity
+        self._owner_pid: int | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._watch,
@@ -184,7 +190,8 @@ class _CancellationFileWatcher:
             daemon=True,
         )
 
-    def start(self) -> None:
+    def start(self, owner_pid: int | None = None) -> None:
+        self._owner_pid = owner_pid
         self._thread.start()
 
     def close(self) -> None:
@@ -192,17 +199,39 @@ class _CancellationFileWatcher:
         self._thread.join(timeout=1)
 
     def _watch(self) -> None:
-        while not self._stop.wait(0.05):
-            if self._path.is_file():
-                event = self._registry.cancellation_event(self._identity)
-                if event is not None:
-                    event.set()
-                return
+        # Keep a Windows process handle open so a recycled PID cannot become
+        # the owner. POSIX reparenting identifies loss of the original parent.
+        handle = None
+        kernel = None
+        if self._owner_pid is not None and os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x00100000, False, self._owner_pid)
+        try:
+            while not self._stop.wait(0.05):
+                owner_lost = self._owner_pid is not None and (
+                    (not handle or kernel.WaitForSingleObject(handle, 0) != 258)
+                    if kernel is not None else os.getppid() != self._owner_pid
+                )
+                if self._path.is_file() or owner_lost:
+                    event = self._registry.cancellation_event(self._identity)
+                    if event is not None:
+                        event.set()
+                    return
+        finally:
+            if handle and kernel is not None:
+                kernel.CloseHandle(handle)
 
 
-def _run_container_task(
+def _run_isolated_task(
     execution: AgentExecutionSpec,
-    local: DockerRunnerContext,
+    local: LocalRunnerContext | DockerRunnerContext,
     registry: RunRegistry,
     store: RunStore,
     git: GitWorkspace,
@@ -231,8 +260,8 @@ def _run_container_task(
         failure_classifier = _jira_agent_failure
 
         def agents_factory(runner, configuration):
-            return _jira_agents_factory(runner, configuration, externally_sandboxed=True)
-    else:
+            return _jira_agents_factory(runner, configuration, externally_sandboxed=isinstance(local, DockerRunnerContext))
+    elif item.source == "linear":
         from app.integrations.trackers.linear.composition import (
             _agent_failure,
             _linear_bug_agent_plan,
@@ -242,7 +271,13 @@ def _run_container_task(
         failure_classifier = _agent_failure
 
         def agents_factory(runner, configuration):
-            return create_configured_agents(runner, configuration, {}, externally_sandboxed=True)
+            return create_configured_agents(runner, configuration, {}, externally_sandboxed=isinstance(local, DockerRunnerContext))
+    else:
+        planner = generic_agent_plan
+        failure_classifier = lambda backend: ("agent", "AGENT_FAILED")
+
+        def agents_factory(runner, configuration):
+            return create_configured_agents(runner, configuration, {}, externally_sandboxed=isinstance(local, DockerRunnerContext))
 
     planner = configured_agent_planner(planner, config)
     if execution.continuation is not None:
@@ -485,6 +520,7 @@ def execute_input(
     control_plane_url: str | None = None,
     checkpoint_token: str | None = None,
     execution_timeout_seconds: float | None = None,
+    owner_pid: int | None = None,
 ) -> bool:
     config = (
         local.configuration
@@ -541,7 +577,7 @@ def execute_input(
     cancellation_event = registry.cancellation_event(identity)
     assert cancellation_event is not None
     watcher = _CancellationFileWatcher(cancel_file, registry, identity)
-    watcher.start()
+    watcher.start(owner_pid)
     timed_out = threading.Event()
     timeout_finalizing = threading.Event()
     timeout_timer: threading.Timer | None = None
@@ -708,8 +744,8 @@ def execute_input(
         branch=execution.branch_name or git.default_branch(execution.work_item.external_id),
     )
     try:
-        if isinstance(local, DockerRunnerContext):
-            succeeded = _run_container_task(
+        if isinstance(local, DockerRunnerContext) or item.source == "native_api":
+            succeeded = _run_isolated_task(
                 execution, local, registry, store, git, item, plan, config, emitter, checkpoint
             )
         elif item.source == "jira":
@@ -721,10 +757,14 @@ def execute_input(
                 execution, local, registry, store, control_store, git, item, plan, config
             )
         return succeeded
-    except RunCancelled:
-        retention = None
+    except (RunCancelled, GitError) as error:
+        if isinstance(error, GitError) and not cancellation_event.is_set():
+            raise
+        retention: TaskWorkspaceRetention | None = None
         try:
-            if item.source == "linear":
+            if item.source == "native_api":
+                retention = _EphemeralWorkspaceRetention(item.source, item.connection_id)
+            elif item.source == "linear":
                 from app.repositories.retention import (
                     WorkspaceRetention,
                     WorkspaceRetentionPolicy,
@@ -825,6 +865,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--execution-id")
     parser.add_argument("--control-plane-url")
     parser.add_argument("--execution-timeout-seconds", type=float)
+    parser.add_argument("--owner-pid", type=int)
     args = parser.parse_args(argv)
     emitter = None
     request: DockerAgentRunnerRequest | LocalAgentRunnerRequest
@@ -863,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
             control_plane_url=args.control_plane_url,
             checkpoint_token=checkpoint_token,
             execution_timeout_seconds=args.execution_timeout_seconds,
+            owner_pid=args.owner_pid,
         )
         return 0 if success else 1
     except Exception as error:

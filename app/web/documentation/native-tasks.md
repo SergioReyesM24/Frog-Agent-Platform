@@ -8,11 +8,13 @@ La página muestra la revisión Git de la instalación o la revisión embebida e
 
 ## Antes de empezar
 
-**Disponibilidad:** «Nueva tarea» y esta API admiten Docker y Kubernetes/EKS. El servidor selecciona el runtime; el usuario elige repositorio y workflow. La ejecución local sigue fuera de esta entrada. En EKS se crea un Job por intento y el resultado y los logs se conservan en Frog después de limpiar el Job.
+**Disponibilidad:** «Nueva tarea» y esta API admiten local, Docker y Kubernetes/EKS. El servidor selecciona el runtime; el usuario elige repositorio y workflow. Local utiliza el CLI/modelo y las herramientas del host, con un repositorio y worktrees aislados por intento, sin requerir imagen ni trackers. En EKS se crea un Job por intento y el resultado y los logs se conservan en Frog después de limpiar el Job.
 
 En una instalación administrada, los ajustes se encuentran en **Configuración → Credenciales y configuración avanzada → Ajustes avanzados → Configuración JSON**; no existe un apartado independiente llamado «API». El bloque `native_api` define `token_env`, `scope` y `repositories`; `routing.by_source_and_type.native_api` publica los workflows permitidos. La credencial nativa para clientes externos se guarda en ese panel de credenciales como `FROG_NATIVE_API_TOKEN`, separada de la credencial administrativa. Guarda los cambios y pulsa **Aplicar cambios**. Los repositorios, workflows y la imagen del runner deben estar preparados antes de habilitar la entrada.
 
-El operador debe configurar `native_api` con un token propio, un scope y los repositorios permitidos; publicar aliases de workflow en `routing.by_source_and_type.native_api`; y aplicar la configuración. La API nativa requiere Docker o Kubernetes y una imagen con las herramientas y CLI del workflow. La interfaz puede abrirse sin Docker, pero este recorrido no ejecuta tareas con runtime local.
+El operador debe configurar `native_api` con un token propio, un scope y los repositorios permitidos; publicar aliases de workflow en `routing.by_source_and_type.native_api`; y aplicar la configuración. Local requiere Git, el CLI autenticado y las herramientas de pruebas del host. Docker y Kubernetes requieren una imagen con las herramientas y CLI del workflow y sus credenciales permitidas. Jira y Linear no son necesarios.
+
+Las tareas locales en cola sobreviven a un reinicio. Un intento local en curso se interrumpe al perder su control plane y el hijo cancela al detectar la pérdida de su propietario. No se relanza automáticamente; un reintento explícito crea otro intento. Docker y Kubernetes mantienen la adopción del runtime admitido.
 
 En el Kanban, abre **Nueva tarea**, selecciona repositorio/workflow y escribe título e instrucciones. Frog usa tu sesión de la plataforma: no tienes que copiar ni introducir un token de API. Si no hay sesión o ha caducado, inicia sesión en Frog y vuelve al Kanban. La aceptación pone la tarea en cola; no significa que haya terminado ni que se haya publicado una PR. El token nativo independiente se reserva a scripts e integraciones externas.
 
@@ -65,10 +67,12 @@ Estados de ejecución: `QUEUED`, `RUNNING`, `SUCCESS`, `FAILED`, `CANCELLED`, `I
 | 404 | Tarea/ejecución inexistente o API nativa deshabilitada |
 | 409 | Conflicto de idempotencia o intento aún activo |
 | 413 | Body superior a 128 KiB |
-| 422 | Body, clave o alias inválido |
+| 422 | Body, clave o alias inválido, o rama base inexistente |
 | 503 | Admisión pausada al aplicar configuración o preflight no disponible |
 
 Durante Aplicar, Frog espera al trabajo actual conservando sus credenciales. Una admisión nueva puede recibir 503 con `Retry-After`; reintenta con la misma clave. Este contrato conserva el límite actual de un scope nativo y un proceso/réplica de control plane. Las tareas usan los mecanismos existentes de persistencia, recuperación y limpieza por identidad de runtime.
+
+Si la rama base no existe, el `detail` de 422 identifica la rama y el repositorio y explica qué ajuste corregir. La rama del workflow tiene prioridad sobre la del repositorio. No se admite trabajo en cola para ese fallo; tras corregir y aplicar se puede reintentar el formulario con la misma clave. Guardar el catálogo conserva una rama base explícita. Los errores Git de acceso, conexión o timeout producen un 503 de preparación seguro, sin stderr, URLs privadas ni credenciales; no afirman que haya activación pendiente. El formulario conserva sus campos y muestra el `detail` del servidor. Ante una respuesta no JSON usa un mensaje con el HTTP recibido.
 
 El esquema JSON de creación se ofrece en esta página; cuando la API está habilitada se puede descargar su OpenAPI desde `/api/documentation/native-tasks/openapi.json`. La documentación y el esquema JSON siguen disponibles antes de configurar el servicio.
 

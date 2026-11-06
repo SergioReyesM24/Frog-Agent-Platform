@@ -5,7 +5,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.domain import WorkItem
+from app.domain import RunIdentity, WorkItem
+from app.run_registry import RunRegistry
 from app.integrations.trackers.jira.poller import JiraPoller
 from app.storage.persistence import RunStore
 from app.storage.recovery import detect_interrupted_runs
@@ -101,6 +102,37 @@ class StoredRunApiTest(unittest.TestCase):
         self.assertEqual(interrupted["phase"], "HISTORIAL")
         self.assertEqual(interrupted["workflow_status"], "INTERRUPTED")
         self.assertEqual(interrupted["current_step"], "tests")
+
+    def test_recent_snapshot_links_exact_workflow_attempt(self):
+        from app.web.server import create_app as core_app
+
+        work_item_id, _ = self.start_run()
+        identity = RunIdentity("jira", "default", "ABC-1")
+        for attempt in (1, 2):
+            self.store.create_task_execution(
+                f"attempt-{attempt}", identity, attempt, "a" * 40, {},
+                work_item_db_id=work_item_id,
+            )
+        for execution_id in ("attempt-1", None):
+            with self.subTest(execution_id=execution_id):
+                run_id = self.store.start_workflow(
+                    work_item_id, "review", execution_id=execution_id,
+                )
+                registry = RunRegistry()
+                registry.start(identity)
+                registry.workflow_event(identity, {
+                    "kind": "workflow_started", "run_id": run_id,
+                    "workflow": "review", "status": "RUNNING",
+                })
+                registry.finish(identity, "SUCCESS")
+                with TestClient(core_app(registry, store=self.store)) as client:
+                    snapshot = client.get("/api/runs").json()
+                    recent = next(row for row in snapshot["recent"] if row.get("workflow_run_id") == run_id)
+                    self.assertEqual(recent.get("execution_id"), execution_id)
+                    if execution_id:
+                        detail = client.get(f"/api/executions/{execution_id}")
+                        self.assertEqual(detail.status_code, 200)
+                        self.assertEqual(detail.json()["execution_id"], execution_id)
 
     def test_bug_review_history_keeps_prior_tdd_gates_visible(self):
         work_item_id, fix_run_id = self.start_run()

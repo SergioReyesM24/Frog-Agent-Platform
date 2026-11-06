@@ -25,6 +25,7 @@ it("adds authorized native cards and keeps authentication on in-page detail navi
     return {status: "ok"};
   }})));
   render(<RunsPage />);
+  fireEvent.click(screen.getByRole("button", {name: "Kanban"}));
   await waitFor(() => expect((screen.getByRole("button", {name: "Nueva tarea"}) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", {name: "Nueva tarea"}));
   const card = await screen.findByRole("link", {name: /Native pagination/});

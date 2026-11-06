@@ -131,6 +131,63 @@ def test_openai_model_and_api_key_verification_do_not_expose_credentials(admin):
     assert 'model="configured-model"' in settings.config_overrides()
 
 
+@pytest.mark.parametrize("backend,command", [
+    ("codex_cli", ("codex", "login", "status")),
+    ("claude_code", ("claude", "auth", "status")),
+])
+def test_managed_local_cli_session_without_api_key(admin, backend, command):
+    _, token, client = admin
+    with (
+        patch("app.web.setup._existing_configuration", return_value={"agent_runner": {"backend": "local"}}),
+        patch("app.web.setup.shutil.which", return_value=command[0]),
+        patch("app.web.setup._cli_version", return_value=(0, "cli test", "")),
+        patch("app.web.setup._existing_env", return_value=""),
+        patch("app.web.setup._run_cli", return_value=(0, "Authenticated", "")) as auth,
+        patch("app.web.setup.httpx.get") as query,
+    ):
+        result = client.post("/api/setup/check-cli", headers={"Authorization": f"Bearer {token}"},
+                             json={"backend": backend})
+    assert result.status_code == 200 and result.json()["authenticated"] is True
+    auth.assert_called_once_with(command)
+    query.assert_not_called()
+
+
+def test_local_stored_api_key_takes_precedence_over_cli_session(admin):
+    _, token, client = admin
+    response = httpx.Response(200, json={"data": []}, request=httpx.Request("GET", "https://api.openai.com/v1/models"))
+    with (
+        patch("app.web.setup.shutil.which", return_value="codex"),
+        patch("app.web.setup._cli_version", return_value=(0, "cli test", "")),
+        patch("app.web.setup._existing_env", return_value="stored-model-key"),
+        patch("app.web.setup._run_cli") as auth,
+        patch("app.web.setup.httpx.get", return_value=response) as query,
+    ):
+        result = client.post("/api/setup/check-cli", headers={"Authorization": f"Bearer {token}"}, json={"backend": "codex_cli"})
+    assert result.json()["authenticated"] is True
+    assert query.call_args.kwargs["headers"]["Authorization"] == "Bearer stored-model-key"
+    auth.assert_not_called()
+
+
+@pytest.mark.parametrize("runtime,backend,endpoint", [
+    ("docker", "codex_cli", None),
+    ("kubernetes", "claude_code", None),
+    ("local", "claude_code", "https://gateway.example/anthropic"),
+])
+def test_remote_or_gateway_cli_requires_api_key(admin, runtime, backend, endpoint):
+    _, token, client = admin
+    with (
+        patch("app.web.setup._existing_configuration", return_value={"agent_runner": {"backend": runtime}}),
+        patch("app.web.setup._existing_env", return_value=""),
+        patch("app.web.setup.shutil.which", return_value="cli"),
+        patch("app.web.setup._cli_version", return_value=(0, "cli test", "")),
+        patch("app.web.setup._run_cli") as auth,
+    ):
+        result = client.post("/api/setup/check-cli", headers={"Authorization": f"Bearer {token}"},
+                             json={"backend": backend, "claude_base_url": endpoint})
+    assert result.status_code == 400
+    auth.assert_not_called()
+
+
 def test_claude_endpoint_and_credentials_are_managed_atomically(admin):
     path, token, client = admin
     body = {"backend": "claude_code", "claude_base_url": "https://gateway.example/claude", "claude_model": "my-model",
@@ -138,7 +195,8 @@ def test_claude_endpoint_and_credentials_are_managed_atomically(admin):
             "repository_name": "demo", "repository_url": "https://git.example/demo.git", "repository_local_path": "repositories/demo",
             "base_branch": "main", "repository_verified": True, "jira_enabled": True, "jira_verified": True,
             "jira_base_url": "https://jira.example", "jira_token": "private-jira-key", "jira_jql": "project = APP",
-            "jira_bindings": [{"project_key": "APP", "component": "", "repository": "demo"}]}
+            "jira_bindings": [{"project_key": "APP", "component": "", "repository": "demo"}],
+            "jira_base_branch_rules": [{"issue_type": "Incidencia", "base_branch": "develop"}]}
     saved = client.post("/api/setup/save", headers={"Authorization": f"Bearer {token}"}, json=body)
     assert saved.status_code == 200, saved.text
     assert not path.exists() and not (path.parent / ".env").exists()
@@ -146,6 +204,9 @@ def test_claude_endpoint_and_credentials_are_managed_atomically(admin):
     try:
         snapshot = product.editable_snapshot()
         assert snapshot["configuration"]["claude_code"] == {"base_url": "https://gateway.example/claude", "model": "my-model"}
+        assert snapshot["configuration"]["routing"]["by_source_and_type"]["jira"]["Incidencia"] == {"base_branch": "develop"}
+        options = client.get("/api/setup/options", headers={"Authorization": f"Bearer {token}"}).json()
+        assert options["jira"]["base_branch_rules"] == [{"issue_type": "Incidencia", "base_branch": "develop"}]
         assert product.secret("ANTHROPIC_API_KEY") == "private-gateway-key"
         assert "private-gateway-key" not in str(product.store.get_product_configuration())
         product.activate()

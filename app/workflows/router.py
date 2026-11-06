@@ -24,22 +24,20 @@ class WorkflowRouter:
             raise FileNotFoundError(
                 f"Bundled pull request workflow does not exist: {self._pull_request_review}"
             )
+        self._default = WorkflowRoute(PROJECT_ROOT / "workflows" / "simple-change.yaml")
+        if not self._default.workflow_path.is_file():
+            raise FileNotFoundError(f"Bundled workflow file does not exist: {self._default.workflow_path}")
         if routing is None:
-            self._default = WorkflowRoute(
-                PROJECT_ROOT / "workflows" / "simple-change.yaml"
-            )
-            if not self._default.workflow_path.is_file():
-                raise FileNotFoundError(
-                    "Bundled workflow file does not exist: "
-                    f"{self._default.workflow_path}"
-                )
             return
         if not isinstance(routing, dict):
             raise TypeError("routing must be an object")
+        if not routing:
+            raise ValueError("routing.default must be configured, or provide explicit type routes")
 
-        self._default = WorkflowRoute(
-            self._workflow_path(routing.get("default"), "routing.default")
-        )
+        if "default" in routing:
+            self._default = WorkflowRoute(
+                self._workflow_path(routing["default"], "routing.default")
+            )
         overrides = routing.get("by_source_and_type", {})
         if not isinstance(overrides, dict):
             raise TypeError("routing.by_source_and_type must be an object")
@@ -70,7 +68,10 @@ class WorkflowRouter:
             raise ValueError(
                 f"{field} has unknown fields: {', '.join(sorted(unknown))}"
             )
-        workflow_path = self._workflow_path(value.get("workflow"), f"{field}.workflow")
+        workflow_path = (
+            self._workflow_path(value["workflow"], f"{field}.workflow")
+            if "workflow" in value else self._default.workflow_path
+        )
         base_branch = value.get("base_branch")
         if base_branch is not None and (
             not isinstance(base_branch, str)

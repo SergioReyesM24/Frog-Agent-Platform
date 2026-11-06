@@ -51,6 +51,17 @@ class WorkflowRouterTest(unittest.TestCase):
         self.assertFalse((empty_root / "workflows").exists())
         self.assertEqual(router.for_item(self.item()).workflow_path, bundled)
 
+    def test_branch_only_route_inherits_bundled_workflow_without_local_files(self):
+        root = self.root / "empty"
+        root.mkdir()
+        router = WorkflowRouter(root, {"by_source_and_type": {"jira": {"Incidencia": {"base_branch": "develop"}}}})
+        route = router.for_source_and_type("jira", "Incidencia")
+        self.assertEqual(route.workflow_path, PROJECT_ROOT / "workflows/simple-change.yaml")
+        self.assertEqual(route.base_branch, "develop")
+        self.assertFalse((root / "workflows").exists())
+        with self.assertRaises(ValueError):
+            router.require_source_and_type("native_api", "unpublished")
+
     def test_pull_request_review_uses_safe_bundled_workflow_by_default(self):
         empty_root = self.root / "empty"
         empty_root.mkdir()

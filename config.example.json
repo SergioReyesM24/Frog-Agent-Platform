@@ -27,7 +27,7 @@
     "checkpoint_retention_count": 2
   },
   // Workflow predeterminado y workflow para revisiones de PR.
-  // Las rutas Jira pueden sobrescribir su rama base; las demás usan jira.base_branch.
+  // Las rutas Jira pueden sobrescribir su rama base; las demás usan la del repositorio asociado.
   "routing": {
     "default": "workflows/simple-change.yaml",
     "by_source_and_type": {
@@ -75,8 +75,6 @@
     "failed_days": 7
   },
   "jira": {
-    // Rama base de las ramas nuevas para tickets Jira.
-    "base_branch": "main",
     "jql": "project = PROJECT",
     "ready_label": "agent-ready",
     "poll_interval_seconds": 30

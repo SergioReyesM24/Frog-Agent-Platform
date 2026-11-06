@@ -180,6 +180,7 @@ def _worker_configuration(
         "test_command",
         "repository_profile",
         "python_version",
+        "python_package_indexes",
         "evidence",
         "agent_sessions",
     )
@@ -197,6 +198,7 @@ def _worker_configuration(
                     "test_command",
                     "test_profile",
                     "repository_profile",
+                    "python_package_indexes",
                 )
                 if key in settings
             }
@@ -223,7 +225,10 @@ def _required_credentials(
     *,
     database_environment: list[str],
 ) -> list[str]:
-    required: set[str] = set(database_environment)
+    from app.testing.package_indexes import python_package_index_credentials
+
+    package_credentials = python_package_index_credentials(configuration, execution.repository)
+    required: set[str] = set(database_environment) | package_credentials
     optional: set[str] = set()
     if local.credential_source == "repository_config":
         repositories = configuration.get("repositories")
@@ -280,7 +285,7 @@ def _required_credentials(
         )
     selected = required | {name for name in optional if environment.get(name)}
     for name in selected:
-        _validate_environment_name(name)
+        _validate_environment_name(name, allow_package_credentials=name in package_credentials)
     return sorted(selected)
 
 
@@ -304,12 +309,12 @@ def _add_environment_name(target: set[str], value: Any, path: str) -> None:
     target.add(value)
 
 
-def _validate_environment_name(name: str) -> None:
+def _validate_environment_name(name: str, *, allow_package_credentials: bool = False) -> None:
     if not _ENVIRONMENT_NAME.fullmatch(name):
         raise ValueError("Docker environment entries must be variable names")
     if name in BOOTSTRAP_ENV_NAMES:
         raise ValueError(f"Docker runner cannot receive protected control-plane credentials: {name!r}")
-    if name.startswith(PACKAGE_ENV_PREFIXES):
+    if name.startswith(PACKAGE_ENV_PREFIXES) and not allow_package_credentials:
         raise ValueError(f"Docker runner cannot receive protected environment variable {name!r}")
     if name in {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "GIT_USERNAME", "GIT_PASSWORD"}:
         raise ValueError(f"Docker runner cannot receive protected environment variable {name!r}")

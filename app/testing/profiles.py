@@ -592,6 +592,9 @@ def create_repository_test_profile(
     repository_runtime: RepositoryRuntime | None = None,
 ) -> RepositoryTestProfile:
     """Select one explicit repository profile with a Python-compatible default."""
+    from app.testing.package_indexes import python_package_index_environment
+
+    setup_environment = python_package_index_environment(config, repository, setup_environment)
     settings: object = config.get("repository_profile", "python_pytest")
     repositories = config.get("repositories")
     if isinstance(repositories, Mapping):

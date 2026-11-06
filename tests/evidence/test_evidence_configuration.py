@@ -1,6 +1,6 @@
 import unittest
 
-from app.configuration import load_configuration
+from app.configuration import read_configuration_file
 from app.evidence import EvidenceStatus, load_evidence_config
 from app.evidence.configuration import ElasticSourceConfig
 from app.evidence.models import EvidenceBundle, LogRecord
@@ -37,7 +37,7 @@ class EvidenceConfigurationTest(unittest.TestCase):
 
     def test_example_configuration_does_not_include_an_organization_specific_source(self):
         example_path = PROJECT_ROOT / "config.example.json"
-        configuration = load_configuration(example_path)
+        configuration = read_configuration_file(example_path)
 
         evidence = load_evidence_config(configuration)
         self.assertEqual(evidence.projects, {})

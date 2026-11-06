@@ -833,3 +833,91 @@ def test_empty_criteria_preserve_legacy_request_hash():
     old_body = {key: value for key, value in request.model_dump().items() if key != "acceptance_criteria"}
     expected = hashlib.sha256(json.dumps(old_body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert NativeTasks._request_hash(request) == expected
+
+
+def test_native_local_queue_survives_restart_and_running_attempt_is_interrupted(service_setup, monkeypatch):
+    from app.runtime.agent_runner import LocalAgentRunner
+    from app.storage.recovery import detect_interrupted_runs
+
+    setup = service_setup
+    setup.configuration["agent_runner"] = {"backend": "local"}
+    runner = LocalAgentRunner()
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: runner)
+    admitted = setup.service.submit(_request(), "local-queue")
+    assert setup.service.submit(_request(), "local-queue")["execution_id"] == admitted["execution_id"]
+    detect_interrupted_runs(setup.store)
+    row = setup.store.list_native_pending(setup.service.scope)[0]
+    assert row["status"] == "QUEUED" and row["runtime_backend"] == "local"
+    run = Mock(return_value=True)
+    monkeypatch.setattr(runner, "run", run)
+    setup.service._dispatch(row)
+    assert setup.store.get_task_execution(admitted["execution_id"])["status"] == "SUCCESS"
+    context = run.call_args.args[1]
+    assert admitted["execution_id"] in str(context.workspace_root)
+    next_attempt = setup.service.retry(admitted["task_id"], "local-retry")
+    assert setup.store.get_task_execution(next_attempt["execution_id"])["attempt"] == 2
+    setup.store.update_task_execution(next_attempt["execution_id"], "RUNNING")
+    detect_interrupted_runs(setup.store)
+    assert setup.store.get_task_execution(next_attempt["execution_id"])["status"] == "INTERRUPTED"
+    setup.service._dispatch(next(row for row in setup.store.list_native_pending(setup.service.scope) if row["execution_id"] == next_attempt["execution_id"]))
+    assert run.call_count == 1
+
+
+def test_cancelled_local_queue_never_starts_agent(service_setup, monkeypatch):
+    from app.runtime.agent_runner import LocalAgentRunner
+
+    setup = service_setup
+    setup.configuration["agent_runner"] = {"backend": "local"}
+    runner = LocalAgentRunner()
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: runner)
+    run = Mock(return_value=True)
+    monkeypatch.setattr(runner, "run", run)
+    admitted = setup.service.submit(_request(), "local-cancel")
+    queued = setup.store.list_native_pending(setup.service.scope)[0]
+    assert setup.service.cancel(admitted["execution_id"])["status"] == "CANCELLED"
+    setup.service._dispatch(queued)
+    run.assert_not_called()
+    assert setup.store.get_task_execution(admitted["execution_id"])["status"] == "CANCELLED"
+
+
+def test_local_publication_retry_never_reruns_finished_agent(service_setup, monkeypatch):
+    from app.runtime.agent_runner import LocalAgentRunner
+
+    setup = service_setup
+    setup.configuration["agent_runner"] = {"backend": "local"}
+    runner = LocalAgentRunner()
+    run = Mock(return_value=True)
+    monkeypatch.setattr(runner, "run", run)
+    monkeypatch.setattr(setup.service, "_runner", lambda *args: runner)
+    publication = Mock(side_effect=[RuntimeError("Provider request needs retry"), None])
+    monkeypatch.setattr("app.native_tasks.publish_configured_pull_request", publication)
+    admitted = setup.service.submit(_request(), "publication-retry")
+    with pytest.raises(ObservationPaused):
+        setup.service._dispatch(setup.store.list_native_pending(setup.service.scope)[0])
+    row = setup.store.get_task_execution(admitted["execution_id"])
+    assert row["status"] == "SUCCESS" and row["runtime_cleaned_at"] is None
+    setup.service._dispatch(setup.store.list_native_pending(setup.service.scope)[0])
+    assert run.call_count == 1 and publication.call_count == 2
+    assert setup.store.get_task_execution(admitted["execution_id"])["runtime_cleaned_at"] is not None
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_missing_native_base_branch_is_a_safe_request_error_before_admission(service_setup, monkeypatch, override):
+    from app.native_tasks import NativeTaskRequestError
+    from app.repositories.git.workspace import GitBranchNotFound
+    from app.workflows.router import WorkflowRouter
+
+    setup = service_setup
+    setup.configuration["repositories"]["reports-service"]["display_name"] = "Equipo / Servicio"
+    if override:
+        setup.configuration["routing"]["by_source_and_type"]["native_api"]["change"] = {"workflow": "workflows/change.yaml", "base_branch": "missing"}
+        setup.service._router = WorkflowRouter(setup.config_path.parent, setup.configuration["routing"])
+    def missing(*args, **kwargs):
+        raise GitBranchNotFound("missing")
+    monkeypatch.setattr("app.native_tasks.prepare_agent_execution", missing)
+    with pytest.raises(NativeTaskRequestError) as caught:
+        setup.service.submit(_request(), "missing-branch")
+    message = str(caught.value)
+    assert "missing" in message and "Equipo / Servicio" in message
+    assert ("del workflow" if override else "del repositorio") in message
+    assert setup.store.list_native_pending(setup.service.scope) == []

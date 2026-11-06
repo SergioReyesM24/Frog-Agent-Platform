@@ -332,7 +332,7 @@ def test_execution_timeout_excludes_checkpoint_delivery_then_resumes(
 
     monkeypatch.setattr("app.runner._checkpoint_conversation", lambda *_: checkpoint)
     monkeypatch.setattr("app.runtime.input.upload_runtime_checkpoint", upload)
-    with patch("app.runner._run_container_task", side_effect=execute):
+    with patch("app.runner._run_isolated_task", side_effect=execute):
         assert execute_input(
             execution,
             context,

@@ -67,6 +67,29 @@ class _RecordingDockerRunner:
 
 
 class DockerAgentRunnerTest(unittest.TestCase):
+    def test_package_credentials_are_automatically_forwarded_as_references(self):
+        from app.runtime.task_input import RemoteTaskInput, RemoteTaskSettings
+
+        self.configuration["python_package_indexes"] = [
+            {
+                "url": "https://packages.example.test/simple",
+                "username_env": "ARTIFACTORY_USERNAME",
+                "password_env": "ARTIFACTORY_PASSWORD",
+            }
+        ]
+        self.environment.update(
+            ARTIFACTORY_USERNAME="package-user", ARTIFACTORY_PASSWORD="package-secret"
+        )
+        builder = RemoteTaskInput(
+            self.configuration, RemoteTaskSettings(), self.environment
+        )
+        request = builder.prepare(self.execution, self.local)
+        self.assertIn("ARTIFACTORY_PASSWORD", request.docker.credential_environment)
+        self.assertNotIn("package-secret", request.model_dump_json())
+        del self.environment["ARTIFACTORY_PASSWORD"]
+        with self.assertRaisesRegex(ValueError, "ARTIFACTORY_PASSWORD"):
+            builder.prepare(self.execution, self.local)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

@@ -120,7 +120,7 @@ async def prepare_python_workspace(
             )
         result = await run(
             installer,
-            ["sync", "--locked", "--python", str(interpreter)],
+            ["--system-certs", "sync", "--locked", "--python", str(interpreter)],
             repository_setup_environment(environment),
         )
         output.append(result.stdout)

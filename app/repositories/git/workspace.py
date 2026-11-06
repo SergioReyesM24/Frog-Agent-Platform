@@ -31,9 +31,16 @@ _GENERATED_RUNTIME_DIRS = {
 
 
 class GitError(RuntimeError):
-    def __init__(self, phase: str, detail: str):
+    def __init__(self, phase: str, detail: str, *, returncode: int | None = None):
         self.phase = phase
+        self.returncode = returncode
         super().__init__(detail)
+
+
+class GitBranchNotFound(GitError):
+    def __init__(self, branch: str):
+        self.branch = branch
+        super().__init__("repository", f"Remote branch {branch} does not exist")
 
 
 @dataclass(frozen=True)
@@ -130,14 +137,20 @@ class GitWorkspace:
         if valid_branch.returncode:
             raise GitError("repository", "Configured base branch is invalid")
         if self.url:
-            result = self._git(
-                self.repo.parent if self.repo.parent.is_dir() else Path.cwd(),
-                "repository",
-                "ls-remote",
-                "--exit-code",
-                self.url,
-                f"refs/heads/{branch}",
-            )
+            try:
+                result = self._git(
+                    self.repo.parent if self.repo.parent.is_dir() else Path.cwd(),
+                    "repository",
+                    "ls-remote",
+                    "--exit-code",
+                    self.url,
+                    f"refs/heads/{branch}",
+                )
+            except GitError as error:
+                # ls-remote reserves exit 2 for a successful query with no matching ref.
+                if error.returncode == 2:
+                    raise GitBranchNotFound(branch) from error
+                raise
             for line in result.stdout.splitlines():
                 fields = line.split()
                 if len(fields) == 2 and fields[1] == f"refs/heads/{branch}":
@@ -146,7 +159,9 @@ class GitWorkspace:
                         return sha
             raise GitError("repository", f"Remote branch {branch} has no commit")
         if not self.repo.is_dir():
-            raise GitError("repository", "Repository is unavailable to resolve a base commit")
+            raise GitError(
+                "repository", "Repository is unavailable to resolve a base commit"
+            )
         for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
             result = self._git(
                 self.repo,
@@ -286,6 +301,7 @@ class GitWorkspace:
                     f"{output}",
                     self.url,
                 ),
+                returncode=result.returncode,
             )
         return result
 

@@ -351,7 +351,7 @@ def test_reports_are_published_by_host_and_replayed_once(tmp_path, execution_con
 def test_container_task_never_constructs_tracker_clients(execution_context, source):
     import threading
 
-    from app.runner import _run_container_task
+    from app.runner import _run_isolated_task
 
     item, spec, _ = execution_context
     item.source = source
@@ -373,7 +373,7 @@ def test_container_task_never_constructs_tracker_clients(execution_context, sour
         patch("app.integrations.trackers.linear.client.LinearClient", side_effect=AssertionError("Linear in worker")),
         patch("app.runner.execute_task", side_effect=execute),
     ):
-        assert _run_container_task(spec, context, registry, Mock(), Mock(), item, Mock(), {}, emitter)
+        assert _run_isolated_task(spec, context, registry, Mock(), Mock(), item, Mock(), {}, emitter)
     assert emitter.emit.call_args.args[0] == "task_report"
     assert emitter.emit.call_args.args[1]["operation"] == "completed"
 

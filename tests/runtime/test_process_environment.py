@@ -30,8 +30,8 @@ class ProcessEnvironmentTest(unittest.TestCase):
             command = repository_command_environment()
             agent = agent_environment()
 
-        self.assertNotIn("PIP_INDEX_URL", setup)
-        self.assertNotIn("PIP_EXTRA_INDEX_URL", setup)
+        self.assertEqual(setup["PIP_INDEX_URL"], values["PIP_INDEX_URL"])
+        self.assertEqual(setup["PIP_EXTRA_INDEX_URL"], values["PIP_EXTRA_INDEX_URL"])
         self.assertEqual(setup["UV_DEFAULT_INDEX"], values["PIP_INDEX_URL"])
         self.assertEqual(setup["UV_EXTRA_INDEX_URL"], values["PIP_EXTRA_INDEX_URL"])
         self.assertEqual(setup["JFROG_TOKEN"], "jfrog-secret")
@@ -51,6 +51,7 @@ class ProcessEnvironmentTest(unittest.TestCase):
                 "ELASTIC_TOKEN",
                 "GIT_PASSWORD",
                 "JFROG_TOKEN",
+                "PIP_INDEX_URL",
                 "PIP_EXTRA_INDEX_URL",
                 "UV_DEFAULT_INDEX",
                 "UV_EXTRA_INDEX_URL",

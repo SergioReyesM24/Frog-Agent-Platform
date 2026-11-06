@@ -357,6 +357,10 @@ class RemoteRepositoryActionRunner:
             name for name in self.environment
             if name.startswith(("UV_INDEX_", "PIP_INDEX_", "PACKAGE_"))
         } if action == "corrections" else set()
+        if action == "corrections":
+            from app.testing.package_indexes import python_package_index_credentials
+
+            package_names.update(python_package_index_credentials(self._configuration, repository))
         names = agent_names | git_names | runtime_names | package_names
         if agent_names & git_names:
             raise ValueError("Repository Git credentials must be separate from agent credentials")
@@ -434,6 +438,7 @@ class RemoteRepositoryActionRunner:
         ]
         if action == "corrections":
             safe_repository_keys.extend(("runtime", "credentials", "push_credentials"))
+            safe_repository_keys.append("python_package_indexes")
         elif repository_settings.get("credentials") is not None:
             safe_repository_keys.append("credentials")
         safe_repository = {
@@ -465,6 +470,8 @@ class RemoteRepositoryActionRunner:
                 result[key] = source[key]
         if action == "corrections" and "repository_runtime" in source:
             result["repository_runtime"] = source["repository_runtime"]
+        if action == "corrections" and "python_package_indexes" in source:
+            result["python_package_indexes"] = source["python_package_indexes"]
         if action == "corrections":
             runner = source.get("agent_runner", {})
             result["agent_runner"] = {

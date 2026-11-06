@@ -60,7 +60,7 @@ class KubernetesJobSettings(BaseModel):
             raise ValueError("Kubernetes requests must not exceed limits")
         from app.runtime.task_input import _validate_environment_name
         for name in self.secrets:
-            _validate_environment_name(name)
+            _validate_environment_name(name, allow_package_credentials=True)
             if name.startswith("KUBERNETES_") or name in {"KUBECONFIG", "FROG_RUNTIME_TOKEN"}:
                 raise ValueError("Kubernetes runner cannot import control-plane credentials")
         return self

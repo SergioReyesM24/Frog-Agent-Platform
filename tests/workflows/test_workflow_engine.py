@@ -449,9 +449,9 @@ class WorkflowEngineTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("PIP_INDEX_URL", runner.requests[0].env)
         self.assertNotIn("JIRA_TOKEN", runner.requests[1].env)
-        self.assertNotIn("PIP_INDEX_URL", runner.requests[1].env)
+        self.assertEqual(runner.requests[1].env["PIP_INDEX_URL"], "https://user:secret@example.invalid/simple")
         self.assertNotIn("JIRA_TOKEN", runner.requests[3].env)
-        self.assertNotIn("PIP_INDEX_URL", runner.requests[3].env)
+        self.assertEqual(runner.requests[3].env["PIP_INDEX_URL"], "https://user:secret@example.invalid/simple")
         self.assertEqual(
             runner.requests[3].env["UV_DEFAULT_INDEX"],
             "https://user:secret@example.invalid/simple",

@@ -281,6 +281,7 @@ def _execution_details(execution: Mapping[str, Any]) -> dict[str, Any]:
             "validation_status", "publication_status", "runtime_backend", "runtime_id",
             "base_commit_sha",
         )},
+        **({"error_detail": execution["error"]} if execution.get("error") else {}),
     }
 
 
@@ -423,9 +424,19 @@ def create_app(
         connection_id = str(run.get("connection_id", "default"))
         presenter = presenters.get((source, connection_id))
         presented = {**run, **dict(presenter.present(run))} if presenter else run
+        workflow_run_id = presented.get("workflow_run_id")
         if (
             store is not None
             and not presented.get("execution_id")
+            and type(workflow_run_id) is int
+        ):
+            workflow = store.get_run(workflow_run_id)
+            if workflow is not None and workflow.get("execution"):
+                presented.update(_execution_details(workflow["execution"]))
+        if (
+            store is not None
+            and not presented.get("execution_id")
+            and workflow_run_id is None
             and presented.get("status") in {"QUEUED", "RUNNING"}
         ):
             external_id = presented.get("external_id", presented.get("issue_key"))
