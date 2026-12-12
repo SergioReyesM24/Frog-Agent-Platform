@@ -1,68 +1,91 @@
-# Frog Agent Platform
+<p align="center">
+  <img src="app/web/ui/frog-agent-mark.png" width="92" alt="">
+</p>
 
-Orquestación de agentes CLI para tareas y revisiones de PR, con adaptadores de trackers y forjas y entornos de repositorio locales o Docker, con runtimes de tareas y reviews local, Docker o Kubernetes.
+<h1 align="center">Frog Agent Platform</h1>
 
-Developer preview self-hosted para equipos técnicos: trabajo → agente → pruebas → resultado durable y PR cuando el workflow la requiere. Versión candidata `0.1.0-alpha.1`, todavía sin publicar. Core [MIT](LICENSE); dependencias y CLIs conservan sus [avisos](THIRD_PARTY_NOTICES.md).
+<p align="center"><strong>De una tarea a una pull request con agentes de programación autónomos</strong></p>
+<p align="center">Proyecto personal de aprendizaje · Alpha experimental · <a href="LICENSE">MIT</a></p>
+<p align="center">
+  <a href="docs/guides/alpha-quickstart.md">Instalación</a> ·
+  <a href="docs/architecture/estructura-proyecto.md">Arquitectura</a> ·
+  <a href="docs/guides/support-matrix.md">Pruebas y límites</a> ·
+  <a href="ROADMAP.md">Roadmap</a>
+</p>
+
+Empecé Frog para aprender qué hace falta para que un agente de programación pueda trabajar en un repositorio y dejar un cambio que otra persona pueda revisar. Una pregunta acabó dando forma al proyecto **¿qué pasa si la plataforma se reinicia mientras el agente sigue trabajando?**
+
+Frog coordina agentes de línea de comandos, prepara el entorno de trabajo, ejecuta pruebas y conserva los resultados. Desde un panel en React y TypeScript puedes seguir las ejecuciones, revisar evidencias y configurar repositorios. El backend está escrito en Python.
+
+> **Estado del proyecto** · Lo publico para compartir lo que he aprendido y las decisiones que sigo revisando. Hay recorridos probados en entornos reales, otros simulados y combinaciones pendientes de validar. La instalación está pensada para un entorno de desarrollo controlado.
+
+## Una tarea de principio a fin
+
+Imagina que quieres añadir paginación a un endpoint. Creas la tarea desde el tablero o la [API de Frog](docs/guides/native-tasks-api.md), eliges el repositorio y defines qué pruebas deben pasar. También puedes partir de una incidencia de Jira o Linear.
 
 ```mermaid
 flowchart LR
-  Entrada[API nativa o tracker] --> CP[Control plane y estado durable]
-  CP --> Runner[Runner de tarea]
-  Runner --> Git[Checkout y pruebas]
-  Git --> CP
-  CP --> Resultado[Resultado y publicación en forge]
+    A[Tarea] --> B[Preparar repositorio]
+    B --> C[Ejecutar agente]
+    C --> D[Validar cambios]
+    D --> E[Guardar resultados]
+    E --> F[Panel de ejecuciones]
+    E -->|Según el flujo| G[Pull request]
 ```
 
-## Organización
+Al terminar puedes revisar qué cambió y qué pruebas se ejecutaron. Si el flujo incluye publicación, Frog puede abrir una PR en GitHub o Bitbucket. También puede [comparar dos revisiones de una demo](docs/guides/demo-evaluation.md) con las mismas pruebas HTTP. La decisión de integrar el cambio queda en manos de quien lo revisa.
 
-- `app/integrations/trackers/`: Jira y Linear.
-- `app/integrations/forges/`: Bitbucket y GitHub.
-- `app/agents/`: backends, políticas, submissions, sesiones y MCP.
-- `app/workflows/` y `app/reviews/`: ejecución y contratos compartidos.
-- `app/repositories/`, `app/testing/` y `app/runtime/`: Git, entornos del repositorio, validación y procesos.
-- `app/web/`, `app/storage/` y `app/evidence/`: API/dashboard, persistencia y evidencias.
-- `tests/`: pruebas organizadas por las mismas responsabilidades.
-- `prompts/` y `workflows/`: recursos de ejecución.
-- `docs/`: arquitectura, guías e informes de validación.
+## Lo que aprendí construyendo Frog
 
-Consulta la [guía de estructura](docs/architecture/estructura-proyecto.md) y el [índice de documentación](docs/README.md).
+| Pregunta de diseño | Cómo la abordé |
+| --- | --- |
+| ¿Qué ocurre si el cliente reenvía una tarea porque perdió la respuesta? | Usé una [clave de idempotencia](app/web/documentation/native-tasks.md) para recuperar la ejecución original sin lanzar un segundo agente. |
+| ¿Cómo se recupera el trabajo después de un reinicio? | Separé el estado persistente del proceso que ejecuta la tarea. En una [prueba con Kubernetes](docs/validation/native-tasks-kubernetes-2026-11-02.md) reinicié el servidor y comprobé que retomaba el seguimiento del mismo Job. |
+| ¿Cómo se cambia de proveedor sin reescribir el flujo? | Separé los [adaptadores de Jira, Linear, GitHub y Bitbucket](app/integrations/) de la [lógica de ejecución](app/workflows/). |
+| ¿Cómo sé qué funciona fuera de los tests? | Documenté qué partes se probaron con servicios reales y cuáles se simularon en la [matriz de soporte](docs/guides/support-matrix.md). |
 
-La [matriz de soporte](docs/guides/support-matrix.md) distingue los recorridos probados con servicios reales, las simulaciones y las combinaciones pendientes de validar.
+<details>
+<summary>Ver el panel de configuración durante una prueba local</summary>
 
-La [API propia de tareas](docs/guides/native-tasks-api.md) permite crear tareas, ejecutar agentes y consultar resultados sin configurar Jira ni Linear. Incluye autenticación, idempotencia, cancelación y reintentos con Docker.
+![Configuración de agentes y credenciales en la interfaz de Frog](docs/validation/media/h5-setup-2026-10-26.png)
 
-Cada instalación sirve su documentación de la API en `/docs`, identificada por contrato, revisión de fuente disponible y hash de documento/esquema. Desde el Kanban, **Nueva tarea** permite lanzar trabajo con los agentes configurados y la sesión de Frog. La documentación viaja con el código y las copias exportadas, sin depender de una web externa con otra versión.
+</details>
 
-El [roadmap del producto](ROADMAP.md) recoge hitos, tareas marcables, evidencias y decisiones pendientes.
+## Probarlo en local
 
-El recorrido [H3 de entorno demo local](docs/guides/demo-environments.md) identifica disponibilidad y SHA inmutable con estado durable y recuperación. Observa una demo controlada aportada por el operador; no despliega aplicaciones ni implementa las evaluaciones de H4.
-
-La [evaluación HTTP de H4](docs/guides/demo-evaluation.md) compara revisiones de esa demo con una suite fija, conserva evidencia por SHA y muestra resultados informativos en `/evaluations`. No concede aprobación ni automatiza merges.
-
-## Ejecutar
-
-Para instalar la candidata con Docker Desktop y contenedores Linux, ejecuta `docker compose up --build -d` y abre `http://127.0.0.1:8000/setup`. El [quickstart](docs/guides/alpha-quickstart.md) explica cómo obtener el token administrativo, configurar conexiones desde UI y aplicar cambios sin reiniciar, esperando a que termine el trabajo actual. SQLite y las credenciales cifradas persisten en un volumen; no se necesita `.env` ni instalar Python/Node en el host. La imagen incluye Codex; otras combinaciones conservan sus requisitos y términos.
-
-Para desarrollo con Python, instala `requirements.txt` con las restricciones de `requirements-docker.lock`. Un arranque nuevo con `python -m app setup` también inicializa la BD. Las instalaciones anteriores con JSON mantienen el modo legacy hasta la [importación explícita](docs/guides/product-configuration.md); en ese modo el asistente conserva su escritura JSON/`.env` y acceso exclusivamente local.
-
-Toda la interfaz —monitor (`/runs`), repositorios (`/repositories`) y configuración (`/setup`)— usa una aplicación React con TypeScript. Los enlaces anteriores con `/?issue=...` siguen abriendo el detalle. El código de interfaz vive en `frontend/src/`, los estilos en `frontend/src/styles.css` y `app/web/ui/`, y `npm --prefix frontend run build` genera los archivos servidos en `app/web/static/`.
-
-En `/repositories` puedes ejecutar revisiones completas, búsqueda de bugs y detección de código muerto sobre los repositorios configurados, editar prompts comunes o por repositorio y generar una PR con correcciones a partir de un informe. Consulta la [guía de acciones por repositorio](docs/guides/repository-actions.md).
+Necesitas Git, Docker con contenedores Linux, Compose v2 y el puerto 8000 libre. Revisa antes las [consideraciones de seguridad](SECURITY.md). La instalación usa el socket de Docker, que da acceso administrativo al host. Utiliza un entorno de confianza y un repositorio de prueba.
 
 ```sh
-python -m app --help
-python -m app <issue-id> --config config.json
-python -m app <issue-id> --source linear --config config.json
-python -m app run --config config.json
-python -m pytest tests -q
+git clone https://github.com/SergioReyesM24/Frog-Agent-Platform.git
+cd Frog-Agent-Platform
+docker compose up --build -d
+docker compose ps
 ```
 
-Para ejecutar las pruebas de la plataforma en Docker:
+Abre [Configuración](http://127.0.0.1:8000/setup). En PowerShell puedes copiar el token de administración al portapapeles con este comando.
+
+```powershell
+docker compose exec -T app cat /var/lib/frog/admin-token | Set-Clipboard
+```
+
+Sigue la [guía de inicio](docs/guides/alpha-quickstart.md) para conectar el agente y configurar un repositorio. El token de administración, el de la API de tareas y las credenciales del proveedor son independientes. Puedes empezar sin Jira ni Linear.
+
+## Explorar el código
+
+- **Ejecución** · [Agentes](app/agents/), [entornos de ejecución](app/runtime/), [repositorios](app/repositories/) y [revisiones](app/reviews/).
+- **Seguimiento** · [API](app/web/), [interfaz](frontend/src/), [persistencia](app/storage/) y [evidencias](app/evidence/).
+- **Validación** · [Pruebas automatizadas](tests/), [informes](docs/validation/) y [acciones por repositorio](docs/guides/repository-actions.md).
+
+Para ejecutar las pruebas de la plataforma en Docker, desde la raíz del proyecto usa el siguiente comando.
 
 ```sh
 docker compose run --build --rm tests
 ```
 
-El uso de Docker para dependencias y tests de los repositorios gestionados se configura por separado: [guía Docker](docs/guides/docker-repositories.md).
+Consulta la [documentación completa](docs/README.md) para profundizar en el [uso de Docker en repositorios gestionados](docs/guides/docker-repositories.md), el [despliegue en Kubernetes](docs/guides/kubernetes.md) o la [configuración de instalaciones anteriores](docs/guides/product-configuration.md).
 
-El despliegue Kubernetes usa PostgreSQL y una sola réplica del control plane: [guía Kubernetes](docs/guides/kubernetes.md).
+## Contribuir
+
+Si encuentras un fallo, incluye los pasos para reproducirlo y el entorno que usaste. Evita publicar credenciales, registros privados o datos de terceros. Consulta la [guía de contribución](CONTRIBUTING.md) y la [política de seguridad](SECURITY.md).
+
+El código de Frog se distribuye bajo [licencia MIT](LICENSE). Las dependencias y herramientas externas conservan sus [propias licencias](THIRD_PARTY_NOTICES.md).
